@@ -761,6 +761,19 @@ const Row kTable[] = {
      "Radio de revelación de la niebla", "Raio de revelação da névoa", "Promień odkrywania mgły", "Радиус открытия тумана",
      "Радіус відкриття туману", "Sis açma yarıçapı", "霧が晴れる半径", "안개 걷힘 반경", "迷雾揭示半径", "迷霧揭示半徑",
      "รัศมีการเปิดหมอก"},
+    // SharedPins: Settings > World Map, custom pins you place shown to the other players with the mod (and theirs to you)
+    {"Share Custom Pins", "Eigene Markierungen teilen", "Partager les repères perso", "Condividi segnalini personali",
+     "Compartir marcadores propios", "Compartilhar marcadores próprios", "Udostępniaj własne znaczniki", "Делиться своими метками",
+     "Ділитися власними мітками", "Özel işaretleri paylaş", "カスタムピンを共有", "사용자 핀 공유", "共享自定义标记", "共享自訂標記",
+     "แชร์หมุดที่กำหนดเอง"},
+    // ChestsOnDungeonMaps: Settings > World Map, the chests on a dungeon's own map (Show by default)
+    {"Chests on Dungeon Maps", "Truhen auf Dungeon-Karten", "Coffres sur les cartes des donjons", "Forzieri sulle mappe dei dungeon",
+     "Cofres en los mapas de mazmorras", "Baús nos mapas de masmorras", "Skrzynie na mapach lochów", "Сундуки на картах подземелий",
+     "Скрині на картах підземель", "Zindan haritalarında sandıklar", "ダンジョンマップの宝箱", "던전 지도의 상자", "地下城地图上的宝箱",
+     "地下城地圖上的寶箱", "หีบบนแผนที่ดันเจี้ยน"},
+    // Teleporter: a vault's teleport pad by its pair's letter ("Teleporter A"), Embervale Teleport's notice names it
+    {"Teleporter", "Teleporter", "Téléporteur", "Teletrasporto", "Teletransportador", "Teletransportador", "Teleporter",
+     "Телепорт", "Телепорт", "Işınlayıcı", "テレポーター", "순간이동기", "传送器", "傳送器", "แท่นเทเลพอร์ต"},
 };
 // clang-format on
 

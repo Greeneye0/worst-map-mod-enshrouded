@@ -36,6 +36,8 @@ if errorlevel 1 exit /b 1
 copy /y data\veins.bin bin\loader\veins.bin >nul
 copy /y data\ground.bin bin\loader\ground.bin >nul
 copy /y data\halls.bin bin\loader\halls.bin >nul
+if not exist bin\loader\detail mkdir bin\loader\detail
+copy /y data\detail\* bin\loader\detail\ >nul
 if errorlevel 1 exit /b 1
 rem The vaults' and spires' traps, doors and switches (tools\resources\make_traps.py)
 copy /y data\traps.bin bin\loader\traps.bin >nul

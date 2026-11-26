@@ -804,6 +804,13 @@ void RefreshCreatureAggro() {
 // one's return address is the first detour.
 bool NextHook(void* iter, void* view, uint32_t size) {
     UMM_COUNT(HcNext);
+    // (the game's rendering as a clock: it runs many times every frame, on every screen. A pause in it is the whole
+    // game standing still, the window out of focus under a screenshot tool, not a menu tab hiding the map)
+    {
+        const uint64_t now = GetTickCount64();
+        if (now - g_renderTick.load(std::memory_order_relaxed) > 250ULL) g_renderStallTick.store(now, std::memory_order_relaxed);
+        g_renderTick.store(now, std::memory_order_relaxed);
+    }
     UMM_PERF(PerfGlowNext);
     greeneye::Lease lease; // an older generation after a hot reload only calls on
     const bool next = g_next(iter, view, size);

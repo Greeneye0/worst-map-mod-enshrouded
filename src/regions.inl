@@ -196,15 +196,31 @@ void DrawRegionNamesOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapSt
 namespace halls {
 bool MapHides(float x, float z); // halls.inl: another dungeon's marker while the map shows a Hollow Hall
 bool MapHidesChest(size_t chest);
+bool DungeonPinHidden(float x, float y, float z);
 }
 
 // A marker in another Hollow Hall than the one the map shows. The mod's chest markers go by their hall: gold and silver
 // chests in another hall can be right over or under this one's floors.
 bool MarkerInOtherHall(const uint8_t* m) {
+    // The dungeon's spin view draws its own pins where they stand in 3D: the game's, at their flat-map spots, drifted
+    // across it (2026-11-25)
+    if (halls::spin::g_on) return true;
     const uint32_t uid = *reinterpret_cast<const uint32_t*>(m);
     if ((uid & 0xFFFF0000u) == kChestMarkerUidPrefix) {
         const size_t chest = (uid & 0xFFFFu) - 1u;
         if (chest < kTotalChestCount) return halls::MapHidesChest(chest);
+    }
+    // Your own pins made on a dungeon's map belong to that map and its level, not to the overworld map over it
+    {
+        const uint32_t type = *reinterpret_cast<const uint32_t*>(m + 0x30), orig = GetMarkerOrigTypeHash(m);
+        for (uint32_t ph : kCustomPinHashes)
+            if (type == ph || orig == ph) {
+                if (halls::DungeonPinHidden(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
+                                            static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x1c)),
+                                            static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24))))
+                    return true;
+                break;
+            }
     }
     return halls::MapHides(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
                            static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)));

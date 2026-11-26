@@ -26,6 +26,9 @@ copy /y data\roads.bin bin-dev\loader\roads.bin >nul
 if errorlevel 1 exit /b 1
 copy /y data\water.bin bin-dev\loader\water.bin >nul
 if errorlevel 1 exit /b 1
+rem The dungeons' full-detail areas (tools\resources\bake_all.py)
+if not exist bin-dev\loader\detail mkdir bin-dev\loader\detail
+if exist data\detail copy /y data\detail\* bin-dev\loader\detail\ >nul
 rem The map desk (tools\resources\make_desk.py)
 if not exist bin-dev\loader\desk mkdir bin-dev\loader\desk
 copy /y data\desk\* bin-dev\loader\desk\ >nul

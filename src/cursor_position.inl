@@ -8,6 +8,8 @@ uint64_t g_mapPositionCopiedTick = 0;
 void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx,
                            float my, bool overPanel) {
     if (!g_minimapShowPosition || !widgetRaw || !mapState) return;
+    // (not over a marker's menu or a custom pin's editor: the plate drew on top of the menu, 2026-11-25)
+    if (mapState[0xf8] == 3 || mapState[0xf8] == 4) return;
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
     const float zoom = *reinterpret_cast<float*>(mapView + 0x10);
@@ -23,7 +25,11 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     const float rootW = rootRect[2] > 100.0f ? rootRect[2] : 1920.0f;
     const float rootH = rootRect[3] > 100.0f ? rootRect[3] : 1080.0f;
     constexpr float kPlateH = 26.0f, kCellW = 92.0f, kCheckW = 26.0f, kLetterW = 13.0f;
-    const float plateW = kCellW * 2.0f + 8.0f + kCheckW;
+    // In the dungeon's spin view: the surface the cursor points at, with its height (X, Y, Z: the flat map under the
+    // view is not what is shown; the user, 2026-11-25)
+    const bool spin = halls::spin::g_on;
+    const int cellCount = spin ? 3 : 2;
+    const float plateW = kCellW * cellCount + 8.0f + kCheckW;
     // (top centre, under the menu banner: at the bottom it sat on the key hints, which take two or three rows,
     // 2026-11-14)
     const float plateX = left + rootW * 0.5f - plateW * 0.5f, plateY = top + (halls::g_mapDungeon >= 0 ? 260.0f : 124.0f);
@@ -57,7 +63,19 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
         lastX = std::max(0, std::min(10240, static_cast<int>(std::lround((cx - originX) / zoom))));
         lastZ = std::max(0, std::min(10240, static_cast<int>(std::lround(mapWorldH - (cy - originY) / zoom))));
     }
-    const int shownX = overPlate && restX >= 0 ? restX : lastX, shownZ = overPlate && restX >= 0 ? restZ : lastZ;
+    int shownX = overPlate && restX >= 0 ? restX : lastX, shownZ = overPlate && restX >= 0 ? restZ : lastZ;
+    static int spinX = 0, spinY = 0, spinZ = 0;
+    static bool spinHas = false;
+    if (spin) {
+        if (haveCursor && !overPanel && !overPlate) {
+            float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+            const float vTop = top + 114.0f, vBottom = top + rootH - 150.0f;
+            spinHas = my > vTop && my < vBottom && halls::spin::Pick(left, vTop, left + rootW, vBottom, mx, my, wx, wy, wz);
+            if (spinHas) spinX = static_cast<int>(std::lround(wx)), spinY = static_cast<int>(std::lround(wy)), spinZ = static_cast<int>(std::lround(wz));
+        }
+        if (!spinHas) return; // (over empty space: no plate)
+        shownX = spinX, shownZ = spinZ;
+    }
 
     // Copy: a click on the copy button, or a middle click anywhere on the map
     static bool leftWasDown = false, middleWasDown = false;
@@ -65,7 +83,8 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     const bool middleDown = haveCursor && !overPanel && inp::KeyOfHeld(g_keys.copyPosition, KeyIsDown);
     if ((leftDown && !leftWasDown) || (middleDown && !middleWasDown)) {
         char text[48]{};
-        std::snprintf(text, sizeof(text), "X %d, Z %d", shownX, shownZ);
+        if (spin) std::snprintf(text, sizeof(text), "X %d, Y %d, Z %d", shownX, spinY, shownZ);
+        else std::snprintf(text, sizeof(text), "X %d, Z %d", shownX, shownZ);
         CopyTextToClipboard(text);
         g_mapPositionCopiedTick = now;
         if (leftDown) ClearMapViewClickLatch(mapState); // no waypoint under the button
@@ -79,9 +98,9 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
                      kTrayGoldLine, 0.75f, 5.0f);
     DrawBoxAbs(widgetRaw, kBoxInnerGlowPrimitive, plateX + 3.0f, plateY + 3.0f, plateW - 6.0f, kPlateH - 6.0f,
                0xFF000000u, 0.25f, 6.0f);
-    const char* const kAxis[2] = {"X", "Z"};
-    const int value[2] = {shownX, shownZ};
-    for (int axis = 0; axis < 2; ++axis) {
+    const char* const kAxis[3] = {"X", spin ? "Y" : "Z", "Z"};
+    const int value[3] = {shownX, spin ? spinY : shownZ, shownZ};
+    for (int axis = 0; axis < cellCount; ++axis) {
         const float cx = plateX + 4.0f + kCellW * axis;
         if (axis > 0) DrawSolidRectAbs(widgetRaw, cx - 0.5f, plateY + 5.0f, 1.0f, kPlateH - 10.0f, 0xFF62A8C4u, 0.7f);
         char num[16]{};

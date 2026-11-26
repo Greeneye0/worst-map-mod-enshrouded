@@ -60,7 +60,7 @@ uint16_t g_own[kOwnH][kOwnW]{};
 // Dungeons 0-5 are the Hollow Halls, in the corner; from 6 the Ancient Vaults (ancientLands_beacon_dungeon_01-06: Engine
 // Chambers and the others), out over the island, above or under its ground: one is told by its box and its floors'
 // heights, not by a corner (make_halls.py, from scan_vault.py + trim_vault.py)
-constexpr uint32_t kHallCount = 6, kMaxDungeons = 32;
+constexpr uint32_t kHallCount = 6, kMaxDungeons = 255; // (a u8 per run: 255 none)
 float g_minY[kMaxDungeons]{}, g_maxY[kMaxDungeons]{}; // each dungeon's floor heights
 bool IsVault(int d) { return d >= static_cast<int>(kHallCount) && d < static_cast<int>(g_dungeonCount); }
 int FloorCount(int d);
@@ -75,9 +75,24 @@ bool InSpire(float x, float y, float z) {
     const int d = VaultAt(x, y, z); // none while halls.bin isn't loaded
     return d >= static_cast<int>(kHallCount + kVaultCount) && d < static_cast<int>(kOtherFirst);
 }
+// From 20 the caves and interiors by respawn beacons and Cinder's Cradle's islands (tools/resources/make_caves.py,
+// 2026-11-25): out in the open world beside its ground, so you're in one only standing on one of its own floors
+constexpr uint32_t kCaveFirst = kOtherFirst + 1;
+bool OnDungeonFloor(float x, float y, float z, int d, int reach = 4, float up = 6.0f); // below
+// Cinder's Cradle's floating islands: the last site, a map of its own levels across the whole archipelago
+bool IsIslands(int d) {
+    return d >= static_cast<int>(kCaveFirst) && d + 1 == static_cast<int>(g_dungeonCount) && g_dungeons[d].maxX - g_dungeons[d].minX > 1000.0f;
+}
 // The vault whose box holds this spot: 12 m round its floors, 20 m under the lowest and 25 m over the highest; -1 none
 int VaultAt(float x, float y, float z) {
     for (uint32_t d = kHallCount; d < g_dungeonCount; ++d) {
+        if (d >= kCaveFirst) {
+            const Dungeon& v = g_dungeons[d];
+            if (x >= v.minX - 3.0f && x <= v.maxX + 3.0f && z >= v.minZ - 3.0f && z <= v.maxZ + 3.0f &&
+                y >= g_minY[d] - 4.0f && y <= g_maxY[d] + 4.0f && OnDungeonFloor(x, y, z, static_cast<int>(d), 2, 3.0f))
+                return static_cast<int>(d);
+            continue;
+        }
         const Dungeon& v = g_dungeons[d];
         // (a site from kOtherFirst lies just under the ground with buildings over it, the Fort Kelvin catacombs under
         // the fort's rooms at 778 m: inside only from 3 m under its lowest floor to under 1 m over its highest; the fort
@@ -1262,6 +1277,12 @@ float g_mapBand = 8.0f;
 // highest; never into the floors round it). A level under it showing through a gap in it (a
 // spire's 956 m room under its 965 m floor) is then dimmed, not drawn as part of it.
 float g_mapLo = 0.0f, g_mapHi = 0.0f;
+uint64_t g_mapFrameTick = 0; // the World Map's last frame with this copy running (MapDungeonBand: old hot reload copies stay loaded)
+bool g_mapPlayerInside = false; // you are in the dungeon the map shows (MapDungeonName: no name then)
+std::string g_dungeonNames[256]; // a dungeon's name, from its pin's title when its map was opened from the pin
+void NoteDungeonName(int d, const char* name) {
+    if (d >= 0 && d < 256 && name && *name) g_dungeonNames[d] = name;
+}
 bool OnMapLevel(float y) { return y >= g_mapLo && y <= g_mapHi; }
 int FloorCount(int d);
 int FloorAt(int d, float y);
@@ -1286,8 +1307,111 @@ float GroundUnder(float x, float y, float z) {
     return best > -100000 ? static_cast<float>(best) : y;
 }
 
+// ---- levels (the full-detail areas': detail\levels.txt, tools\resources\levels.py). A floor (the heights between
+// its teleporter pads and the next floor's; a Hollow Hall or a cave whole) often holds storeys one over another: rooms
+// 8 m apart, a hall under a gallery, a Hollow Hall's 140 m. The detail holds one surface a column, so each floor is cut
+// into levels: bands of height in which (nearly) no column holds two storeys ("finish this feature for all the
+// dungeons", the user, 2026-11-25: a vault's floor baked whole showed its top storey, walls 30 m high round the rooms
+// under it). The map shows one level: yours when it opens, the others by the floor buttons.
+struct DetailLevel {
+    float lo, hi; // a floor cell of height y is on it when lo <= y < hi
+};
+std::map<int, std::vector<DetailLevel>> g_detailLevels; // [dungeon * 256 + floor]
+bool g_detailLevelsRead = false;
+int g_mapLevel = 0; // the level the map shows (of g_mapFloor's)
+const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
+    if (!g_detailLevelsRead) {
+        g_detailLevelsRead = true;
+        FILE* f = nullptr;
+        if (fopen_s(&f, greeneye::DataPath("detail\\levels.txt"), "r") == 0 && f) {
+            int dd = 0, ff = 0, ll = 0;
+            float lo = 0.0f, hi = 0.0f;
+            while (fscanf_s(f, "%d %d %d %f %f", &dd, &ff, &ll, &lo, &hi) == 5) {
+                if (dd < 0 || dd >= static_cast<int>(kMaxDungeons) || ff < 0 || ff > 255 || ll < 0 || ll > 255) continue;
+                auto& v = g_detailLevels[dd * 256 + ff];
+                if (static_cast<int>(v.size()) <= ll) v.resize(static_cast<size_t>(ll) + 1, DetailLevel{0.0f, 0.0f});
+                v[static_cast<size_t>(ll)] = {lo, hi};
+            }
+            std::fclose(f);
+        }
+    }
+    if (d < 0) return nullptr;
+    const auto it = g_detailLevels.find(d * 256 + std::max(0, floor));
+    return it != g_detailLevels.end() && !it->second.empty() ? &it->second : nullptr;
+}
+int LevelCount(int d, int floor) {
+    const auto* v = DetailLevels(d, floor);
+    return v ? static_cast<int>(v->size()) : 0;
+}
+// (0.75 m: what stands on a level's lowest floor may sit a little under the floor's own height)
+int LevelAt(int d, int floor, float y) {
+    const auto* v = DetailLevels(d, floor);
+    if (!v) return 0;
+    for (size_t i = 0; i + 1 < v->size(); ++i)
+        if (y + 0.75f < (*v)[i].hi) return static_cast<int>(i);
+    return static_cast<int>(v->size()) - 1;
+}
+// One number for where you are in a dungeon: its levels counted from the bottom over all its floors ("Floor 17 / 22").
+// The floor and the level within it shown side by side, "Floor 3 / 4 (5 / 6)", read as a puzzle ("this is so
+// confusing", the user, 2026-11-25). The map's label, the minimap's, the 3D view's chips all use this one.
+// The six Ancient Vaults are shown as several dungeons each: their parts lie far over each other and join only by
+// teleporter pairs, and the entrance tower on Cinder's Cradle lands you in one of them. In the Conservatory (under
+// Veilwater Basin) that part read as another dungeon than the one above ("I think the conservatory and this dungeon are
+// two different dungeons", "Split in two", then, for the other five towers' vaults, "Yes, all five", the user,
+// 2026-11-25). Each part (a teleporter floor of halls.bin) counts its own floors from 1; the map's title names the part
+// (map_key_panel.cpp: the tower's pin name for the part it lands in, the vault's for the rest). The floor buttons still
+// step from one part into the next.
+bool SplitParts(int d) { return d >= static_cast<int>(kHallCount) && d < static_cast<int>(kHallCount + kVaultCount) && FloorCount(d) > 1; }
+const char* PartNumeral(int floor) {
+    static const char* const kNumerals[] = {"I", "II", "III", "IV", "V", "VI"};
+    return floor >= 0 && floor < 6 ? kNumerals[floor] : "";
+}
+int LevelsBelow(int d, int floor) {
+    if (SplitParts(d)) return 0;
+    int sum = 0;
+    for (int f = 0; f < std::max(0, floor); ++f) sum += std::max(1, LevelCount(d, f));
+    return sum;
+}
+// (floor: the one shown or stood on, for a dungeon in parts)
+int LevelTotal(int d, int floor) {
+    if (d < 0) return 0;
+    if (SplitParts(d)) return std::max(1, LevelCount(d, std::max(0, floor)));
+    return LevelsBelow(d, std::max(1, FloorCount(d)));
+}
+int LevelNumberAt(int d, float y) { // (from 0)
+    const int floor = FloorCount(d) > 1 ? FloorAt(d, y) : -1;
+    return LevelsBelow(d, floor) + LevelAt(d, floor, y);
+}
+float FloorTop(int d, int i);
+// Shows a level of the map's floor: its heights as the map's band (within the floor's own and the dungeon's).
+// centre: the map's height goes to the level's middle (picked by the buttons), else it stays yours.
+void ApplyLevel(int level, bool centre) {
+    g_mapLevel = 0;
+    const auto* v = DetailLevels(g_mapDungeon, g_mapFloor);
+    if (!v) return;
+    level = std::max(0, std::min(static_cast<int>(v->size()) - 1, level));
+    g_mapLevel = level;
+    float lo = (*v)[static_cast<size_t>(level)].lo - 0.75f, hi = (*v)[static_cast<size_t>(level)].hi - 0.75f;
+    const int n = FloorCount(g_mapDungeon), i = g_mapFloor;
+    if (n > 1 && i >= 0) {
+        if (i > 0) lo = std::max(lo, FloorTop(g_mapDungeon, i - 1));
+        if (i + 1 < n) hi = std::min(hi, FloorTop(g_mapDungeon, i));
+    }
+    lo = std::max(lo, g_minY[g_mapDungeon] - 4.0f), hi = std::min(hi, g_maxY[g_mapDungeon] + 5.0f);
+    if (!(hi > lo)) return;
+    g_mapLo = lo, g_mapHi = hi;
+    if (centre || g_mapPy < lo || g_mapPy > hi) g_mapPy = (lo + hi) * 0.5f;
+    g_mapBand = 5000.0f + static_cast<float>(std::max(0, g_mapFloor) * 256 + level); // the grid's cache key
+}
+
+// A height is off the level the map shows (a floor of several levels: its pins and beacons show on their own level)
+bool OffMapLevel(float y) { return LevelCount(g_mapDungeon, g_mapFloor) > 1 && !OnMapLevel(y); }
+
+void SetMapLevel(float ground);
+uint32_t g_mapOpenSerial = 0; // counts the map's openings (the dungeon map's fog is read again each time)
 // When the World Map opens
 void OnMapOpen(uint8_t* client) {
+    ++g_mapOpenSerial;
     g_mapDungeon = -1;
     g_mapOverworld = false;
     float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -1298,8 +1422,13 @@ void OnMapOpen(uint8_t* client) {
     else if (InHall(x, y, z) && g_curDungeon >= 0) g_mapDungeon = g_curDungeon;
     else return;
     g_mapPx = x;
-    g_mapPy = GroundUnder(x, y, z);
     g_mapPz = z;
+    SetMapLevel(GroundUnder(x, y, z));
+}
+
+// The map's level round a height: a vault or spire on the floor holding it, else that height and 8 m up or down
+void SetMapLevel(float ground) {
+    g_mapPy = ground;
     // A vault or spire opens on the floor you're on
     g_mapFloor = -1;
     g_mapBand = 8.0f;
@@ -1309,10 +1438,8 @@ void OnMapOpen(uint8_t* client) {
         // Your own floor round where you stand, not its pads: a floor holds levels a wall's height apart (a spire's
         // 973 m hallway over its 965 m floor, no teleporter between): from below the hallway is a wall, from on it the
         // floor below is
-        const float ground = g_mapPy;
         SelectFloor(FloorAt(g_mapDungeon, ground));
         const int i = g_mapFloor, n = FloorCount(g_mapDungeon);
-        const Beacon& f = FloorRec(g_mapDungeon, i);
         const float floorLo = i > 0 ? FloorTop(g_mapDungeon, i - 1) : -1e9f;
         const float floorHi = i + 1 < n ? FloorTop(g_mapDungeon, i) : 1e9f;
         g_mapPy = ground;
@@ -1320,6 +1447,23 @@ void OnMapOpen(uint8_t* client) {
         g_mapHi = std::min(floorHi, ground + 5.0f);
         g_mapBand = (g_mapHi - g_mapLo) * 0.5f + 1000.0f; // the grid's cache key (apart from a pick by the buttons)
     }
+    // (with full-detail levels: the level holding it)
+    if (DetailLevels(g_mapDungeon, g_mapFloor)) ApplyLevel(LevelAt(g_mapDungeon, g_mapFloor, ground), false);
+}
+
+// Opened from the overworld on a dungeon's own pin (the user, 2026-11-25: "open the dungeon map by clicking the
+// respective dungeon / temple icon"): its map at its way in, the level of its first beacon or reference point (a Hollow
+// Hall's arrival), else its lowest floor
+void OpenDungeonMap(int d) {
+    if (!Load() || d < 0 || d >= static_cast<int>(g_dungeonCount)) return;
+    const Dungeon& g = g_dungeons[d];
+    g_mapDungeon = d;
+    g_mapOverworld = false;
+    g_mapPx = (g.minX + g.maxX) * 0.5f;
+    g_mapPz = (g.minZ + g.maxZ) * 0.5f;
+    float y = g_minY[d] + 1.0f;
+    if (g.Beacons() + g.Pads() + g.Exits() > 0) y = g_beacons[g.firstBeacon].y;
+    SetMapLevel(y);
 }
 
 // Where the map centres when it opens or switches: the dungeon's middle, or its entrance in the overworld
@@ -1338,6 +1482,29 @@ bool MapFocus(float& x, float& z) {
 }
 
 bool MapActive() { return g_mapDungeon >= 0 && !g_mapOverworld; }
+// The dungeon map's Return Beacon or teleport pad under the cursor and its spot, noted each frame it is hovered
+// (DrawMapBeacons), so Embervale Teleport aims at it (MapHoveredIcon). A pad (a pair's or a one-way one) is marked
+// keepOff: landing on it could set it off, so the teleport lands beside it.
+struct HoverSpot {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    uint64_t tick = 0;
+    char name[96]{}; // its title ("Return Beacon 2", "Teleporter A"): MapHoveredIconName
+    bool keepOff = false; // a teleport pad: land beside it, not on it
+} g_hoverSpot;
+void NoteHoverSpot(float x, float y, float z, const char* name, bool keepOff) {
+    g_hoverSpot.x = x, g_hoverSpot.y = y, g_hoverSpot.z = z, g_hoverSpot.tick = GetTickCount64(), g_hoverSpot.keepOff = keepOff;
+    std::snprintf(g_hoverSpot.name, sizeof(g_hoverSpot.name), "%s", name ? name : "");
+}
+bool HoveredSpotKeepOff() { return g_hoverSpot.keepOff; }
+bool HoveredBeacon(double* xyz) {
+    if (!MapActive() || !g_hoverSpot.tick || GetTickCount64() - g_hoverSpot.tick > 150ULL || !(g_hoverSpot.y > 0.0f)) return false;
+    xyz[0] = g_hoverSpot.x, xyz[1] = g_hoverSpot.y, xyz[2] = g_hoverSpot.z;
+    return true;
+}
+const char* HoveredBeaconName() {
+    double xyz[3];
+    return HoveredBeacon(xyz) && g_hoverSpot.name[0] ? g_hoverSpot.name : nullptr;
+}
 
 // ---- floors (a vault's or spire's): floor i is {lowest, highest} m; it reaches halfway to the floors round it
 int FloorCount(int d) { return d >= 0 && d < static_cast<int>(g_dungeonCount) ? static_cast<int>(g_dungeons[d].Floors()) : 0; }
@@ -1373,10 +1540,26 @@ void SelectFloor(int i) {
     if (i > 0) g_mapLo = std::max(g_mapLo, FloorTop(g_mapDungeon, i - 1));
     if (i + 1 < n) g_mapHi = std::min(g_mapHi, FloorTop(g_mapDungeon, i));
     g_mapBand = (g_mapHi - g_mapLo) * 0.5f; // the grid's cache key
+    // (with full-detail levels: the level its pads are on)
+    if (DetailLevels(g_mapDungeon, i)) ApplyLevel(LevelAt(g_mapDungeon, i, g_mapPy), true);
 }
-// The map's floor one up (+1) or down (-1); true when it changed
+// The map's floor one up (+1) or down (-1); true when it changed. With full-detail levels: the next level of the floor,
+// past its last one the next floor's nearest.
 bool StepFloor(int dir) {
-    if (!MapActive() || g_mapFloor < 0) return false;
+    if (!MapActive()) return false;
+    if (const auto* v = DetailLevels(g_mapDungeon, g_mapFloor)) {
+        const int level = g_mapLevel + dir;
+        if (level >= 0 && level < static_cast<int>(v->size())) {
+            ApplyLevel(level, true);
+            return true;
+        }
+        const int f = g_mapFloor + dir;
+        if (g_mapFloor < 0 || f < 0 || f >= FloorCount(g_mapDungeon)) return false;
+        SelectFloor(f);
+        if (const auto* w = DetailLevels(g_mapDungeon, f)) ApplyLevel(dir > 0 ? 0 : static_cast<int>(w->size()) - 1, true);
+        return true;
+    }
+    if (g_mapFloor < 0) return false;
     const int before = g_mapFloor;
     SelectFloor(g_mapFloor + dir);
     return g_mapFloor != before;
@@ -1384,9 +1567,9 @@ bool StepFloor(int dir) {
 // The minimap's: your floor and the count in a vault or spire (false elsewhere or with one floor)
 bool MinimapFloor(float px, float py, float pz, int& floor, int& count) {
     const int d = g_dungeonCount ? VaultAt(px, py, pz) : -1;
-    count = FloorCount(d);
+    count = LevelTotal(d, FloorCount(d) > 1 ? FloorAt(d, py) : -1);
     if (count < 2) return false;
-    floor = FloorAt(d, py);
+    floor = LevelNumberAt(d, py);
     return true;
 }
 int g_mapFitStep = -1; // the zoom step (kMapZoomSteps index) that shows the whole dungeon: the map zooms out no further
@@ -1415,8 +1598,15 @@ bool MapExtent(float& w, float& h) {
 // On the overworld map (and its view from inside a hall) the world's north-west corner shows nothing: the Hollow
 // Halls are carved in its rock and there is no island there (no level area), so all it holds is the halls' places
 // and the rock around them; the dungeon map shows them
+namespace spin {
+extern bool g_on;       // dungeon_spin.inl
+extern bool g_ownQuery; // its own pins asking (below): the map's rules, not "everything hidden"
+}
 bool InCorner(float x, float z) { return x < kCornerMaxX && z > kCornerMinZ; }
 bool MapHides(float x, float z) {
+    // The spin view draws its own pins where they stand in 3D: everything placed on the flat map (the game's markers,
+    // the mod's chests in the game's arrays, its own flat icons) drifted across it (2026-11-25)
+    if (spin::g_on && !spin::g_ownQuery) return true;
     const bool corner = InCorner(x, z);
     if (!MapActive()) return corner;
     if (IsVault(g_mapDungeon)) return !NearDungeon(x, z, g_mapDungeon); // a vault's map: only its own box
@@ -1429,16 +1619,16 @@ bool VaultMapHidesHeight(float y) {
 }
 
 // On one of dungeon d's own floors: one within 4 m around and 6 m up or down (a chest stands on its floor)
-bool OnDungeonFloor(float x, float y, float z, int d) {
-    if (!Load()) return false;
+bool OnDungeonFloor(float x, float y, float z, int d, int reach, float up) {
+    if (!g_runs) return false;
     const int xc = static_cast<int>(std::floor(x)), zc = static_cast<int>(std::floor(z));
-    for (int zz = zc - 4; zz <= zc + 4; ++zz) {
+    for (int zz = zc - reach; zz <= zc + reach; ++zz) {
         if (zz < static_cast<int>(g_z0) || zz >= static_cast<int>(g_z0 + g_rows)) continue;
         const uint32_t r = static_cast<uint32_t>(zz) - g_z0;
         for (uint32_t i = g_rowStart[r]; i < g_rowStart[r + 1]; ++i) {
             const Run& run = g_runs[i];
-            if (g_runDungeon[i] != d || xc + 4 < run.x0 || xc - 4 >= run.x0 + run.length) continue;
-            if (std::fabs(run.Y() - y) <= 6.0f) return true;
+            if (g_runDungeon[i] != d || xc + reach < run.x0 || xc - reach >= run.x0 + run.length) continue;
+            if (std::fabs(run.Y() - y) <= up) return true;
         }
     }
     return false;
@@ -1448,6 +1638,7 @@ bool OnDungeonFloor(float x, float y, float z, int d) {
 constexpr float kNoHallChestHeight = 30.0f; // a chest of no hall (1, far from them all) shows only this near your height
 
 bool MapHidesChest(size_t chest) {
+    if (spin::g_on && !spin::g_ownQuery) return true; // (as MapHides)
     const ChestSpawn& sp = kChestSpawns[chest];
     const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
     const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
@@ -1456,11 +1647,11 @@ bool MapHidesChest(size_t chest) {
     if (IsVault(g_mapDungeon)) { // a vault's or spire's: the island's chests standing on its own floors (no hall's)
         const float y = static_cast<float>(sp.py1) + static_cast<float>(sp.py0) / 65536.0f;
         return hall != kChestNotInHalls || !OnDungeonFloor(x, y, z, g_mapDungeon) ||
-               (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor); // only the floor shown's
+               (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) || OffMapLevel(y); // only the floor and level shown's
     }
     if (hall == kChestNotInHalls) return true;
-    if (hall != kChestNoHall) return hall != g_mapDungeon;
     const float y = static_cast<float>(sp.py1) + static_cast<float>(sp.py0) / 65536.0f;
+    if (hall != kChestNoHall) return hall != g_mapDungeon || OffMapLevel(y);
     return !NearDungeon(x, z, g_mapDungeon) || std::fabs(y - g_mapPy) > kNoHallChestHeight;
 }
 
@@ -1500,10 +1691,29 @@ bool MapHidesAt(float x, float y, float z, bool wide = false) {
     if (!MapActive()) return false;
     // a vault's or spire's: only what's on the floor shown (a lore note on floor 1 showed on all five, 2026-11-09)
     if (IsVault(g_mapDungeon))
-        return VaultMapHidesHeight(y) || (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor);
+        return VaultMapHidesHeight(y) || (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) || OffMapLevel(y);
     int run = NearestRun(x, y, z, true);
     if (run < 0 && wide) run = NearestRun(x, y, z, true, 48);
-    return run >= 0 && g_runDungeon[run] != g_mapDungeon;
+    return (run >= 0 && g_runDungeon[run] != g_mapDungeon) || OffMapLevel(y);
+}
+
+// A custom pin made on a dungeon's map: the game gives every pin the height 0, and one made on a dungeon map takes that
+// map's level as its height (shared_pins.inl LiftToMapLevel), so a pin with a height is a dungeon's. It shows on its
+// dungeon's map, on its own level, and not on the overworld map ("it's getting created on the over world map, not the
+// dungeon map. I don't want it on the overworld map", the user, 2026-11-25). Cinder's Cradle's islands are part of
+// the overworld: a pin made on their map shows on both.
+bool DungeonPinHidden(float x, float y, float z) {
+    if (y <= 1.0f || !Load()) return false;
+    if (!MapActive()) {
+        const int last = static_cast<int>(g_dungeonCount) - 1;
+        if (last >= 0 && IsIslands(last)) {
+            const Dungeon& v = g_dungeons[last];
+            if (x >= v.minX - 16.0f && x <= v.maxX + 16.0f && z >= v.minZ - 16.0f && z <= v.maxZ + 16.0f) return false;
+        }
+        return true;
+    }
+    if (FloorCount(g_mapDungeon) > 1 && g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) return true;
+    return OffMapLevel(y);
 }
 
 // HD images use hdpool: fixed native allocations, updated in place before BeginFrame.
@@ -1554,7 +1764,33 @@ struct MatTex {
     int w = 0, h = 0;
     float tiling = 0.0f; // repeats a metre
     std::vector<uint32_t> rgba;
+    // For the full-detail maps (Detail, below): smaller copies (each half the last, down to 8 px) so a texture drawn
+    // small isn't noise, and how much to lift it (the game's blocks are near black)
+    std::vector<std::vector<uint32_t>> mips;
+    float gain = 1.0f;
 };
+void BuildMips(MatTex& t) {
+    if (!t.w || t.w != t.h) return;
+    double lum = 0.0;
+    for (const uint32_t px : t.rgba) lum += (px & 0xff) + ((px >> 8) & 0xff) + ((px >> 16) & 0xff);
+    lum /= 3.0 * 255.0 * static_cast<double>(t.rgba.size());
+    t.gain = static_cast<float>(std::pow(0.42 / std::max(lum, 0.02), 0.75));
+    const std::vector<uint32_t>* src = &t.rgba;
+    for (int size = t.w / 2; size >= 8; size /= 2) {
+        std::vector<uint32_t> m(static_cast<size_t>(size) * size);
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x) {
+                uint32_t c[3]{};
+                for (int k = 0; k < 4; ++k) {
+                    const uint32_t px = (*src)[static_cast<size_t>(y * 2 + (k >> 1)) * (size * 2) + x * 2 + (k & 1)];
+                    c[0] += px & 0xff, c[1] += (px >> 8) & 0xff, c[2] += (px >> 16) & 0xff;
+                }
+                m[static_cast<size_t>(y) * size + x] = 0xff000000u | ((c[2] / 4) << 16) | ((c[1] / 4) << 8) | (c[0] / 4);
+            }
+        t.mips.push_back(std::move(m));
+        src = &t.mips.back();
+    }
+}
 MatTex g_matTex[256];
 std::atomic<int> g_texState{0}; // 0 not asked, 1 loading, 2 ready, 3 failed
 
@@ -1573,6 +1809,7 @@ void LoadTextures() {
             MatTex& t = g_matTex[mat];
             if (DecodePng(std::wstring(path.begin(), path.end()), t.rgba, t.w, t.h)) {
                 t.tiling = tiling;
+                BuildMips(t);
                 ++loaded;
             }
         }
@@ -1585,7 +1822,151 @@ void LoadTextures() {
 // The columns a map shows: per 1 m, the floor drawn (its height and material), its light and whether it's dimmed.
 // The dungeon map's: the floor nearest the height you stood at when it opened, dimmed off your level; the minimap's:
 // the floor you'd walk to (Flood), dimmed where you can't walk to it from here.
+// ---- full-detail maps (the user, 2026-11-25: "I still want an HD view ... I don't feel it is detailed enough", then
+// "finish this feature for all the dungeons"). Baked from the game's own 0.5 m voxels (tools/resources bake_all.py:
+// mock_volume.py + mock_render.py): each dungeon floor in areas of 256 m, data/detail/d<dungeon>_f<floor>_a<n>.bin
+// (floor 0 for a dungeon without floors). An area: one 0.5 m cell a column, rows south first: the sun on it (smooth
+// surfaces, cast shadows), what darkens it (corners, drops, steps; 200 = 1), flags (1 a wall or rock cut 3 m over the
+// floor you walk on, 2 empty space, 3 a wall's rim), its material (blended where materials meet) and its height (u16,
+// 1/16 m over yBase; a wall's: where it is cut). File: "DET3", i32 x0, z0 (m), w, h (cells), f32 yBase, u32 raw size,
+// then the five arrays packed with Windows' Compression API (XPRESS with Huffman).
+#include <compressapi.h>
+#pragma comment(lib, "cabinet.lib")
+struct Detail {
+    int x0 = 0, z0 = 0, w = 0, h = 0;
+    float yBase = 0.0f;
+    std::vector<uint8_t> sun, mul, flags, mat;
+    std::vector<uint16_t> height;
+    bool Holds(float x, float z) const { return x >= x0 && z >= z0 && x < x0 + w * 0.5f && z < z0 + h * 0.5f; }
+};
+struct DetailHead {
+    char magic[4];
+    int32_t x0, z0, w, h;
+    float yBase;
+    uint32_t raw;
+};
+static_assert(sizeof(DetailHead) == 28, "detail file header");
+std::shared_ptr<const Detail> LoadDetail(const std::string& path) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return nullptr;
+    DetailHead head{};
+    std::vector<uint8_t> packed, raw;
+    bool ok = std::fread(&head, sizeof(head), 1, f) == 1 && std::memcmp(head.magic, "DET3", 4) == 0 && head.w > 0 && head.h > 0 &&
+              head.w <= 2048 && head.h <= 2048 && head.raw == static_cast<uint32_t>(head.w) * head.h * 6u;
+    if (ok) {
+        std::fseek(f, 0, SEEK_END);
+        const long size = std::ftell(f);
+        std::fseek(f, sizeof(head), SEEK_SET);
+        ok = size > static_cast<long>(sizeof(head)) && size < (64 << 20);
+        if (ok) {
+            packed.resize(static_cast<size_t>(size) - sizeof(head));
+            ok = std::fread(packed.data(), 1, packed.size(), f) == packed.size();
+        }
+    }
+    std::fclose(f);
+    if (ok) {
+        raw.resize(head.raw);
+        DECOMPRESSOR_HANDLE dh = nullptr;
+        SIZE_T got = 0;
+        ok = CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &dh) &&
+             Decompress(dh, packed.data(), packed.size(), raw.data(), raw.size(), &got) && got == raw.size();
+        if (dh) CloseDecompressor(dh);
+    }
+    if (!ok) return nullptr;
+    auto d = std::make_shared<Detail>();
+    d->x0 = head.x0, d->z0 = head.z0, d->w = head.w, d->h = head.h, d->yBase = head.yBase;
+    const size_t n = static_cast<size_t>(head.w) * head.h;
+    d->sun.assign(raw.begin(), raw.begin() + n);
+    d->mul.assign(raw.begin() + n, raw.begin() + 2 * n);
+    d->flags.assign(raw.begin() + 2 * n, raw.begin() + 3 * n);
+    d->mat.assign(raw.begin() + 3 * n, raw.begin() + 4 * n);
+    d->height.resize(n);
+    std::memcpy(d->height.data(), raw.data() + 4 * n, n * 2);
+    return d;
+}
+
+// A dungeon floor's areas: their boxes from the files' headers when the floor is first asked for, each area's data
+// read the first time something of it is drawn (on the tile thread or the UI's), kept after
+struct DetailSet {
+    struct Area {
+        int x0 = 0, z0 = 0, w = 0, h = 0;
+        std::string path;
+        std::mutex lock;
+        std::shared_ptr<const Detail> data;
+        bool tried = false;
+        bool Holds(float x, float z) const { return x >= x0 && z >= z0 && x < x0 + w * 0.5f && z < z0 + h * 0.5f; }
+    };
+    std::vector<std::unique_ptr<Area>> areas;
+    float minX = 1e9f, minZ = 1e9f, maxX = -1e9f, maxZ = -1e9f;
+    int AreaAt(float x, float z) const {
+        for (size_t i = 0; i < areas.size(); ++i)
+            if (areas[i]->Holds(x, z)) return static_cast<int>(i);
+        return -1;
+    }
+    std::shared_ptr<const Detail> Get(int i) const {
+        if (i < 0 || i >= static_cast<int>(areas.size())) return nullptr;
+        Area& a = *areas[i];
+        std::lock_guard<std::mutex> guard(a.lock);
+        if (!a.tried) {
+            a.tried = true;
+            a.data = LoadDetail(a.path);
+            if (!a.data && g_log) g_log("Hollow Halls: full-detail area %s unreadable", a.path.c_str());
+        }
+        return a.data;
+    }
+    std::shared_ptr<const Detail> At(float x, float z) const { return Get(AreaAt(x, z)); }
+};
+std::map<int, std::shared_ptr<const DetailSet>> g_detailSets;
+// A level's areas (of a floor; 0 without floors); null when it has none
+std::shared_ptr<const DetailSet> DetailsFor(int dungeon, int floor, int level) {
+    if (dungeon < 0) return nullptr;
+    floor = std::max(0, floor), level = std::max(0, level);
+    const int key = (dungeon * 256 + floor) * 256 + level;
+    if (const auto it = g_detailSets.find(key); it != g_detailSets.end()) return it->second;
+    auto& slot = g_detailSets[key];
+    auto set = std::make_shared<DetailSet>();
+    for (int a = 0; a < 256; ++a) {
+        char rel[64];
+        std::snprintf(rel, sizeof(rel), "detail\\d%d_f%d_l%d_a%d.bin", dungeon, floor, level, a);
+        const std::string path = greeneye::DataPath(rel);
+        FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) break;
+        DetailHead head{};
+        const bool ok = std::fread(&head, sizeof(head), 1, f) == 1 && std::memcmp(head.magic, "DET3", 4) == 0 && head.w > 0 && head.h > 0;
+        std::fclose(f);
+        if (!ok) continue;
+        auto area = std::make_unique<DetailSet::Area>();
+        area->x0 = head.x0, area->z0 = head.z0, area->w = head.w, area->h = head.h, area->path = path;
+        set->minX = std::min(set->minX, static_cast<float>(head.x0)), set->minZ = std::min(set->minZ, static_cast<float>(head.z0));
+        set->maxX = std::max(set->maxX, head.x0 + head.w * 0.5f), set->maxZ = std::max(set->maxZ, head.z0 + head.h * 0.5f);
+        set->areas.push_back(std::move(area));
+    }
+    if (!set->areas.empty()) slot = set;
+    if (g_log && slot) g_log("Hollow Halls: dungeon %d floor %d level %d has %zu full-detail areas", dungeon, floor, level, set->areas.size());
+    return slot;
+}
+// The areas of the level the map shows
+std::shared_ptr<const DetailSet> MapDetails() { return DetailsFor(g_mapDungeon, g_mapFloor, g_mapLevel); }
+
 struct LevelGrid {
+    std::shared_ptr<const DetailSet> details; // the floor's full-detail areas (drawn in the plan's place)
+    // Fog of war on the dungeon map, as the overworld's (the user, 2026-11-25: "let's also support fog of war, same as
+    // the overworld map"): the game's own explored state per 4 m cell of the dungeon's box when the map opened (0 / 255),
+    // and the Fog setting then (0 Explored: what you haven't seen is not drawn; 1 Hybrid: dimmed; 2 Reveal All). Not in
+    // the Hollow Halls: the game's fog never clears in their corner of the world.
+    std::vector<uint8_t> fog;
+    int fogMode = 2, fogW = 0, fogH = 0;
+    // How much of a spot shows: 1 seen ... 0 unseen and hidden (Hybrid: 0.3), soft across a cell
+    float FogAt(float wx, float wz) const {
+        if (fogMode == 2 || fog.empty()) return 1.0f;
+        const float fx = (wx - x0) / 4.0f - 0.5f, fz = (wz - (z1 - h)) / 4.0f - 0.5f;
+        const int ix = std::max(0, std::min(fogW - 2, static_cast<int>(std::floor(fx))));
+        const int iz = std::max(0, std::min(fogH - 2, static_cast<int>(std::floor(fz))));
+        const float ax = std::max(0.0f, std::min(1.0f, fx - ix)), az = std::max(0.0f, std::min(1.0f, fz - iz));
+        const uint8_t* p = fog.data() + static_cast<size_t>(iz) * fogW + ix;
+        const float seen = ((p[0] * (1 - ax) + p[1] * ax) * (1 - az) + (p[fogW] * (1 - ax) + p[fogW + 1] * ax) * az) / 255.0f;
+        return fogMode == 0 ? seen : 0.3f + 0.7f * seen;
+    }
     uint32_t gen = 0;
     int kind = 0;                      // 0 the dungeon map's, 1 the minimap's
     int x0 = 0, z1 = 0, w = 0, h = 0;  // world: x0 west edge, z1 north edge (exclusive); row 0 north
@@ -1747,8 +2128,23 @@ std::shared_ptr<LevelGrid> BuildBandGrid(int kind, int x0, int z1, int w, int h,
 }
 std::shared_ptr<const LevelGrid> BuildMapGrid(int d, float py) {
     const Dungeon& dg = g_dungeons[d];
-    return BuildBandGrid(0, static_cast<int>(dg.minX), static_cast<int>(dg.maxZ), static_cast<int>(dg.maxX - dg.minX),
-                         static_cast<int>(dg.maxZ - dg.minZ), d, py, g_mapLo, g_mapHi, g_mapPx, g_mapPz);
+    auto grid = BuildBandGrid(0, static_cast<int>(dg.minX), static_cast<int>(dg.maxZ), static_cast<int>(dg.maxX - dg.minX),
+                              static_cast<int>(dg.maxZ - dg.minZ), d, py, g_mapLo, g_mapHi, g_mapPx, g_mapPz);
+    // (the test area: Cinder's Cradle's top level, the Citadel)
+    if (grid) grid->details = DetailsFor(d, g_mapFloor, g_mapLevel);
+    if (grid && d >= static_cast<int>(kHallCount) && g_fogRevealMode != FogRevealMode::RevealAll) {
+        if (uint8_t* client = GetUiClient()) {
+            grid->fogMode = static_cast<int>(g_fogRevealMode);
+            grid->fogW = grid->w / 4 + 1, grid->fogH = grid->h / 4 + 1;
+            grid->fog.assign(static_cast<size_t>(grid->fogW) * grid->fogH, 0);
+            const int zSouth = grid->z1 - grid->h;
+            for (int j = 0; j < grid->fogH; ++j)
+                for (int i = 0; i < grid->fogW; ++i)
+                    if (IsPositionExploredByCharacter(client, grid->x0 + i * 4 + 2, zSouth + j * 4 + 2))
+                        grid->fog[static_cast<size_t>(j) * grid->fogW + i] = 255;
+        }
+    }
+    return grid;
 }
 
 // The minimap's, from the walking flood (g_grid): the floor reached first, else (not reachable) the nearest, dimmed.
@@ -1888,17 +2284,162 @@ std::unordered_set<uint64_t> g_tileQueued;
 bool g_tileWorker = false;
 constexpr size_t kMaxTiles = 200; // ~50 MiB CPU cache; GPU residency is bounded separately by hdpool
 
+// x ^ e for x in 0..1, from a table (two powers a pixel on the tile thread: std::pow was most of a tile's time)
+struct PowTable {
+    float v[1025];
+    explicit PowTable(float e) {
+        for (int i = 0; i <= 1024; ++i) v[i] = std::pow(i / 1024.0f, e);
+    }
+    float operator()(float x) const { return v[static_cast<int>(std::max(0.0f, std::min(1.0f, x)) * 1024.0f)]; }
+};
+// A material's texture at a spot, at the size it is drawn (ppm px a metre), lifted: r, g, b 0..1
+void DetailTexel(uint8_t m, float wx, float wz, float ppm, float* rgb) {
+    static const uint8_t kStandIn[][2] = {{101, 100}, {102, 44}, {103, 100}, {108, 100}, {109, 100}, {112, 157}, {212, 157}};
+    const MatTex* t = &g_matTex[m];
+    if (!t->w)
+        for (const auto& s : kStandIn)
+            if (s[0] == m) t = &g_matTex[s[1]];
+    uint32_t px;
+    float gain = 1.0f;
+    if (t->w) {
+        int size = t->w;
+        const std::vector<uint32_t>* img = &t->rgba;
+        float texels = static_cast<float>(t->w) * t->tiling / ppm; // texels a pixel
+        for (size_t l = 0; l < t->mips.size() && texels >= 1.5f; ++l, texels *= 0.5f) img = &t->mips[l], size /= 2;
+        const float u = wx * t->tiling, v = -wz * t->tiling;
+        const int tu = static_cast<int>((u - std::floor(u)) * size) % size;
+        const int tv = static_cast<int>((v - std::floor(v)) * size) % size;
+        px = (*img)[static_cast<size_t>(tv) * size + tu];
+        gain = t->gain;
+    } else {
+        px = g_materialColour ? g_materialColour[m] : 0xff707070u;
+    }
+    static const PowTable lift(0.9f);
+    for (int c = 0; c < 3; ++c) rgb[c] = lift(static_cast<float>((px >> (8 * c)) & 0xff) / 255.0f * gain);
+}
+
+// A full-detail area's pixel (false: outside it)
+bool DetailPixel(const Detail& d, float wx, float wz, float ppm, uint32_t& out) {
+    const float lx = (wx - d.x0) * 2.0f, lz = (wz - d.z0) * 2.0f;
+    if (lx < 0.0f || lz < 0.0f || lx >= d.w || lz >= d.h) return false;
+    const int cx = static_cast<int>(lx), cz = static_cast<int>(lz);
+    const uint8_t flag = d.flags[static_cast<size_t>(cz) * d.w + cx];
+    if (flag == 2) { // empty space
+        out = 0;
+        return true;
+    }
+    if (flag == 4) {
+        // Water (the bake's: the game's starting water, tools/resources/watersurf.py): blue, darker the deeper it is
+        // (mul), with faint ripples; a pale line along its shore. A vault's flooded shaft was empty space on the map
+        // ("infront of me is water but it doesn't look like that on the map", the user, 2026-11-25).
+        const float depth = d.mul[static_cast<size_t>(cz) * d.w + cx] / 200.0f; // 1 shallow ... 0.4 deep
+        const float ripple = 0.5f + 0.5f * std::sin(wx * 2.3f + 1.9f * std::sin(wz * 1.1f)) * std::sin(wz * 2.9f + 1.3f * std::sin(wx * 0.7f));
+        const float ex = lx - cx, ez = lz - cz;
+        auto dry = [&](int x, int z) {
+            return x >= 0 && z >= 0 && x < d.w && z < d.h && d.flags[static_cast<size_t>(z) * d.w + x] != 4;
+        };
+        constexpr float kShore = 0.35f;
+        const bool shore = (ex < kShore && dry(cx - 1, cz)) || (ex > 1.0f - kShore && dry(cx + 1, cz)) || (ez < kShore && dry(cx, cz - 1)) ||
+                           (ez > 1.0f - kShore && dry(cx, cz + 1));
+        const float k = (0.55f + 0.45f * depth) * (0.94f + 0.12f * ripple) * (shore ? 1.45f : 1.0f);
+        const float r = std::min(255.0f, (26.0f + 34.0f * depth) * k), g = std::min(255.0f, (84.0f + 62.0f * depth) * k);
+        const float b = std::min(255.0f, (128.0f + 56.0f * depth) * k);
+        out = 0xff000000u | (static_cast<uint32_t>(b) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(r);
+        return true;
+    }
+    if (flag == 1 || flag == 3) { // a wall or rock cut 3 m over the floor: dark, hatched; lighter along its edge (its rim)
+        const float ex = lx - cx, ez = lz - cz;
+        auto open = [&](int x, int z) {
+            return x >= 0 && z >= 0 && x < d.w && z < d.h && !(d.flags[static_cast<size_t>(z) * d.w + x] & 1);
+        };
+        constexpr float kRim = 0.4f; // (0.2 m)
+        if (flag == 3 && ((ex < kRim && open(cx - 1, cz)) || (ex > 1.0f - kRim && open(cx + 1, cz)) || (ez < kRim && open(cx, cz - 1)) ||
+                          (ez > 1.0f - kRim && open(cx, cz + 1)))) {
+            out = 0xff7a706bu; // (0xAABBGGRR)
+            return true;
+        }
+        const bool hatch = ((static_cast<int>(std::floor(wx * 8.0f)) + static_cast<int>(std::floor(wz * 8.0f))) / 3) % 4 == 0;
+        out = hatch ? 0xff29241fu : 0xff211c1bu;
+        return true;
+    }
+    // light and materials: between the cells' middles
+    const float gx = std::max(0.0f, lx - 0.5f), gz = std::max(0.0f, lz - 0.5f);
+    const int ix = std::min(static_cast<int>(gx), d.w - 2), iz = std::min(static_cast<int>(gz), d.h - 2);
+    const float ax = std::min(1.0f, gx - ix), az = std::min(1.0f, gz - iz);
+    const size_t at = static_cast<size_t>(iz) * d.w + ix;
+    const float wts[4] = {(1 - ax) * (1 - az), ax * (1 - az), (1 - ax) * az, ax * az};
+    const size_t idx[4] = {at, at + 1, at + d.w, at + d.w + 1};
+    // (a wall's or empty cell's light isn't the floor's: the floor's own, of the cells that are floor)
+    float sun = 0.0f, mul = 0.0f, lit = 0.0f;
+    for (int a = 0; a < 4; ++a)
+        if (d.flags[idx[a]] == 0) sun += d.sun[idx[a]] * wts[a], mul += d.mul[idx[a]] * wts[a], lit += wts[a];
+    if (lit > 0.0f) sun /= lit * 255.0f, mul /= lit * 200.0f;
+    else sun = d.sun[static_cast<size_t>(cz) * d.w + cx] / 255.0f, mul = d.mul[static_cast<size_t>(cz) * d.w + cx] / 200.0f;
+    const uint8_t mats[4] = {d.mat[idx[0]], d.mat[idx[1]], d.mat[idx[2]], d.mat[idx[3]]};
+    float rgb[3]{}, total = 0.0f;
+    for (int a = 0; a < 4; ++a) {
+        if (!mats[a] || d.flags[idx[a]] != 0) continue;
+        float w = wts[a];
+        bool counted = false;
+        for (int b = 0; b < a; ++b)
+            if (mats[b] == mats[a] && d.flags[idx[b]] == 0) counted = true; // (with its first)
+        if (counted) continue;
+        for (int b = a + 1; b < 4; ++b)
+            if (mats[b] == mats[a] && d.flags[idx[b]] == 0) w += wts[b];
+        w *= w; // (a firmer edge than a plain blend)
+        if (w <= 0.0f) continue;
+        float c[3];
+        DetailTexel(mats[a], wx, wz, ppm, c);
+        rgb[0] += c[0] * w, rgb[1] += c[1] * w, rgb[2] += c[2] * w, total += w;
+    }
+    if (total <= 0.0f) {
+        float c[3];
+        DetailTexel(d.mat[static_cast<size_t>(cz) * d.w + cx], wx, wz, ppm, c);
+        rgb[0] = c[0], rgb[1] = c[1], rgb[2] = c[2], total = 1.0f;
+    }
+    // a cool sky and a warm sun; a little more colour
+    static const float kAmb[3] = {0.36f, 0.40f, 0.48f}, kSun[3] = {1.0f, 0.94f, 0.82f};
+    float c[3], grey = 0.0f;
+    for (int a = 0; a < 3; ++a) c[a] = rgb[a] / total * (kAmb[a] + 0.95f * sun * kSun[a]) * mul, grey += c[a] / 3.0f;
+    uint32_t px = 0xff000000u;
+    for (int a = 0; a < 3; ++a) {
+        static const PowTable tone(0.92f);
+        const float v = tone(grey + (c[a] - grey) * 1.35f);
+        px |= static_cast<uint32_t>(v * 255.0f) << (8 * a);
+    }
+    out = px;
+    return true;
+}
+
 void RenderTile(const LevelGrid& g, const TileKey& k, std::vector<uint32_t>& out) {
     const float ppm = static_cast<float>(1 << k.level), span = kTilePx / ppm;
     const float wx0 = k.tx * span, wzTop = (k.tz + 1) * span;
     out.assign(static_cast<size_t>(kTilePx) * kTilePx, 0u);
     bool any = false;
+    std::shared_ptr<const Detail> area;
     for (int j = 0; j < kTilePx; ++j) {
         const float wz = wzTop - (j + 0.5f) / ppm;
         const int cz = static_cast<int>(std::floor(wz));
         for (int i = 0; i < kTilePx; ++i) {
             const float wx = wx0 + (i + 0.5f) / ppm;
             const int cx = static_cast<int>(std::floor(wx));
+            if (g.details) {
+                // (the area this spot is in: the last one's first; its data read here the first time, on this thread)
+                if (!area || !area->Holds(wx, wz)) area = g.details->At(wx, wz);
+                uint32_t dpx = 0;
+                if (area && DetailPixel(*area, wx, wz, ppm, dpx)) {
+                    if (dpx && g.fogMode != 2) {
+                        const float f = g.FogAt(wx, wz);
+                        if (f < 0.03f) dpx = 0;
+                        else if (f < 0.99f)
+                            dpx = 0xff000000u | (static_cast<uint32_t>(((dpx >> 16) & 0xff) * f) << 16) |
+                                  (static_cast<uint32_t>(((dpx >> 8) & 0xff) * f) << 8) | static_cast<uint32_t>((dpx & 0xff) * f);
+                    }
+                    out[static_cast<size_t>(j) * kTilePx + i] = dpx;
+                    any = any || dpx != 0;
+                    continue;
+                }
+            }
             const int c = g.At(cx, cz);
             auto floorAt = [&](int x, int z) {
                 const int cc = g.At(x, z);
@@ -1943,6 +2484,10 @@ void RenderTile(const LevelGrid& g, const TileKey& k, std::vector<uint32_t>& out
                     (fzIn < edge && !floorAt(cx, cz - 1)) || (fzIn > 1.0f - edge && !floorAt(cx, cz + 1)))
                     light *= 0.55f;
             }
+            if (g.fogMode != 2) {
+                light *= g.FogAt(wx, wz);
+                if (light < 0.02f) continue; // (never seen, Fog: Explored: not drawn)
+            }
             const int r = std::min(255, static_cast<int>((px & 0xff) * light));
             const int gg = std::min(255, static_cast<int>(((px >> 8) & 0xff) * light));
             const int b = std::min(255, static_cast<int>(((px >> 16) & 0xff) * light));
@@ -1977,7 +2522,20 @@ void TileWorker() {
         }
         Tile t;
         t.key = job.key;
+#ifdef UMM_DEV_BRIDGE
+        LARGE_INTEGER q0{}, q1{}, qf{};
+        QueryPerformanceCounter(&q0);
+#endif
         RenderTile(*job.grid, job.key, t.rgba);
+#ifdef UMM_DEV_BRIDGE
+        QueryPerformanceCounter(&q1);
+        QueryPerformanceFrequency(&qf);
+        static std::atomic<int> s_n{0};
+        static std::atomic<long long> s_us{0};
+        s_us += (q1.QuadPart - q0.QuadPart) * 1000000 / qf.QuadPart;
+        if (++s_n % 20 == 0 && g_log) g_log("Dev: 20 map tiles rendered, %.1f ms each (level %d, detail %d)", s_us.exchange(0) / 20000.0,
+                                            job.key.level, job.grid->details ? 1 : 0);
+#endif
         uint64_t h = 0xcbf29ce484222325ull ^ job.key.Spot();
         for (const uint32_t px : t.rgba) h = (h ^ px) * 0x100000001b3ull;
         t.imageKey = h;
@@ -2038,6 +2596,8 @@ void DrawHdTiles(void* widgetRaw, const std::shared_ptr<const LevelGrid>& grid, 
     const LevelGrid& g = *grid;
     int level = 0;
     while (level < kMaxTileLevel && (1 << (level + 1)) <= kx) ++level;
+    // (with a full-detail area: the next finer tiles, drawn smaller, so its detail isn't a coarser tile stretched)
+    if (g.details && level < kMaxTileLevel && level < 3 && (1 << level) < kx) ++level;
     level = std::max(0, level - coarser);
     const float span = kTilePx / static_cast<float>(1 << level);
     const float wxL = std::max(static_cast<float>(g.x0), (left - ax) / kx);
@@ -2108,8 +2668,13 @@ bool DrawHdMap(void* widgetRaw, int d, float zoom, float originX, float originY,
     if (!HdTexturesReady() || d < 0) return g_texState == 1; // loading: the dark ground only
     static int s_d = -1;
     static float s_py = 0.0f, s_px = 0.0f, s_pz = 0.0f, s_band = 0.0f;
-    if (!g_liveGrid[0] || s_d != d || s_py != g_mapPy || s_px != g_mapPx || s_pz != g_mapPz || s_band != g_mapBand) {
+    static int s_fog = -1;
+    static uint32_t s_open = 0;
+    if (!g_liveGrid[0] || s_d != d || s_py != g_mapPy || s_px != g_mapPx || s_pz != g_mapPz || s_band != g_mapBand ||
+        s_fog != static_cast<int>(g_fogRevealMode) || (s_open != g_mapOpenSerial && g_fogRevealMode != FogRevealMode::RevealAll)) {
         auto grid = BuildMapGrid(d, g_mapPy);
+        s_fog = static_cast<int>(g_fogRevealMode);
+        s_open = g_mapOpenSerial;
         s_d = d;
         s_py = g_mapPy;
         s_band = g_mapBand;
@@ -2130,7 +2695,18 @@ bool DrawHdMinimap(void* widgetRaw, float vx, float vy, float vw, float vh, floa
     // (again when you go 1.5 m up or down: its band follows your feet)
     static float s_miniPy = -1e9f;
     if (!g_liveGrid[1] || g_miniFloodSeen != g_floodCount || std::fabs(py - s_miniPy) > 1.5f) {
-        auto grid = BuildMiniGrid(py);
+        auto grid = std::const_pointer_cast<LevelGrid>(BuildMiniGrid(py));
+        // The dungeon map's full-detail picture of your level, where the dungeon has one: the same rooms, walls and
+        // water as the map shows ("fix the minimap to show the water too", the user, 2026-11-25: a flooded room was a
+        // dark red block here). Outside its areas the plan stays.
+        if (grid) {
+            int site = VaultAt(px, py, pz);
+            if (site < 0 && InCorner(px, pz)) site = g_curDungeon;
+            if (site >= 0 && site < static_cast<int>(g_dungeonCount)) {
+                const int floor = FloorCount(site) > 1 ? FloorAt(site, py) : -1;
+                grid->details = DetailsFor(site, floor, LevelAt(site, floor, py));
+            }
+        }
         g_miniFloodSeen = g_floodCount;
         s_miniPy = py;
         std::lock_guard<std::mutex> lock(g_tileLock);
@@ -2142,8 +2718,16 @@ bool DrawHdMinimap(void* widgetRaw, float vx, float vy, float vw, float vh, floa
 }
 
 // Under the markers: the dark ground, the dungeon seen from above and the footprints
+namespace spin {
+extern bool g_on;
+void Draw(void* widgetRaw, float left, float top, float right, float bottom); // dungeon_spin.inl
+void Leave();
+}
 void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
-    if (!MapActive() || !widgetRaw) return;
+    if (!MapActive() || !widgetRaw) {
+        if (spin::g_on) spin::Leave();
+        return;
+    }
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float left = rootRect[0], top = rootRect[1] + 114.0f; // below the menu banner
@@ -2157,6 +2741,11 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     DrawSolidRectAbs(widgetRaw, left, areaTop, right - left, bottom - areaTop, 0xff2b2b2bu, 1.0f);
     // (and the bottom-left corner on down, left of the key hints: the game's stats peeked out there, 2026-11-14)
     DrawSolidRectAbs(widgetRaw, left, bottom, 440.0f, 86.0f, 0xff2b2b2bu, 1.0f);
+    if (spin::g_on) { // the spin view: its own picture of the dungeon, in the map's place
+        DrawSolidRectAbs(widgetRaw, left, top, right - left, bottom - top, 0xff0a0c0bu, 1.0f);
+        if (UiDrawPassNow()) spin::Draw(widgetRaw, left, top, right, bottom);
+        return;
+    }
     float bx0, bz0, bx1, bz1;
     if (MapBounds(bx0, bz0, bx1, bz1)) {
         const float sx0 = originX + bx0 * zoom, sx1 = originX + bx1 * zoom;
@@ -2291,7 +2880,7 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
             MapHides(s.x, s.z) || VaultMapHidesHeight(s.y))
             continue;
         // A vault's or spire's: only the steps on the floor shown
-        if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, s.y) != g_mapFloor) continue;
+        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, s.y) != g_mapFloor) || OffMapLevel(s.y)) continue;
         // the way walked: from the step before to the one after (not across a teleport)
         const Step& a = i > 0 && g_steps[i - 1].side <= 1 ? g_steps[i - 1] : s;
         const Step& b = i + 1 < g_steps.size() && g_steps[i + 1].side <= 1 ? g_steps[i + 1] : s;
@@ -2461,8 +3050,10 @@ bool PlayerFacing(float px, float py, float pz, bool haveY, float& fx, float& fz
 // off it, your arrow is a dotted outline
 bool PlayerOnShownFloor(uint8_t* client) {
     float y = 0.0f;
-    if (g_mapFloor < 0 || g_mapDungeon < 0 || !client || !LocalPlayerY(client, y)) return true;
-    return FloorAt(g_mapDungeon, y) == g_mapFloor;
+    if (g_mapDungeon < 0 || !client || !LocalPlayerY(client, y)) return true;
+    if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) return false;
+    // (a floor of several levels: the level shown)
+    return LevelCount(g_mapDungeon, g_mapFloor) < 2 || LevelAt(g_mapDungeon, g_mapFloor, y) == g_mapLevel;
 }
 
 bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx, float my,
@@ -2508,6 +3099,31 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
                          nullptr, 0.85f);
         }
     };
+    // The door, switch, barrier or trap under the cursor (as DrawMapPlan draws them: a vault's, on the level shown), for
+    // Embervale Teleport: it lands beside it (keepOff), never on a plate or in a doorway. No title (the map shows none).
+    if (haveCursor && IsVault(g_mapDungeon)) {
+        LoadTraps();
+        const Trap* best = nullptr;
+        float bestD = 14.0f;
+        for (const Trap& tr : g_traps) {
+            if (tr.kind == 7 || tr.kind == 8 || tr.kind == 0) continue;
+            if (!NearDungeon(tr.x, tr.z, g_mapDungeon) || !TrapOnLevel(tr, OnMapLevel)) continue;
+            const float tx = originX + tr.x * zoom, ty = originY + (mapWorldH - tr.z) * zoom;
+            if (ty < top) continue;
+            const float reach = tr.kind == 1 ? std::max(14.0f, 2.0f * zoom) : 14.0f; // a spike plate: its 4 m square
+            const float dd = std::hypot(mx - tx, my - ty);
+            if (dd <= reach && (!best || dd < bestD)) best = &tr, bestD = dd;
+        }
+        if (best) {
+            const uint8_t live = g_trapLive.size() == g_traps.size() ? g_trapLive[best - g_traps.data()] : 0;
+            using umm_lang::Str;
+            const Str s = best->kind == 5 ? (live == 1 ? Str::LockedDoor : live == 3 ? Str::OpenDoor : Str::ClosedDoor)
+                        : best->kind == 6 ? Str::MagicBarrier : best->kind == 1 ? Str::SpikeTrap : best->kind == 2 ? Str::FireTrap
+                        : best->kind == 3 ? Str::ElectricTrap : best->kind == 4 ? Str::TrapRail : best->kind == 10 ? Str::PressurePlate
+                        : best->kind == 11 ? Str::ButtonLever : Str::ShootSwitch;
+            NoteHoverSpot(best->x, best->y, best->z, umm_lang::T(s), true);
+        }
+    }
     // A vault's teleport pads (they link its sections): a teal ring with its pair's letter, the two pads that take you to
     // each other alike (A and A, B and B: make_halls.py stores pad 2k beside its partner 2k + 1), dimmed off your floor
     // like the beacons, under them
@@ -2515,7 +3131,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
         const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + i];
         const float px = originX + p.x * zoom, py = originY + (mapWorldH - p.z) * zoom;
         if (py - 15.0f < top) continue;
-        if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) continue; // only the floor shown's pads
+        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
         // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
         // stood on showed dimmed, "there isn't one", 2026-11-09)
         if (!OnMapLevel(p.y)) continue;
@@ -2535,18 +3151,24 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
             floorArrow(px, py, p.y, g_beacons[d.firstBeacon + d.Beacons() + j].y, level);
             anyHovered = true;
         }
+        if (haveCursor && std::hypot(mx - px, my - py) <= kPadRing * 0.5f + 2.0f) {
+            char name[96];
+            std::snprintf(name, sizeof(name), "%s %s", umm_lang::T(umm_lang::Str::Teleporter), letter);
+            NoteHoverSpot(p.x, p.y, p.z, name, true);
+        }
     }
     // The pads that take you out of the vault (to its entrance in the Ancient Lands): an amber double ring
     for (uint32_t i = 0; i < d.Exits(); ++i) {
         const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + d.Pads() + i];
         const float px = originX + p.x * zoom, py = originY + (mapWorldH - p.z) * zoom;
         if (py - 11.0f < top) continue;
-        if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) continue; // only the floor shown's pads
+        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
         // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
         // stood on showed dimmed, "there isn't one", 2026-11-09)
         if (!OnMapLevel(p.y)) continue;
         ++shownExits;
         const float level = !OnMapLevel(p.y) ? 0.4f : 1.0f;
+        if (haveCursor && std::hypot(mx - px, my - py) <= 13.0f) NoteHoverSpot(p.x, p.y, p.z, umm_lang::T(umm_lang::Str::OneWayTeleport), true);
         DrawAssetRectAbs(widgetRaw, kCirclePrimitive, px - 11.0f, py - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f * level);
         DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, px - 11.0f, py - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f * level);
         DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, px - 6.0f, py - 6.0f, 12.0f, 12.0f, 0xff3cc8f8u, 0.95f * level);
@@ -2565,7 +3187,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
         const Beacon& b = g_beacons[d.firstBeacon + i];
         const float sx = originX + b.x * zoom + 12.0f, sy = originY + (mapWorldH - b.z) * zoom - 14.0f;
         if (sy - kBadge * 0.5f < top) continue;
-        if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, b.y) != g_mapFloor) continue; // only the floor shown's beacons
+        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, b.y) != g_mapFloor) || OffMapLevel(b.y)) continue; // only the floor shown's beacons
         ++shownBeacons;
         const bool reached = travel && i < 8 && (hhp->masks[g_mapDungeon] >> i & 1);
         // A beacon on another floor than yours (more than kLevelBandM up or down, as the floors the map dims) is dimmed:
@@ -2589,6 +3211,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
             anyHovered = true;
             char title[128];
             std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), ShownBeaconNumber(g_mapDungeon, i));
+            NoteHoverSpot(b.x, b.y, b.z, title, false);
             DrawMapHoverTitle(sx + kBadge * 0.5f + 10.0f, sy, title);
             if (clicked && reached) InterlockedExchange(&hhp->request, static_cast<LONG>(0x80000000u | g_mapDungeon << 8 | i));
         }
@@ -2673,4 +3296,29 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     return anyHovered; // you and the other players: DrawDungeonMapPlayers (map_key_panel.cpp)
 }
 
+#include "dungeon_spin.inl"
+
 } // namespace halls
+
+// Embervale Teleport: on a dungeon map, the height band of the level it shows (low, high in metres: halls::SelectFloor
+// / SetMapLevel), so a map teleport there lands on that level instead of on the ground above the dungeon. 0 when no
+// dungeon map is up. Game thread only (the map's frame).
+// (only the running copy: a copy left loaded by a hot reload keeps the band of the last map it drew, and answered a
+// Hydrodame teleport with a Hollow Hall's band 1 km up, 2026-11-25; Embervale Teleport asks this name only)
+// Embervale Teleport: the shown dungeon's name, while you are outside it ("... to Wooden Chest in Hydrodame"); 0 when
+// you are in it, its name isn't known (its map wasn't opened from its pin this session) or no dungeon map is up
+extern "C" __declspec(dllexport) int MapDungeonName(char* out, int capacity) {
+    if (!out || capacity < 2 || !halls::MapActive() || GetTickCount64() - halls::g_mapFrameTick > 300ULL || halls::g_mapPlayerInside)
+        return 0;
+    const int d = halls::g_mapDungeon;
+    if (d < 0 || d >= 256 || halls::g_dungeonNames[d].empty()) return 0;
+    std::snprintf(out, static_cast<size_t>(capacity), "%s", halls::g_dungeonNames[d].c_str());
+    return 1;
+}
+extern "C" __declspec(dllexport) int MapDungeonBand(double* lowHigh) {
+    if (!lowHigh || !halls::MapActive() || GetTickCount64() - halls::g_mapFrameTick > 300ULL || !(halls::g_mapHi > halls::g_mapLo) ||
+        halls::g_mapLo <= 0.0f)
+        return 0;
+    lowHigh[0] = halls::g_mapLo, lowHigh[1] = halls::g_mapHi;
+    return 1;
+}
