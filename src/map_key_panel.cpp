@@ -6333,7 +6333,9 @@ int RunNativeFindDialogFrame(uint8_t* dlg) {
         return g_findRunDialogFrame(dlg);
     }
     if (!g_textDialog) return 1;
+    // 0: still open, 1: cancelled, 2: its text confirmed (Enter)
     int r = g_textDialog(dlg);
+    if (r == 2) return 2;
     if (r != 0) return 1;
     if (dlg[0x407] != 0) return 2;
     if (dlg[0x507] != 0) return 1;
@@ -18144,7 +18146,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     uint8_t* fnCheckWidgetButton = FindUnique("40 53 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 8B DA 48 8B 49 08 48 8B 50 10 0F B6 44 24 60 88 44 24 20 8B 52 44 E8");
     uint8_t* fnCenterMapOnPos = FindUnique("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 41 0F B6 F0 48 8B 0D ?? ?? ?? ?? 48 8B FA");
     uint8_t* fnDialogInit = FindUnique("48 83 EC 28 0F 10 0D ?? ?? ?? ?? 48 C7 41 30 0A 00 00 00");
-    uint8_t* fnTextDialog = FindUnique("48 8B C4 55 53 41 55 41 56 48 8D A8 18 F5 FF FF");
+    uint8_t* fnTextDialog = FindUnique("48 8B C4 55 41 54 41 57 48 8D A8 48 F4 FF FF");
     // DrawNineSlice(widget, rect, imageRef, borders[4], colour): the map key's boxes and glows.
     uint8_t* fnNineSlice = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 57 48 83 EC 30 48 8B F2");
     uint8_t* fnDrawInGameMapPulse = FindUnique("48 8B C4 53 48 81 EC C0 00 00 00 0F 29 70 E8 B2 83 0F 29 78 D8 66 48 0F 6E F1");

@@ -1,14 +1,14 @@
 // Read lore notes and defeated bosses: the local player's knowledge (the ids the game sets when a note is read or a
 // boss is killed, ore_deposits.h kKnowledgeSpots) from the save system's player slot.
 //
-// Save2 (FUN_140dc4a30 builds it) keeps a knowledge container per player slot at Save2 + 0xbcd28 + slot * 0x5620
+// Save2 (FUN_140dc4a30 builds it) keeps a knowledge container per player slot at Save2 + 0x136f0 + slot * 0x5620
 // (FUN_140dd1780): +0 u8 1, +8 keys {u32* ptr, u64 count, u64 capacity 11000, fn, allocator}, +0x30 states {u32* ptr,
-// u64 count, ...}; a key is known when its state is not 0. The local host player is slot 0. Save2 + 0x1136d8 is a
+// u64 count, ...}; a key is known when its state is not 0. The local host player is slot 0. Save2 + 0x6a0c8 is a
 // container of the same layout with this character's own knowledge, filled on a client too (from the server's save,
 // so a note read there shows once the server saves); a client's player slots stay empty. Known = both together.
 // Locating Save2: a static initializer (0x140837e7b, "xchg [rip+x], eax; lea rax, ...; movdqa [rip+x], xmm0; ...;
 // mov byte [rip+x], cl") fills a block of globals; its last store is to block + 0x10, the allocator is at block + 8
-// and the Save2 pointer at block + 0x20. The pointer is used only while it validates: Save2 + 0x119aa0 holds that
+// and the Save2 pointer at block + 0x20. The pointer is used only while it validates: Save2 + 0x70a30 holds that
 // allocator, Save2 + 0x50 is set, the container byte is 1 and its capacity 11000. Otherwise notes and bosses show
 // untracked.
 
@@ -17,7 +17,7 @@ std::unordered_set<uint32_t> g_knownKnowledge;
 bool g_knowledgeValid = false;
 // Whether this game hosts the world: 1 hosting (or single player), 0 a player on someone else's server, -1 not known
 // yet. A host's slot 0 has the player's keys. A client gets its knowledge replicated from the server into
-// R = *(Save2 + 0x1192a0), a hash set at R + 0x40058 (+0x54 count), and its slot 0 stays empty; R keeps the last
+// R = *(Save2 + 0x6fc90), a hash set at R + 0x40058 (+0x54 count), and its slot 0 stays empty; R keeps the last
 // server's data after leaving it, so a client is only taken for one after 60 s of R filled and slot 0 empty.
 int g_worldHostState = -1;
 uint32_t g_knowledgeReplicated = 0;
@@ -86,13 +86,13 @@ bool ReadKnowledgeInner(std::unordered_set<uint32_t>& out) {
     uint8_t* save2 = *reinterpret_cast<uint8_t**>(g_save2Block + 0x20);
     void* allocator = *reinterpret_cast<void**>(g_save2Block + 0x08);
     if (!save2 || !allocator) return false;
-    if (*reinterpret_cast<void**>(save2 + 0x119aa0) != allocator || *reinterpret_cast<uint64_t*>(save2 + 0x50) == 0) return false;
+    if (*reinterpret_cast<void**>(save2 + 0x70a30) != allocator || *reinterpret_cast<uint64_t*>(save2 + 0x50) == 0) return false;
     out.clear();
-    const bool own = ReadKnowledgeContainer(save2 + 0x1136d8, out);  // this character's knowledge (host or client)
-    const bool slot = ReadKnowledgeContainer(save2 + 0xbcd28, out);  // slot 0, the local host player (live)
-    const uint8_t* replica = *reinterpret_cast<uint8_t**>(save2 + 0x1192a0);
+    const bool own = ReadKnowledgeContainer(save2 + 0x6a0c8, out);  // this character's knowledge (host or client)
+    const bool slot = ReadKnowledgeContainer(save2 + 0x136f0, out);  // slot 0, the local host player (live)
+    const uint8_t* replica = *reinterpret_cast<uint8_t**>(save2 + 0x6fc90);
     const uint32_t replicated = replica ? *reinterpret_cast<const uint32_t*>(replica + 0x40058 + 0x54) : 0;
-    const uint64_t slotKeys = *reinterpret_cast<const uint64_t*>(save2 + 0xbcd28 + 0x10);
+    const uint64_t slotKeys = *reinterpret_cast<const uint64_t*>(save2 + 0x136f0 + 0x10);
     g_knowledgeReplicated = replicated <= 11000 ? replicated : 0;
     if (own && (!slot || slotKeys == 0) && g_worldHostState == 0) {
         const std::unordered_set<uint32_t> saved = out;
