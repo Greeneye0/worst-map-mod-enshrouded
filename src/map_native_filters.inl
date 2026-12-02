@@ -44,8 +44,8 @@ struct JsonOut {
 };
 
 void WriteFiltersJson(uint8_t* client, JsonOut& j) {
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     j.Raw("{\"panelExpanded\":");
     j.Bool(!g_panelCollapsed);
     j.Raw(",\"categories\":[");
@@ -161,10 +161,10 @@ void FillMarkerDumpRow(uint8_t* client, uint8_t* m, FilterEntry* entries, size_t
 int DumpMarkersToFile(uint8_t* client) {
     FILE* fp = nullptr;
     if (fopen_s(&fp, greeneye::DataPath("markers_dump.txt"), "w") != 0 || !fp) return -1;
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     std::fprintf(fp, "arr\ti\tuid\tid08\tid4c\tt30\torig\tnorm\tquestQ\tb34\tb35\tb48\tchg\tx\tz\tposExpl\tmkExpl\tfilterOn\tfault\tname\ttypeName\tquest\tactive\tqname\tqhead\traw\n");
-    constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         if (g_log) g_log("Dev: marker array %zu count %llu cap %llu", a,
                          static_cast<unsigned long long>(*reinterpret_cast<uint64_t*>(client + kArrays[a] + 8)),

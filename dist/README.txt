@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.58
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.59
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -409,6 +409,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.59
+- Works on the game's December 1 update. For now, on that update, the dungeon map and the map desk
+  pan without their limits, the Hollow Halls' maps are drawn plain, and the ore veins' shaded
+  surfaces stay off (their dotted outlines still show).
+
 1.3.58
 - Your waypoint's pin stays on the map when you turn its filter row off, so you can still click
   it to move or clear the waypoint. The rest of that row still hides.

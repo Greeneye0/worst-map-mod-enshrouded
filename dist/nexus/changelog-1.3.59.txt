@@ -1,0 +1,2 @@
+1.3.59
+- Works on the game's December 1 update. For now, on that update, the dungeon map and the map desk pan without their limits, the Hollow Halls' maps are drawn plain, and the ore veins' shaded surfaces stay off (their dotted outlines still show).

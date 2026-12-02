@@ -72,8 +72,9 @@ void Install() {
     // Only C makes the map's modules (the game start of 2026-11-12: A 793 modules, B 0, C 1090, the map shader by C)
     const Site sites[1] = {
         // sub rsp, 88h; mov r9, [r8]; test r9, r9
-        {"48 81 EC 88 00 00 00 4D 8B 08 4D 85 C9 0F 84 ?? ?? ?? ?? 49 8B 40 08 0F 57 C0 4C 8B 81 40 12 00 00 0F 11 44 24 38 48 "
-         "89 44 24 38 48 8B 81 80 07",
+        // (the device's fields it reads moved with the December 1 2026 update: wildcards)
+        {"48 81 EC 88 00 00 00 4D 8B 08 4D 85 C9 0F 84 ?? ?? ?? ?? 49 8B 40 08 0F 57 C0 4C 8B 81 ?? ?? 00 00 0F 11 44 24 38 48 "
+         "89 44 24 38 48 8B 81",
          13, reinterpret_cast<void*>(&Make<2, 0x00, 0x08, 2>)},
     };
     uint8_t* fn = FindUnique(sites[0].pattern);
