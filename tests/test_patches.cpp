@@ -66,13 +66,18 @@ bool TestExecutable(const char* exePath) {
 
 } // namespace
 
-int main() {
-    if (!TestExecutable("C:\\temp\\enshrouded-re\\bin\\enshrouded.exe")) {
-        return 1;
+// test_patches [game.exe ...]: the executables to check (by default the reference copy and the Steam install).
+int main(int argc, char** argv) {
+    const char* defaults[] = {
+        "C:\\temp\\enshrouded-re\\bin\\enshrouded.exe",
+        "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Enshrouded\\enshrouded.exe",
+    };
+    const int count = argc > 1 ? argc - 1 : 2;
+    for (int i = 0; i < count; ++i) {
+        if (!TestExecutable(argc > 1 ? argv[i + 1] : defaults[i])) {
+            return 1;
+        }
     }
-    if (!TestExecutable("C:\\Program Files (x86)\\Steam\\steamapps\\common\\Enshrouded\\enshrouded.exe")) {
-        return 1;
-    }
-    std::printf("ALL %zu PATCH TESTS PASSED ON BOTH EXECUTABLES.\n", unlock_map_markers::kNumPatchSites);
+    std::printf("ALL %zu PATCH TESTS PASSED ON %d EXECUTABLE(S).\n", unlock_map_markers::kNumPatchSites, count);
     return 0;
 }
