@@ -4231,9 +4231,9 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     if (interactDown && !g_interactKeyWasDown) {
         g_lootPendingChest = kTotalChestCount;
         if (uint8_t* clientWorld = GetClientWorld(client)) {
-            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c18);
-            int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
-            int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c28);
+            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+            int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
+            int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
             if (rawX != 0 || rawZ != 0) {
                 g_lootPendingChest = NearestChestTo(static_cast<float>(static_cast<double>(rawX) * 2.3283064365386963e-10),
                                                     static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10),
@@ -7997,7 +7997,7 @@ void DrawHeightCaretAbs(void* widgetRaw, float ax, float ay, bool up, float alph
 bool LocalPlayerY(uint8_t* client, float& y) {
     uint8_t* clientWorld = GetClientWorld(client);
     if (!clientWorld) return false;
-    const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+    const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
     y = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
     return rawY != 0 && std::isfinite(y);
 }
@@ -12787,7 +12787,7 @@ void OpenModIconMenu(uint8_t* mapState, uint8_t* client) {
     const double wx = g_modHoverIcon.hasWorld ? g_modHoverIcon.wx : (g_modHoverIcon.sx - ox) / zoom;
     const double wz = g_modHoverIcon.hasWorld ? g_modHoverIcon.wz : worldH - (g_modHoverIcon.sy - oy) / zoom;
     int64_t rawY = 0;
-    if (uint8_t* clientWorld = client ? GetClientWorld(client) : nullptr) rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+    if (uint8_t* clientWorld = client ? GetClientWorld(client) : nullptr) rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
     g_modIconSlotName = g_modHoverIcon.name;
     uint8_t* m = g_modIconSlot;
     std::memset(m, 0, sizeof(g_modIconSlot));
@@ -13820,8 +13820,8 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
     if (!client) return false;
     // 1. Primary live player world position from clientWorld (GetUiG() + 0x480af0)
     if (uint8_t* clientWorld = GetClientWorld(client)) {
-        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c18);
-        int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c28);
+        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+        int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
         if (rawX != 0 || rawZ != 0) {
             float wx = static_cast<float>(static_cast<double>(rawX) * 2.3283064365386963e-10);
             float wz = static_cast<float>(static_cast<double>(rawZ) * 2.3283064365386963e-10);
@@ -14200,7 +14200,7 @@ int GetActivePlayerWeather(uint8_t* client, float /*playerX*/, float /*playerZ*/
         if (!weatherSys || !clientWorld) return 0;
         int64_t nowNs = 0;
         if (!WeatherClockNs(weatherSys, nowNs)) return 0;
-        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + 0x2c18); // x, y, z (32.32)
+        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + 0x2c68); // x, y, z (32.32)
         float mix[4]{}; // clear, rain, snow, blizzard
         weatherAt(mix, weatherSys, pos, nowNs);
         // 1 rain, 2 storm (the game's blizzard), 3 snow
@@ -15685,7 +15685,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float playerY = 0.0f;
             bool havePlayerY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 playerY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 havePlayerY = rawY != 0 && std::isfinite(playerY);
             }
@@ -15763,7 +15763,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float knowPlayerY = 0.0f;
             bool knowHavePlayerY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 knowPlayerY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 knowHavePlayerY = rawY != 0 && std::isfinite(knowPlayerY);
             }
@@ -15968,7 +15968,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float localY = 0.0f;
             bool haveLocalY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 localY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 haveLocalY = rawY != 0 && std::isfinite(localY);
             }
@@ -18086,7 +18086,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         float px = 0.0f, pz = 0.0f, py = 0.0f;
         if (!GetHudPlayerWorldPos(client, px, pz)) return -1;
         if (uint8_t* cw = GetClientWorld(client))
-            py = static_cast<float>(static_cast<double>(*reinterpret_cast<int64_t*>(cw + 0x2c20)) * 2.3283064365386963e-10);
+            py = static_cast<float>(static_cast<double>(*reinterpret_cast<int64_t*>(cw + 0x2c70)) * 2.3283064365386963e-10);
         const int vault = halls::Load() ? halls::VaultAt(px, py, pz) : -1;
         if (g_log) g_log("Dev: chestwhy at %.1f %.1f %.1f, vault %d, cur dungeon %d", px, py, pz, vault, halls::g_curDungeon);
         for (size_t c = 0; c < kTotalChestCount; ++c) {
