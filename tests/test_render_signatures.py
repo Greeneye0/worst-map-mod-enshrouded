@@ -24,4 +24,15 @@ for path in paths:
         pattern = b"".join(b"." if byte == "??" else re.escape(bytes.fromhex(byte)) for byte in signature.split())
         matches = list(re.finditer(pattern, data, re.DOTALL))
         assert len(matches) == 1, f"{path}: {name}: expected 1 match, found {len(matches)}"
-    print(f"PASS: all {len(sites)} render/hint signatures unique in {path}")
+        if name == "one":
+            # The entry renderer selects the supplied UiText with cmp [rdi+flag], bl;
+            # je +12; movups [rbp-0x18], xmm4; mov [rbp-0x41], bl; movsd [rbp-8], xmm5.
+            # Updating the entry stride alone left our flag at the old +0x1b.
+            entry = data[matches[0].start():matches[0].start() + 0x300]
+            flags = re.findall(rb"\x38\x5f(.)\x74\x0c\x0f\x11\x65\xe8\x88\x5d\xbf\xf2\x0f\x11\x6d\xf8", entry, re.DOTALL)
+            assert len(flags) == 1, f"{path}: hint text flag instruction not found uniquely"
+            writes = re.findall(r"e\[(0x[0-9a-f]+)\] = 1;", hint_source)
+            assert len(writes) == 1 and int(writes[0], 16) == flags[0][0], (
+                f"{path}: custom hint text flag {writes} differs from renderer +{flags[0][0]:#x}"
+            )
+    print(f"PASS: all {len(sites)} render/hint signatures unique and custom hint text flag matches in {path}")

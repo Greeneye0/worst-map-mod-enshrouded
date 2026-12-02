@@ -178,7 +178,7 @@ void DrawCombinedMapHints(MapHintSpan* span, void* options) {
                                  : kind == 10 ? umm_lang::T(umm_lang::Str::HintTeleport)
                                  : kind >= 7 ? MapKeyNavLabel(kind - 7) : umm_lang::T(labels[kind]));
         std::memcpy(e + 0x20, &text, sizeof(text));
-        e[0x1b] = 1;
+        e[0x38] = 1;
     }
     std::memcpy(entries + count * kMapHintSize, span->data, span->count * kMapHintSize);
     MapHintSpan combined{entries, span->count + count};
