@@ -324,9 +324,9 @@ int KnowledgeSpotAt(bool (*isKind)(size_t), int x, int z, int y) {
 // Once a second: loads the marks when the local character's name is first known (or changes).
 void UpdateManualBosses(uint8_t* client) {
     if (!client) return;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
     if (!players || count == 0 || count > 64 || localId == 0) return;
     std::string name;
     for (uint64_t i = 0; i < count && name.empty(); ++i) {
@@ -743,7 +743,7 @@ void NoteVisitedPlaces(uint8_t* client) {
     if (!client || !GetHudPlayerWorldPos(client, px, pz)) return;
     bool added = false;
     __try {
-        constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t at : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + at);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + at + 8);

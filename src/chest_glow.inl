@@ -951,7 +951,7 @@ void FillTargets(uint8_t* reg, const NearChest* chests, size_t chestCount, uint6
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-// The pins of the quests you're on within kNearMeters of (px, pz): the map's markers (client + 0x36ea00) whose id
+// The pins of the quests you're on within kNearMeters of (px, pz): the map's markers (client + 0x371fd0) whose id
 // an active quest's open objective names (GetQuestFilterHashForMarkerId), quest pins and the places a quest sends
 // you to alike, while that quest's row is on. Area circles (0x454e24f2) are a region, not a thing: left out.
 struct QuestPin {
@@ -959,11 +959,11 @@ struct QuestPin {
     uint32_t row;
 };
 size_t CollectQuestPinsInner(uint8_t* client, float px, float pz, QuestPin* out, size_t cap) {
-    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x36ea00);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x36ea08);
+    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
     if (!base || count == 0 || count > 10000) return 0;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     size_t n = 0;
     for (uint64_t i = 0; i < count && n < cap; ++i) {
         const uint8_t* m = base + i * 0xA0;

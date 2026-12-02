@@ -2,7 +2,7 @@
 // The game's own key and button tips, showing a mod's current binding (input_binds.h).
 //
 // The game draws a tip from a 0xc4-byte action binding record, its keyboard half or its gamepad
-// half depending on the device in use. Read from the game's own table, *(G + 0xd0) + 0xf27c:
+// half depending on the device in use. Read from the game's own table, *(G + 0xd0) + 0xf58c:
 //   +0x00, +0x30  keyboard and mouse, primary and secondary; +0x62, +0x92  gamepad, the same.
 //   Each is an operation of 12 bytes, then up to three modifiers made the same way.
 //   Keyboard: u8 type 1 at +0, u16 USB HID usage at +2. Mouse: type 2, u32 button at +4 (1 left, 2 right, 3 middle).
