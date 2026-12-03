@@ -8,7 +8,7 @@
 
 using FindFoundTargetsFn = int (*)(float* xyz, uint32_t* entities, int max, uint32_t* generation);
 
-constexpr size_t kFindStorageIcon = 0xbbc8;     // FbUiBundle icons.genericIcons.star5 (build 2026-11-04; the user picked it, 2026-11-17)
+constexpr size_t kFindStorageIcon = 0xc028;     // FbUiBundle icons.genericIcons.star5 (build 2026-11-04; the user picked it, 2026-11-17)
 constexpr uint32_t kFindGold = 0xFF3CC8FFu;     // Find's gold (AABBGGRR)
 constexpr int kMaxFindPins = 512;
 

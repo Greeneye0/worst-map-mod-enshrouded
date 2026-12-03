@@ -293,8 +293,9 @@ GREENEYE_MOD_START
         unlock_map_markers::UseKeptState(static_cast<unlock_map_markers::KeptState*>(
             host->keep("unlock-map-markers.state", sizeof(unlock_map_markers::KeptState))));
     }
-    LogMessage("The Worst Map Mod " UMM_VERSION " loaded (Greeneye Loader%s, generation %u).",
-               greeneye::Host() ? "" : " without hooks API",
+    LogMessage("The Worst Map Mod " UMM_VERSION " loaded (%s%s, generation %u).",
+               greeneye::LoaderName(host),
+               greeneye::Host() ? "" : ", without hooks API",
                greeneye::Host() ? host->generation : 1u);
     RaiseMapTextureBudget(!greeneye::Host() || host->generation <= 1u);
     return ApplyAllPatches();

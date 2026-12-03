@@ -72,7 +72,8 @@ cl /nologo /std:c++20 /O2 /EHsc /MT /W4 ^
 if errorlevel 1 exit /b 1
 
 echo Running offline binary patch verification...
-bin\test_patches.exe
+rem UMM_GAME_EXE: the game executable(s) to check, if not at test_patches.cpp's default paths
+bin\test_patches.exe %UMM_GAME_EXE%
 if errorlevel 1 exit /b 1
 
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_player_markers.cpp /Fo:build\test_player_markers.obj /Fe:bin\test_player_markers.exe
