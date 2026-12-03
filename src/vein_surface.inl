@@ -378,7 +378,7 @@ void ProcessHook(uint8_t* owner) {
     auto* nodes = Read<uint8_t*>(owner + 0x390);
     const auto count = Read<uint64_t>(owner + 0x398);
     if (!nodes || count > 65536) return;
-    for (uint64_t i = 0; i < count; ++i) g_markDirty(owner, nodes + i * 0x68, &box);
+    for (uint64_t i = 0; i < count; ++i) g_markDirty(owner, nodes + i * 0x78, &box);
     g_markedEpoch = s.revision;
 }
 

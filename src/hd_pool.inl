@@ -92,7 +92,7 @@ bool Allocate(void* scene) {
 bool Upload(size_t index) {
     auto& s=*g_state;auto& slot=s.slots[index];
     void* context=At<void*>(s.root,0x128);
-    void* pool=At<void*>(s.graphics,0x5d0);
+    void* pool=At<void*>(s.graphics,0x5d8);
     if(!pool || At<uint64_t>(pool,0x10)<kBytes || g_pixels[index].size()!=size_t(kPixels)*kPixels)return false;
     alignas(16) uint8_t result[0x80]{};uint64_t access=0x400;
     Fn<void*(*)(void*,void*,const Image*,uint8_t,const uint64_t*)>(native::upload)
@@ -109,7 +109,7 @@ bool Upload(size_t index) {
 void Tick(void* scene) {
     auto& s=*g_state;
     if(g_releaseRequested && s.ticket && s.scene==scene){
-        const uint64_t frame=At<uint64_t>(s.graphics,0x568);
+        const uint64_t frame=At<uint64_t>(s.graphics,0x570);
         bool idle=true;
         for(const auto& slot:s.slots)if(!hd_pool_policy::Retired(slot,frame,s.framesInFlight))idle=false;
         if(idle){Release();g_releaseRequested=false;return;}
@@ -117,7 +117,7 @@ void Tick(void* scene) {
     if(s.error || !g_wanted || g_releaseRequested)return;
     if(!s.ticket && !Allocate(scene))return;
     if(s.scene!=scene)return;
-    s.frame=At<uint64_t>(s.graphics,0x568);
+    s.frame=At<uint64_t>(s.graphics,0x570);
     if(s.lastTick==s.frame)return;
     s.lastTick=s.frame;
     uint32_t uploaded=0;
@@ -208,7 +208,7 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
     if(!s.ticket)return 0;
     void* registry=Registry(widget);
     if(!registry)return 0;
-    const uint64_t frame=At<uint64_t>(s.graphics,0x568);
+    const uint64_t frame=At<uint64_t>(s.graphics,0x570);
     int index=hd_pool_policy::Find(s.slots,key);
 #ifdef UMM_DEV_BRIDGE
     if(index>=0 || !pixels)OwnerCount(owner,frame,false);
