@@ -6174,7 +6174,7 @@ bool EnsureFindDialogResolved() {
 
         uint8_t* fnGetCursor = ScanPattern(fbase, fsize, "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 50 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 8B F2 48 8B F9");
         uint8_t* fnHitTest = ScanPattern(fbase, fsize, "48 83 EC 78 F3 0F 10 05 ?? ?? ?? ?? 0F 28 EA F3 0F 10 25");
-        uint8_t* fnCloseMid = ScanPattern(fbase, fsize, "0F B6 80 70 FE 02 00 84 C0");
+        uint8_t* fnCloseMid = ScanPattern(fbase, fsize, "0F B6 80 C8 03 03 00 84 C0");
         uint8_t* fnSetText = ScanPattern(fbase, fsize, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 BF 3F 00 00 00 48 8B F1");
         uint8_t* fnWheelXchg = ScanPattern(fbase, fsize, "87 0D ?? ?? ?? ?? 85 C9 74 ?? 83 ?? 07");
 
@@ -17045,8 +17045,8 @@ const FrameIcon* GameEnlargedIcon() {
     return best;
 }
 
-// A clicked marker's menu: up to 16 entries of 0x48 bytes (count at +0x480), the action in each one's first byte. The
-// game puts Remove Marker (action 0x4b) on the mod's Gold / Silver Chest pins too (they sit in the marker arrays like a
+// A clicked marker's menu: up to 16 entries of 0x50 bytes (count at +0x500), the action in each one's first byte. The
+// game puts Remove Marker (action 0x4e) on the mod's Gold / Silver Chest pins too (they sit in the marker arrays like a
 // custom pin), and a chest pin isn't the player's to remove (2026-11-12): taken off them
 using MarkerMenuBuildFn = void (*)(void* entries, void* mapState, void* marker);
 MarkerMenuBuildFn g_origMarkerMenuBuild = nullptr;
@@ -17054,11 +17054,11 @@ void DropChestRemove(uint8_t* entries, const uint8_t* marker) {
     __try {
         const uint32_t prefix = marker ? *reinterpret_cast<const uint32_t*>(marker) & 0xFFFF0000u : 0u;
         if (!entries || !marker || (prefix != kChestMarkerUidPrefix && prefix != kModIconMarkerUidPrefix)) return;
-        uint8_t& count = entries[0x480];
+        uint8_t& count = entries[0x500];
         for (uint8_t i = 0; i < count && count <= 16;) {
-            if (entries[static_cast<size_t>(i) * 0x48] == 0x4b) {
-                std::memmove(entries + static_cast<size_t>(i) * 0x48, entries + static_cast<size_t>(i + 1) * 0x48,
-                             static_cast<size_t>(count - i - 1) * 0x48);
+            if (entries[static_cast<size_t>(i) * 0x50] == 0x4e) {
+                std::memmove(entries + static_cast<size_t>(i) * 0x50, entries + static_cast<size_t>(i + 1) * 0x50,
+                             static_cast<size_t>(count - i - 1) * 0x50);
                 --count;
             } else {
                 ++i;
@@ -18283,7 +18283,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
 
     // Shared looted chests: the game's chat command sender and its chat-entry append (the receive side).
     // Same functions and prologue length as Embervale Teleport, which hooks the append too; the loader chains both.
-    g_sendCommand = reinterpret_cast<SendCommandFn>(FindUnique("4C 8B DC 55 56 57 49 8D AB 18 FF FF FF"));
+    g_sendCommand = reinterpret_cast<SendCommandFn>(FindUnique("4C 8B DC 55 56 57 49 8D AB ?? ?? FF FF 48 81 EC ?? ?? 00 00 0F B6 02 48 8B F2 FF C8 48 8B F9 3D"));
     if (uint8_t* fnChatAppend = FindUnique("40 55 56 41 54 41 55 41 57 48 83 EC 30 49 8B 41 08 33 ED")) {
         g_origChatAppend = reinterpret_cast<ChatAppendFn>(
             InstallHook(fnChatAppend, reinterpret_cast<void*>(&ChatAppendHook), 13));
@@ -18372,8 +18372,9 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     }
     // The marker menu's builder (FUN_140d1dc50: entries, mapState, marker; Hollow Halls Progression adds its Return
     // Beacons through its call): the mod's chest pins lose Remove Marker
-    if (uint8_t* fnMenu = FindUnique("48 89 5C 24 10 48 89 6C 24 20 56 57 41 57 48 81 EC 40 01 00 00")) {
-        if (auto* orig = reinterpret_cast<MarkerMenuBuildFn>(InstallHook(fnMenu, reinterpret_cast<void*>(&MarkerMenuBuildHook), 14)))
+    if (uint8_t* fnMenu = FindUnique("48 89 5C 24 10 55 56 57 41 54 41 56 48 8D 6C 24 C9 48 81 EC B0 00 00 00 48 8B 05 ?? ?? ?? ?? "
+                                     "33 FF 49 8B D8 4C 8B E2 4C 8B F1")) {
+        if (auto* orig = reinterpret_cast<MarkerMenuBuildFn>(InstallHook(fnMenu, reinterpret_cast<void*>(&MarkerMenuBuildHook), 12)))
             g_origMarkerMenuBuild = orig;
     }
     if (!g_origMarkerMenuBuild && g_log) g_log("MapKeyPanel: the marker menu's builder was not found; chest pins keep Remove Marker");
