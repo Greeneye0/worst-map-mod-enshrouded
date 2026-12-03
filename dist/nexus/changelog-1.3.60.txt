@@ -1,4 +1,5 @@
 Reported bugs fixed:
-- The game crashed when the Bait rows of the Map Key came into view: scrolling the list, closing a category above them, or filter preset 5. For some it then crashed whenever the map opened (reported by Chester141, loikachu, Renbis, 0mgCholesterol and others). The cause was a bug: the Grasshoppers icon left the game with the December 1 patch.
-- Pins: EXPLORED showed chests and other pins in places you haven't explored (reported by Vastator and Chester141).
+- The game crashed when the Bait rows of the Map Key came into view: scrolling the list, closing a category above them, or filter preset 5. For some it then crashed whenever the map opened (reported by Chester141, loikachu, Renbis, 0mgCholesterol, scyberdruid, Nov03 and others). The cause was a bug: the Grasshoppers icon left the game with the December 1 patch.
+- Pins: EXPLORED showed chests and other pins in places you haven't explored (reported by Vastator, Chester141, HariKari1 and JuSpartiate04).
 - A map icon the game no longer has is now left out instead of crashing the game.
+- Works with the Enshrouded hotfix of December 3, 2026.
