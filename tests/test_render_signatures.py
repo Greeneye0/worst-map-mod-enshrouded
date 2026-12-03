@@ -11,7 +11,7 @@ names = "DrawWorldMapCanvas|GetUiDrawList|PushUiClipRect|PopUiClipRect|PushUiOpa
 sites = re.findall(r'uint8_t\* (fn(?:' + names + r')) = FindUnique\("([^"]+)"\)', source)
 assert len(sites) == 6, "Missing render signature coverage"
 hint_source = (Path(__file__).resolve().parents[1] / "src/map_hints.inl").read_text(encoding="utf-8")
-hint_sites = re.findall(r'auto\* (bar|one) = FindUnique\("([^"]+)"\)', hint_source)
+hint_sites = re.findall(r'auto\* (bar|one) = (?:FunctionStart\()?FindUnique\("([^"]+)"\)', hint_source)
 assert len(hint_sites) == 2, "Missing native hint signature coverage"
 sites += hint_sites
 paths = sys.argv[1:] or [

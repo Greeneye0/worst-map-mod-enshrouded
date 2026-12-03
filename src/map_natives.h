@@ -53,10 +53,19 @@ inline bool KnownBuild() {
     return true;
 }
 
+// The record names the mod's version: one left by another version does not count. 1.3.59 crashed on the 12-01 game
+// builds when the Map Key's Bait rows were drawn, often inside the first two minutes, which left "running" behind and
+// would have kept the Map Desk and the HD dungeon maps off under the fixed 1.3.60 as well ("the map desk option is on
+// but isn't showing the map desk", the user, 2026-12-03, after such a crash).
+#ifdef UMM_VERSION
+constexpr const char* kGuardVersion = "v" UMM_VERSION;
+#else
+constexpr const char* kGuardVersion = "v0";
+#endif
 inline void WriteGuard(const char* state) {
     FILE* f = nullptr;
     if (fopen_s(&f, greeneye::DataPath("untested-build.txt"), "wb") == 0 && f) {
-        std::fprintf(f, "%08lx %s\n", Nt()->FileHeader.TimeDateStamp, state);
+        std::fprintf(f, "%08lx %s %s\n", Nt()->FileHeader.TimeDateStamp, state, kGuardVersion);
         std::fclose(f);
     }
 }
@@ -71,7 +80,11 @@ inline void CheckCrashGuard(const GreeneyeHost* host) {
     }
     char stamp[16];
     std::snprintf(stamp, sizeof(stamp), "%08lx ", Nt()->FileHeader.TimeDateStamp);
-    const bool same = std::strncmp(line, stamp, 9) == 0;
+    // (the same game build AND written by this version of the mod: its version is the line's last word)
+    const size_t verLen = std::strlen(kGuardVersion);
+    const char* ver = std::strstr(line, kGuardVersion);
+    const bool sameVersion = ver && (ver[verLen] == '\n' || ver[verLen] == '\r' || ver[verLen] == 0);
+    const bool same = std::strncmp(line, stamp, 9) == 0 && sameVersion;
     if (same && std::strstr(line, "ok")) return;
     if (same && std::strstr(line, "running") && host->generation <= 1) { // a later generation is a reload
         g_tripped = true;

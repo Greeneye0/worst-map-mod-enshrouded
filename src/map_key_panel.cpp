@@ -9,6 +9,7 @@
 #pragma comment(lib, "ole32.lib")
 #include <ctime>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <psapi.h>
 #include <xinput.h>
 #include <mmsystem.h>
@@ -37,6 +38,7 @@
 #include "input_binds.h"
 #include "game_bindings.h"
 #include "game_hints.h"
+#include "reflect.h"
 #include "async_io.h" // the saves are written off the game's thread
 #include "map_control.h"
 #include "hd_pool_policy.h"
@@ -181,6 +183,7 @@ bool g_oreEnabled[kOreCount]{};
 const char* OreName(size_t ore);
 int KnowledgeRemaining(size_t ore); // knowledge.inl
 namespace chest_glow { void UpdateKey(uint8_t* client, bool appFocused); void DrawMarkers(uint8_t* client); } // chest_glow.inl
+std::atomic<uint64_t> g_devFrames{0}; // (dev: frames rendered, map op fps)
 std::atomic<uint64_t> g_renderTick{0}, g_renderStallTick{0}; // chest_glow.inl NextHook: the game last rendered; a pause in it last ended
 bool IsKnowledgeDeposit(size_t d);
 const char* KnowledgeSpotName(size_t d);
@@ -446,6 +449,16 @@ bool g_minimapClockWeatherMode = false; // false = Sun/Moon, true = Weather Stat
 int g_lootedChestMode = 0;              // 0 = Hide, 1 = Greyed Out
 bool g_chestsOffDungeonMap = false;   // Settings > Chests on Dungeon Maps: Hide (ChestsOffDungeonMap=1)
 bool g_chestsOffWorldMap = false;       // Settings > Chests on World Map: Hide (minimap and G G only; ChestsOffWorldMap=1)
+// Find's pick of a chest or creature a setting keeps off this map (Chests on World Map / Chests on Dungeon Maps: Hide,
+// Hide on World Map): the picked ones show anyway, until the next pick (the user, 2026-12-02). Sorted chest and deposit
+// indices, set by FocusMapOnWorldPositions.
+std::vector<uint32_t> g_findPickedChests, g_findPickedDeposits;
+bool FindPickedChest(size_t c) {
+    return std::binary_search(g_findPickedChests.begin(), g_findPickedChests.end(), static_cast<uint32_t>(c));
+}
+bool FindPickedDeposit(size_t d) {
+    return std::binary_search(g_findPickedDeposits.begin(), g_findPickedDeposits.end(), static_cast<uint32_t>(d));
+}
 bool g_hideCompletedPlaces = false;     // places the game shows with a check mark (cleared roots, used obelisks)
 int g_clockFormat = -1;                 // -1 by language, 0 12-hour (1:00 PM), 1 24-hour (13:00)
 int g_customMarkerScaleIdx = 2;         // Default 1.0x
@@ -462,6 +475,32 @@ volatile bool g_dungeonFromPin = false, g_escToOverworld = false;
 volatile bool g_spinMouse = false, g_spinEsc = false, g_spinUp = false;
 volatile bool g_spinTurning = false; // a right-drag turns the view: the pointer hidden and held where the drag began
 volatile LONG g_spinWheel = 0;
+#ifdef UMM_DEV_BRIDGE
+// The live view's mouse (dev prototype): while it is up the game's raw mouse input is taken (the game would turn its
+// camera, swing and block), its moves, buttons and wheel kept for the view; with the right button held the moves go
+// through to the game, whose own camera turn is the view's turn and tilt.
+volatile uint64_t g_liveTick = 0; // the last frame the live view drew
+volatile HWND g_liveHwnd = nullptr; // the window its raw mouse came to
+volatile LONG g_liveDx = 0, g_liveDy = 0, g_liveWheel = 0, g_liveButtons = 0, g_liveLeftDowns = 0; // buttons: 1 left, 2 right
+// ... and its keyboard and left stick: key presses are kept from the game while the view is up (W A S D would walk the
+// character; the view's own keys are read from the keyboard's state, which this does not touch), Esc leaves the view
+volatile bool g_liveEsc = false;
+// dev: every message the hook is handed, by kind (does the game's raw input come past it at all?)
+volatile LONG g_lvCalls = 0, g_lvInput = 0, g_lvMouse = 0, g_lvKeys = 0, g_lvNoRemove = 0, g_lvInputNoRemove = 0;
+int g_rightSeen = 0, g_rightCleared = 0; // (dev: right-button presses the hook saw; times the frame check let one go)
+// The keys whose press was kept from the game: their release is kept from it too, whenever it comes (also after the
+// view has gone). A release let through without its press left the key dead in the game afterwards ("I don't get my
+// WASD back after leaving the prototype", the user, 2026-11-27).
+volatile uint8_t g_liveKeyHeld[256] = {};
+volatile uint8_t g_gameKeyDown[256] = {};
+// dev: the next W A S D events through the hook, as they left it (map op "live keylog"): kind 1 raw press, 2 raw
+// release, 3 WM_KEYDOWN, 4 WM_KEYUP; out 0 passed, 1 kept from the game
+struct LiveKeyEvent { uint64_t tick; uint64_t viewAge; uint16_t vk; uint8_t kind, out; };
+LiveKeyEvent g_liveKeyLog[64] = {};
+volatile LONG g_liveKeyLogCount = 0, g_liveKeyLogOn = 0; // the keys the game itself has seen go down (their release is always its own)
+volatile LONG g_liveStickX = 0, g_liveStickY = 0; // the left stick as the controller gave it
+volatile LONG g_liveStickRY = 0;                   // the right stick's up / down: the view's tilt (left / right stays the game's turn)
+#endif
 volatile uint8_t g_mapSubMenu = 0;
 float g_dungeonPinX = 0.0f, g_dungeonPinZ = 0.0f;
 // When the Settings card opened while playing was last drawn open: Esc closes it too, as on the World Map (it went to
@@ -666,7 +705,8 @@ using TextDialogFn = int (*)(void* textDialog);
 using NineSliceFn = void (*)(void* widget, const float* rect, const void* imageRef, const float* borders, uint64_t colour);
 using DrawInGameMapPulseFn = void (*)(uint64_t packedPosXY, float baseSize, float expandSize);
 using GetQuestByMarkerIdFn = void* (*)(uint32_t id08);
-using IsLoreRumorMarkerIdFn = bool (*)(uint32_t id08);
+// Since the 2026-12-01 patch it returns the rumor's entry (null: none); before, a bool. Found = not null.
+using IsLoreRumorMarkerIdFn = const void* (*)(uint32_t id08);
 using ResolveAssetSpecFn = uint32_t (*)(void* assetRepo, const void* assetSpec32, uint8_t loadSync);
 using DrawImageSubUvFn = void (*)(void* widget, const float* rect, uint32_t imageId, uint64_t packedUv0, uint64_t packedUv1, uint64_t packedColor);
 using DrawWorldMapCanvasFn = void (*)(void* canvasWidget, void* mapView);
@@ -782,9 +822,10 @@ constexpr uint8_t kCanonicalMapFilterPrologue[20] = {
     0x56,                                           // push rsi
     0x57,                                           // push rdi
     0x41, 0x54,                                     // push r12
+    0x41, 0x55,                                     // push r13 (since the 2026-12-01 patch)
     0x41, 0x56,                                     // push r14
     0x41, 0x57,                                     // push r15
-    0x48, 0x8D, 0xA8, 0x68, 0xF8, 0xFF, 0xFF        // lea rbp, [rax - 0x798] (only the first 13 bytes are checked)
+    0x48, 0x8D, 0xA8                                // lea rbp, [rax - x] (only the first 13 bytes are checked)
 };
 constexpr uint8_t kCanonicalWorldMapInputPrologue[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x08,                   // mov [rsp+8], rbx
@@ -1025,29 +1066,117 @@ uint32_t GuidToLocaId(const void* guid16) {
     return h;
 }
 
-constexpr size_t kPrimitivesOffset = 0xd3d0;
-constexpr size_t kCirclePrimitive = kPrimitivesOffset + 0x00;
-constexpr size_t kCircleOutlinePrimitive = kPrimitivesOffset + 0x10;
-constexpr size_t kSoftGlowPrimitive = kPrimitivesOffset + 0x20;
-constexpr size_t kMapPulseColorOffset = 0xd640;
-constexpr size_t kMapPulseRingPrimitive = 0xee70;
-constexpr size_t kCheckmarkPrimitive = 0xef30;
+// Places in the game's UI bundle (keen::FbUiBundle, *(G + 200)), read by name from the game's own type tables at
+// startup (ResolveUiBundle): a patch moves them (the 2026-12-01 one moved most by 0x5bc-0x628, and a stale one hands
+// the game a bad image: "corrupted game ui texture", a crash). These are the 12-01 build's, used if a name is missing.
+size_t kPrimitivesOffset = 0xd98c;            // primitives
+size_t kCirclePrimitive = 0xd98c;             // primitives.circle
+size_t kCircleOutlinePrimitive = 0xd99c;      // primitives.circleOutline
+size_t kSoftGlowPrimitive = 0xd9ac;           // primitives.circleSoftGlow
+size_t kMapPulseColorOffset = 0xdbfc;         // globalColors.attentionColor
+size_t kMapPulseRingPrimitive = 0xd99c;       // primitives.circleOutline (the pulse's ring). Up to 12-01 this was
+                                              // hdrCalibrationImageBrights + 8, half of one texture and half of the next:
+                                              // on 12-01 drawing it faulted and the whole minimap overlay blinked with G G
+
+size_t kCheckmarkPrimitive = 0xf508;          // menu.map.markerIcons.completed
+size_t kCompassPlayerIcon = 0xe6b0;           // hud.compass.player
+size_t kFindStar = 0xc028;                    // icons.genericIcons.star5 (Find's targets on the map, find_pins.inl)
+size_t kMapEdgeBorderStyle = 0xf3f4;          // menu.map.frameInnerGradientNominalSize (desk.inl)
+size_t kMapEdgeStripStyle = 0xf3d0;           // menu.map.outerCornerNominalSize (desk.inl)
 // Nine-slice boxes of the game's FbUiPrimitives (the boxes vanilla menus and dialogs are made of).
-constexpr size_t kBoxInnerGlowPrimitive = kPrimitivesOffset + 0x120;
-constexpr size_t kGlowBoxSmallPrimitive = kPrimitivesOffset + 0x140;
-constexpr size_t kRoundedBoxPrimitive = kPrimitivesOffset + 0x180;
-constexpr size_t kSmallTextStyleOffset = 0x10bbc;
-// FbUiBundle.namedStyles (0x10bbc) .h3 (+0x318): the game's bold 24 px heading, the base of the deposit title
-constexpr size_t kH3StyleOffset = 0x10bbc + 0x318;
-// FbUiBundle.namedStyles .map (+0x1340) .locationName (+0x58): the map's region names (uppercase, outlined)
-constexpr size_t kMapLocationNameStyleOffset = 0x10bbc + 0x1340 + 0x58;
+size_t kBoxInnerGlowPrimitive = 0xdaac;       // primitives.boxInnerGlow
+size_t kGlowBoxSmallPrimitive = 0xdacc;       // primitives.glowBoxSmall
+size_t kRoundedBoxPrimitive = 0xdb0c;         // primitives.roundedBoxSmall
+size_t kSmallTextStyleOffset = 0x111e4;       // namedStyles (.defaultStyle at +0)
+// FbUiBundle.namedStyles.h3: the game's bold 24 px heading, the base of the deposit title
+size_t kH3StyleOffset = 0x114fc;
+// FbUiBundle.namedStyles.map.locationName: the map's region names (uppercase, outlined)
+size_t kMapLocationNameStyleOffset = 0x1257c;
 constexpr size_t kUiCharacterStyleSize = 0x58;
+
+// The renderer's place in a scene, from the game's scene wrappers ("mov rcx, [rcx + x]; jmp", dozens of them): 0x98 up
+// to the 11-04 build, 0xa0 since the 2026-12-01 patch. Set by ResolveUiBundle; 0 keeps what needs it off.
+size_t g_sceneRenderer = 0;
+size_t FindSceneRenderer() {
+    auto base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    unsigned counts[0x10]{};
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+        if (memcmp(sec->Name, ".text", 5) != 0) continue;
+        const uint8_t* p = base + sec->VirtualAddress;
+        const size_t n = sec->Misc.VirtualSize;
+        for (size_t k = 1; k + 8 <= n; ++k) {
+            if (p[k] != 0x48 || p[k + 1] != 0x8B || p[k + 2] != 0x89 || p[k - 1] != 0xCC || p[k + 7] != 0xE9) continue;
+            uint32_t disp;
+            memcpy(&disp, p + k + 3, 4);
+            if (disp >= 0x80 && disp < 0x100 && !(disp & 7)) ++counts[(disp - 0x80) / 8];
+        }
+    }
+    unsigned best = 0;
+    for (unsigned i = 1; i < 0x10; ++i)
+        if (counts[i] > counts[best]) best = i;
+    return counts[best] >= 20 ? 0x80 + best * 8 : 0;
+}
+
+// Reads the places above by name. An image missing from this game's types is set to 0 (not drawn: a wrong one would
+// crash the game); a missing text style keeps the 12-01 place.
+void ResolveUiBundle() {
+    g_sceneRenderer = FindSceneRenderer();
+    if (g_log) g_log("Renderer: at scene +0x%zx (from the game's scene wrappers)", g_sceneRenderer);
+    const reflect::Image image = reflect::Exe();
+    const uint8_t* bundle = reflect::Type(image, "keen::FbUiBundle");
+    if (!bundle) {
+        if (g_log) g_log("UI bundle: keen::FbUiBundle not in the game's types; the game's images stay off");
+        for (size_t* place : {&kCirclePrimitive, &kCircleOutlinePrimitive, &kSoftGlowPrimitive, &kMapPulseRingPrimitive,
+                              &kCheckmarkPrimitive, &kCompassPlayerIcon, &kFindStar, &kMapEdgeBorderStyle, &kMapEdgeStripStyle,
+                              &kBoxInnerGlowPrimitive, &kGlowBoxSmallPrimitive, &kRoundedBoxPrimitive})
+            *place = 0;
+        return;
+    }
+    struct Place { size_t* at; const char* path; int64_t extra; bool image; };
+    const Place places[] = {
+        {&kPrimitivesOffset, "primitives", 0, false},
+        {&kCirclePrimitive, "primitives.circle", 0, true},
+        {&kCircleOutlinePrimitive, "primitives.circleOutline", 0, true},
+        {&kSoftGlowPrimitive, "primitives.circleSoftGlow", 0, true},
+        {&kMapPulseColorOffset, "globalColors.attentionColor", 0, false},
+        {&kMapPulseRingPrimitive, "primitives.circleOutline", 0, true},
+        {&kCheckmarkPrimitive, "menu.map.markerIcons.completed", 0, true},
+        {&kCompassPlayerIcon, "hud.compass.player", 0, true},
+        {&kFindStar, "icons.genericIcons.star5", 0, true},
+        {&kMapEdgeBorderStyle, "menu.map.frameInnerGradientNominalSize", 0, true},
+        {&kMapEdgeStripStyle, "menu.map.outerCornerNominalSize", 0, true},
+        {&kBoxInnerGlowPrimitive, "primitives.boxInnerGlow", 0, true},
+        {&kGlowBoxSmallPrimitive, "primitives.glowBoxSmall", 0, true},
+        {&kRoundedBoxPrimitive, "primitives.roundedBoxSmall", 0, true},
+        {&kSmallTextStyleOffset, "namedStyles", 0, false},
+        {&kH3StyleOffset, "namedStyles.h3", 0, false},
+        {&kMapLocationNameStyleOffset, "namedStyles.map.locationName", 0, false},
+    };
+    int moved = 0, missing = 0;
+    for (const Place& p : places) {
+        const int64_t found = reflect::PathIn(image, bundle, p.path);
+        if (found <= 0) {
+            ++missing;
+            if (g_log) g_log("UI bundle: %s not in the game's types; %s", p.path, p.image ? "not drawn" : "the 12-01 place kept");
+            if (p.image) *p.at = 0;
+            continue;
+        }
+        const size_t at = static_cast<size_t>(found + p.extra);
+        if (at != *p.at) ++moved;
+        *p.at = at;
+    }
+    if (g_log) g_log("UI bundle: %d places read from the game's types (%d differ from the 12-01 build, %d missing)",
+                     static_cast<int>(sizeof(places) / sizeof(places[0])) - missing, moved, missing);
+}
 constexpr size_t kStyleFontSize = 0x20; // UiCharacterStyle.fontSize
 constexpr float kFilterRowFontScale = 0.86f; // the Map Key's filter rows, a little smaller so long lists do not crowd
 constexpr float kCategoryTitleFontScale = 0.9f; // the category bars' titles, inside their bar
 constexpr float kBadgeFontScale = 0.78f;        // ON / OFF, inside the 18 px badge
-constexpr size_t kHintListOffset = 0x32e30;
-constexpr size_t kHintCountOffset = 0x480;
+// The UI's key-hint list's count: *(G + 0xd0) + 0x332b0 up to 11-04 (list 0x32e30 + 16 x 0x48), 0x338e8 since 12-01
+// (list 0x333e8 + 16 x 0x50); read from the game's own "lea eax, [r + count]" (two places, which must agree).
+size_t g_hintCountAt = 0;
 constexpr uint32_t kLayerOrder = 0x16;
 
 struct FilterEntry {
@@ -1242,19 +1371,214 @@ volatile uint64_t g_vanillaMapKeysTick = 0; // the game's own World Map up: Open
 
 bool g_dungeonMapUp = false; // a Hollow Hall's dungeon map is what the World Map shows (set each map frame)
 extern bool g_findDialogOpen;
-bool PresetKeyGoingDown(int vk); // a filter preset key (load or save) goes down with this key: kept from the game
+// Where the player is, for the mod's keys ("Can you do a better job about making sure the right controls are used in
+// the right places", the user, 2026-11-29, with the forum's "ctrl to dodge is not working right when they are pressing
+// D": the dungeon map's Ctrl+D was kept from the game while PLAYING, where Ctrl is the dodge and D the step right; and
+// from this same day: clicks in the live view that made the character attack, its wheel that turned the hotbar).
+// A key of the mod acts in its own place only, and is kept from the game only where it acts:
+//   kKeysMap     the mod's World Map (and its dungeon maps): the map's keys, the presets, Settings
+//   kKeysPlay    playing, with nothing being typed and no live view up: the presets, Settings, the minimap's keys, Glow
+//   kKeysVanilla the game's own World Map (Vanilla World Map on): Settings only
+// (the live view has its own: every key and button is kept from the game there, LiveUp)
+enum KeyPlace { kKeysMap = 0, kKeysPlay = 1, kKeysVanilla = 2 };
+bool PresetKeyGoingDown(int vk, KeyPlace place); // a key of the mod goes down with this key, in this place: kept from the game
+bool GameTextInputActive();
+bool PlayKeysFree(const uint8_t* client); // below: playing, nothing typed, no live view: the play keys act
+inline bool LiveUp() { // the live view is up (its last frame under a second ago)
+#ifdef UMM_DEV_BRIDGE
+    return GetTickCount64() - g_liveTick < 1000;
+#else
+    return false;
+#endif
+}
 
 bool TypingNow() {
     const uint64_t now = GetTickCount64();
     return (g_keySearchFocused && now - g_mapKeyLastFrameTick < 250) || (g_setSearchFocused && now - g_setTypingTick.load() < 250);
 }
+#ifdef UMM_DEV_BRIDGE
+void LiveKeyLogNote(const MSG& before, const MSG* after) {
+    if (!g_liveKeyLogOn) return;
+    uint16_t vk = 0;
+    uint8_t kind = 0;
+    if (before.message == WM_INPUT) {
+        RAWINPUT ri{};
+        UINT size = sizeof(ri);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(before.lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1) ||
+            ri.header.dwType != RIM_TYPEKEYBOARD)
+            return;
+        vk = ri.data.keyboard.VKey, kind = (ri.data.keyboard.Flags & RI_KEY_BREAK) ? 2 : 1;
+    } else if (before.message == WM_KEYDOWN || before.message == WM_KEYUP) {
+        vk = static_cast<uint16_t>(before.wParam), kind = before.message == WM_KEYDOWN ? 3 : 4;
+    } else {
+        return;
+    }
+    if (kind >= 3 && vk != 'W' && vk != 'A' && vk != 'S' && vk != 'D' && vk != '5' && vk != 'F') return; // (raw events: every key)
+    const LONG i = InterlockedIncrement(&g_liveKeyLogCount) - 1;
+    if (i < 0 || i >= 64) return;
+    g_liveKeyLog[i] = {GetTickCount64(), GetTickCount64() - g_liveTick, vk, kind, static_cast<uint8_t>(after->message == WM_NULL ? 1 : 0)};
+}
+#endif
+#ifdef UMM_DEV_BRIDGE
+// A raw input message kept from the game: Windows still has to clean it up (WM_INPUT's own rule: DefWindowProc must get
+// it). The live view keeps every mouse move and key press from the game, thousands of messages; kept without the
+// clean-up, raw key events stopped arriving at all afterwards and W A S D were dead in the game until it was restarted
+// ("I don't get my WASD back after leaving the prototype", the user, 2026-11-27; the key readout showed no raw key
+// event for any key, only the plain key messages).
+// OFF (2026-11-27): after the view had kept raw input from the game for a while, the game stopped getting raw input
+// at all, three times in one evening (W A S D dead, then the mouse; the hook's own count: 501 messages handed, none of
+// them raw input), each time until the game was restarted, with and without the clean-up call below. What exactly
+// breaks is not known. Until it is, nothing is kept from the game: the view reads the mouse and keys beside the game
+// (so W A S D walk and the mouse turns the game's camera under the view). kLiveTakeInput brings the old way back.
+constexpr bool kLiveTakeInput = false;
+void LiveDropRaw(MSG* msg) {
+    if (!kLiveTakeInput) return;
+    if (msg->message == WM_INPUT) DefWindowProcW(msg->hwnd, WM_INPUT, msg->wParam, msg->lParam);
+    msg->message = WM_NULL;
+}
+#endif
 LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
+#ifdef UMM_DEV_BRIDGE
+    if (code == HC_ACTION && lParam) {
+        const MSG* m = reinterpret_cast<const MSG*>(lParam);
+        InterlockedIncrement(&g_lvCalls);
+        if (wParam != PM_REMOVE) {
+            InterlockedIncrement(&g_lvNoRemove);
+            if (m->message == WM_INPUT) InterlockedIncrement(&g_lvInputNoRemove);
+        } else if (m->message == WM_INPUT) {
+            InterlockedIncrement(&g_lvInput);
+            RAWINPUTHEADER h{};
+            UINT size = sizeof(h);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(m->lParam), RID_HEADER, &h, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {
+                if (h.dwType == RIM_TYPEMOUSE) InterlockedIncrement(&g_lvMouse);
+                else if (h.dwType == RIM_TYPEKEYBOARD) InterlockedIncrement(&g_lvKeys);
+            }
+        }
+    }
+    MSG liveBefore{};
+    const bool liveNote = code == HC_ACTION && wParam == PM_REMOVE && lParam && g_liveKeyLogOn;
+    if (liveNote) liveBefore = *reinterpret_cast<MSG*>(lParam);
+    // Every Esc that comes through here, and what became of it ("Check the logs, I can't press escape" ... "now it is
+    // working. Add some logging around it", the user, 2026-11-29: nothing in the log said where an Esc went). One
+    // line a press and one a release: passed on to the game or kept from it, with everything that can keep it.
+    struct EscNoteAtExit {
+        MSG* msg = nullptr;
+        UINT was = 0;
+        bool raw = false, down = false;
+        explicit EscNoteAtExit(int code, WPARAM wParam, LPARAM lParam) {
+            if (code != HC_ACTION || wParam != PM_REMOVE || !lParam) return;
+            MSG* m = reinterpret_cast<MSG*>(lParam);
+            if ((m->message == WM_KEYDOWN || m->message == WM_KEYUP || m->message == WM_SYSKEYDOWN || m->message == WM_SYSKEYUP) && m->wParam == VK_ESCAPE) {
+                msg = m, was = m->message, down = m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN;
+            } else if (m->message == WM_INPUT) {
+                RAWINPUT ri{};
+                UINT size = sizeof(ri);
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(m->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+                    ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey == VK_ESCAPE)
+                    msg = m, was = m->message, raw = true, down = !(ri.data.keyboard.Flags & RI_KEY_BREAK);
+            }
+        }
+        ~EscNoteAtExit() {
+            if (!msg || !g_log) return;
+            static int s_last = -1; // (a held key repeats: each state once)
+            const bool kept = msg->message != was;
+            const int state = (raw ? 1 : 0) | (down ? 2 : 0) | (kept ? 4 : 0);
+            if (state == s_last && down) return;
+            s_last = state;
+            const uint64_t now = GetTickCount64();
+            g_log("Esc %s (%s): %s. Settings card %d, HUD card %d, typing %d, 3D view up %d, held after a close %d, dungeon from pin %d, live view %llu ms ago, map frame %llu ms ago, Find dialog %d",
+                  down ? "down" : "up", raw ? "raw input" : "key message", kept ? "KEPT from the game by the map mod's message hook" : "passed on", g_settingsOpen ? 1 : 0,
+                  HudCardUp() ? 1 : 0, TypingNow() ? 1 : 0, g_spinUp ? 1 : 0, g_escHeldAfterSettings ? 1 : 0, g_dungeonFromPin ? 1 : 0,
+                  static_cast<unsigned long long>(std::min<uint64_t>(99999, now - g_liveTick)), static_cast<unsigned long long>(std::min<uint64_t>(99999, now - g_mapKeyLastFrameTick)),
+                  g_findDialogOpen ? 1 : 0);
+        }
+    } escNote(code, wParam, lParam);
+    struct LiveNoteAtExit {
+        bool on; const MSG& before; LPARAM lp;
+        ~LiveNoteAtExit() { if (on) LiveKeyLogNote(before, reinterpret_cast<MSG*>(lp)); }
+    } liveNoteAtExit{liveNote, liveBefore, lParam};
+#endif
     if (code == HC_ACTION && wParam == PM_REMOVE && lParam) {
         auto* msg = reinterpret_cast<MSG*>(lParam);
         if (g_spinTurning && GetTickCount64() - g_mapKeyLastFrameTick < 250 && msg->message == WM_SETCURSOR) {
             SetCursor(nullptr); // (on the window's own thread)
             msg->message = WM_NULL;
         }
+#ifdef UMM_DEV_BRIDGE
+        if ((msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) && msg->wParam == VK_ESCAPE && GetTickCount64() - g_liveTick < 250)
+            msg->message = WM_NULL; // (Esc leaves the view: not the game's menu too)
+        // The window's own mouse button messages too, while the view is up. The raw input presses were kept from the
+        // game (no press given to it in the log) and still "clicking a beacon in the list also make my character
+        // attack" (the user, 2026-11-29): Windows sends WM_LBUTTONDOWN and its kin beside the raw input, and those went
+        // on to the game untouched. (Not WM_INPUT, which is never withheld: these.)
+        // (the wheel's message with them: left through at first, and "When using my scroll wheel on the prototype it is
+        // still scrolling through my hotbar", the user, 2026-11-29. The view's own zoom reads the wheel from raw input.)
+        if (((msg->message >= WM_LBUTTONDOWN && msg->message <= WM_XBUTTONDBLCLK) || msg->message == WM_MOUSEHWHEEL) && GetTickCount64() - g_liveTick < 1000) {
+            static int s_told = 0, s_toldWheel = 0;
+            const bool wheelMsg = msg->message == WM_MOUSEWHEEL || msg->message == WM_MOUSEHWHEEL;
+            if ((wheelMsg ? s_toldWheel : s_told) < 12 && g_log) ++(wheelMsg ? s_toldWheel : s_told), g_log("Live view: the window's mouse %s message 0x%x was kept from the game (the view is up)", wheelMsg ? "wheel" : "button", msg->message);
+            msg->message = WM_NULL;
+        }
+        if (msg->message == WM_INPUT && GetTickCount64() - g_liveTick >= 250) {
+            // (the view is gone: the releases still owed to the presses it kept)
+            RAWINPUT ri{};
+            UINT size = sizeof(ri);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+                ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
+                const USHORT vk = ri.data.keyboard.VKey;
+                if (!(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
+                    g_gameKeyDown[vk] = 1;
+                    g_liveKeyHeld[vk] = 0;
+                } else if (g_liveKeyHeld[vk]) {
+                    g_liveKeyHeld[vk] = 0;
+                    LiveDropRaw(msg);
+                } else {
+                    g_gameKeyDown[vk] = 0;
+                }
+            }
+        }
+        if (msg->message == WM_INPUT && GetTickCount64() - g_liveTick < 250) {
+            RAWINPUT ri{};
+            UINT size = sizeof(ri);
+            const bool got = GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) !=
+                             static_cast<UINT>(-1);
+            if (got && ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
+                const USHORT vk = ri.data.keyboard.VKey;
+                if (!(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
+                    if (vk == VK_ESCAPE) g_liveEsc = true;
+                    // (a key the game already holds down, as the ones that switched the view on: its repeats are kept
+                    // from the game, its release is not)
+                    if (!g_gameKeyDown[vk]) g_liveKeyHeld[vk] = 1;
+                    LiveDropRaw(msg);
+                } else if (g_liveKeyHeld[vk]) {
+                    // (its press was kept: so is its release. A key the game saw go down before the view came up is
+                    // not marked, and its release goes through.)
+                    g_liveKeyHeld[vk] = 0;
+                    LiveDropRaw(msg);
+                } else {
+                    g_gameKeyDown[vk] = 0;
+                }
+            }
+            if (got && ri.header.dwType == RIM_TYPEMOUSE) {
+                const USHORT f = ri.data.mouse.usButtonFlags;
+                g_liveHwnd = msg->hwnd;
+                if (f & RI_MOUSE_LEFT_BUTTON_DOWN) InterlockedOr(&g_liveButtons, 1), InterlockedIncrement(&g_liveLeftDowns);
+                if (f & RI_MOUSE_LEFT_BUTTON_UP) InterlockedAnd(&g_liveButtons, ~1L);
+                if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) InterlockedOr(&g_liveButtons, 2), ++g_rightSeen;
+                if (f & RI_MOUSE_RIGHT_BUTTON_UP) InterlockedAnd(&g_liveButtons, ~2L);
+                if (f & RI_MOUSE_WHEEL) InterlockedExchangeAdd(&g_liveWheel, static_cast<SHORT>(ri.data.mouse.usButtonData));
+                // (a plain move with only the right button held: the game's, its camera turns)
+                const bool turning = false; // (the view turns and tilts itself: live_view::PoseOutput)
+                if (!turning) {
+                    if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                        InterlockedExchangeAdd(&g_liveDx, ri.data.mouse.lLastX);
+                        InterlockedExchangeAdd(&g_liveDy, ri.data.mouse.lLastY);
+                    }
+                    LiveDropRaw(msg);
+                }
+            }
+        }
+#endif
         if (g_spinMouse && GetTickCount64() - g_mapKeyLastFrameTick < 250) {
             if (msg->message == WM_MOUSEWHEEL) {
                 InterlockedExchangeAdd(&g_spinWheel, GET_WHEEL_DELTA_WPARAM(msg->wParam));
@@ -1331,15 +1655,17 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
         }
         // The filter preset keys (Alt+1..5 apply, Ctrl+Alt+1..5 save; [Keys] Preset1.. / SavePreset1..): their key must
         // not reach the game too (on the map its 1 is People & Places; while playing 1..5 use the hotbar's items)
-        if (msg->message == WM_INPUT && (GetTickCount64() - g_mapKeyLastFrameTick < 250 ||
-                                         GetTickCount64() - g_playingKeysTick < 250 ||
-                                         GetTickCount64() - g_vanillaMapKeysTick < 250)) {
+        // (by place: on the mod's map all of them; playing, the presets, Settings and the minimap's hide key, and only
+        // while those keys act, g_playingKeysTick; on the game's own map Settings alone. Never the dungeon map's key
+        // while playing: its default Ctrl+D is the game's dodge to the right.)
+        if (const uint64_t tick = GetTickCount64(); msg->message == WM_INPUT && (tick - g_mapKeyLastFrameTick < 250 || tick - g_playingKeysTick < 250 || tick - g_vanillaMapKeysTick < 250)) {
+            const KeyPlace place = tick - g_mapKeyLastFrameTick < 250 ? kKeysMap : tick - g_playingKeysTick < 250 ? kKeysPlay : kKeysVanilla;
             RAWINPUT ri{};
             UINT size = sizeof(ri);
             if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) !=
                     static_cast<UINT>(-1) &&
                 ri.header.dwType == RIM_TYPEKEYBOARD && !(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
-                if (PresetKeyGoingDown(ri.data.keyboard.VKey)) msg->message = WM_NULL;
+                if (PresetKeyGoingDown(ri.data.keyboard.VKey, place)) msg->message = WM_NULL;
             }
         }
         // Esc with the Map Key's Settings card open on the World Map closes the card and keeps the map (the user,
@@ -1522,7 +1848,7 @@ size_t KeySearchRowCount(size_t c) {
     for (size_t r = 0; r < kCategoryGroups[c].rowCount; ++r) n += KeySearchRowShown(c, r) ? 1 : 0;
     return n;
 }
-// Sets the game's text input flag (UI owner + 0x2fe70) so the map's keys stay off while the box is typed in
+// Sets the game's text input flag (UI owner + 0x303c8) so the map's keys stay off while the box is typed in
 void SetTextInputFlag();
 bool g_categoryCollapsed[kCategoryGroupCount]{};
 // The Map Key's categories in the order shown (indexes into kCategoryGroups); drag a category's title to move it.
@@ -1573,7 +1899,7 @@ std::unordered_set<uint32_t> g_lockedRows; // row type hashes (a paired hash goe
 bool g_lockedCategories[kMaxCategoryId]{};
 std::unordered_map<uint32_t, bool> g_lockedStates; // the locked rows' ON / OFF as last saved
 bool g_applyingLockedStates = false;               // ApplyLockedStates saves once, at the end
-void SaveFilterLocks();
+void SaveFilterLocks(uint8_t* knownClient = nullptr);
 void SaveCollapsedSections();
 
 bool IsCategoryLocked(uint8_t category) { return category < kMaxCategoryId && g_lockedCategories[category]; }
@@ -1630,7 +1956,8 @@ struct MapKeys {
         padMarkChest, padHideRow,
         padDown, padLeft, padRight, findClose, findConfirm, findNext, findPrevious, findUp, findDown, findPageUp,
         findPageDown, findFilters, findExact, openSettings, toggleMinimap, interact, floorUp, floorDown, dungeonToggle, preset1, preset2, preset3, preset4, preset5,
-        presetNext, presetPrev, savePreset1, savePreset2, savePreset3, savePreset4, savePreset5;
+        presetNext, presetPrev, savePreset1, savePreset2, savePreset3, savePreset4, savePreset5,
+        liveView, liveZoomIn, liveZoomOut, liveUp, liveDown, liveLeft, liveRight, liveHome, liveInside, liveTeleport, liveFocus, liveFloorWheel, liveFast;
     const inp::Binding& Preset(int p) const {
         const inp::Binding* all[5] = {&preset1, &preset2, &preset3, &preset4, &preset5};
         return *all[p];
@@ -1680,6 +2007,27 @@ constexpr MapKeySetting kMapKeySettings[] = {
     // The mod's Settings while playing, with or without the minimap and its info bar (with Vanilla World Map on and the
     // minimap's info bar off nothing else opened them on a keyboard: MaZyGer, 2026-11-14)
     {"OpenSettings", "Alt+Shift+M, Pad:LB+Down", &MapKeys::openSettings}, // (not Ctrl: the game's evade)
+#ifdef UMM_DEV_BRIDGE
+    // The live view (dev builds for now): on / off while playing, and its own keys while it is up (the mouse drags,
+    // zooms and turns it; on a controller the right stick turns it as it turns the game's camera)
+    {"LiveView", "Ctrl+Shift+L, Pad:LB+Left", &MapKeys::liveView},
+    {"LiveViewZoomIn", "PageUp, Pad:LT+A", &MapKeys::liveZoomIn},
+    {"LiveViewZoomOut", "PageDown, Pad:LT+B", &MapKeys::liveZoomOut},
+    {"LiveViewPanUp", "W, Up, Pad:LT+Up", &MapKeys::liveUp},
+    {"LiveViewPanDown", "S, Down, Pad:LT+Down", &MapKeys::liveDown},
+    {"LiveViewPanLeft", "A, Left, Pad:LT+Left", &MapKeys::liveLeft},
+    {"LiveViewPanRight", "D, Right, Pad:LT+Right", &MapKeys::liveRight},
+    {"LiveViewBackToYou", "C, Home, Pad:LT+X", &MapKeys::liveHome}, // (C as on the dungeon map: "the prototype should have a c to center on the player", the user, 2026-11-29)
+    {"LiveViewSeeInside", "End, Pad:LT+Y", &MapKeys::liveInside},
+    {"LiveViewTeleport", "Shift+Mouse1, Pad:LT+RT", &MapKeys::liveTeleport}, // (Embervale Teleport's own default)
+    // (held, the wheel steps floors, not the zoom: "also ctrl scroll wheel to change floors, also assign a controler
+    // control", the user, 2026-11-29. On a controller the floors are FloorUp / FloorDown above: LT + Up / Down.)
+    {"LiveViewFloorWheel", "Ctrl", &MapKeys::liveFloorWheel},
+    // (held, the keys and the stick slide the view three times as fast: "if I hold down shift in the prototype I want
+    // it to move faster, add controller as well", the user, 2026-11-29)
+    {"LiveViewFast", "Shift, Pad:RB", &MapKeys::liveFast},
+    {"LiveViewFocus", "F, Pad:LT+RS", &MapKeys::liveFocus}, // ("when I press F (also assign controller) it focuses on the point and or hover item, changing to that floor", the user, 2026-11-29)
+#endif
     // The whole minimap and its info bar hidden or back while playing, for screenshots (yassifecade); not saved, so a
     // restart always brings it back
     {"ToggleMinimap", "Alt+Shift+H, Pad:LB+Right", &MapKeys::toggleMinimap},
@@ -1705,7 +2053,12 @@ constexpr MapKeySetting kMapKeySettings[] = {
     {"SavePreset4", "Ctrl+Alt+4", &MapKeys::savePreset4},
     {"SavePreset5", "Ctrl+Alt+5", &MapKeys::savePreset5},
 };
-bool KeyIsDown(int vk) { return inp::KeyDown(vk); }
+// (With a Windows key held the keys are Windows' own: Win+Shift+S, the screen clip, slid the live view with its S and
+// took Shift as the fast key (the user, 2026-11-29). No key of the mod holds then.)
+bool KeyIsDown(int vk) {
+    if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) return false;
+    return inp::KeyDown(vk);
+}
 // A binding as text on the panel: the controller's chord when the game is showing controller tips.
 std::string CurrentKeyText(const inp::Binding& b) {
     inp::Binding one;
@@ -1757,7 +2110,7 @@ bool ParseKeyName(const char* name, int& vk, uint16_t& hid) {
 
 // The minimap's mouse keys all held (none set: never)
 bool MinimapMouseKeysHeld() {
-    return inp::KeysHeld(g_keys.minimapMouse, KeyIsDown);
+    return !LiveUp() && inp::KeysHeld(g_keys.minimapMouse, KeyIsDown); // (not under the live view: Shift + Alt are its own there)
 }
 
 uint8_t* ScanPattern(uint8_t* base, size_t size, const char* pattern) {
@@ -1820,18 +2173,73 @@ uint8_t* GetUiClient() {
 }
 
 uint8_t* GetClientWorld(uint8_t* client) {
-    return client ? *reinterpret_cast<uint8_t**>(client + 0x47d2f0) : nullptr;
+    return client ? *reinterpret_cast<uint8_t**>(client + 0x480900) : nullptr;
+}
+// The client world's fields round its two "my client" pointers (+0x3e08, +0x3e48 in the 11-04 build), the explored
+// map (+0x3e60) and the bases (+0x3f18) moved with the 2026-12-01 update, and 1.3.59 still read the old places: the
+// "is this my world" test failed, every place counted as explored, and Pins: Explored showed every chest, greyed
+// (Nexus bug 1185428, Vastator; 1185385, Chester141, 2026-12-03). The shift is found in the running game: the place,
+// within 0x100 of the known one either way, where a "my client" pointer and a sound explored map stand (12-01: -0x50,
+// read in the running game with the dev op "cwscan": the client at +0x3df8, the map's header at +0x3e10: 10240 10240,
+// 40 x 40 chunks, 1600 in all). kNoShift: not found (as before: everything counts as explored, no bases).
+constexpr int kNoShift = INT_MIN;
+int ClientWorldShift(uint8_t* client, uint8_t* clientWorld) {
+    static uint8_t* s_world = nullptr;
+    static uint8_t* s_client = nullptr;
+    static int s_shift = kNoShift;
+    if (!client || !clientWorld) return kNoShift;
+    if (s_world == clientWorld && s_client == client && s_shift != kNoShift) return s_shift;
+    static uint64_t s_tried = 0;
+    if (s_world == clientWorld && s_client == client && GetTickCount64() - s_tried < 2000) return s_shift;
+    s_world = clientWorld, s_client = client, s_shift = kNoShift, s_tried = GetTickCount64();
+    __try {
+        for (int step = 0; step <= 64; ++step) {
+            // (-0x50 first, then 0, then outward by 8)
+            const int shift = step == 0 ? -0x50 : step == 1 ? 0 : ((step & 1) ? -1 : 1) * (step / 2) * 8;
+            if (*reinterpret_cast<uint8_t**>(clientWorld + 0x3e48 + shift) != client && *reinterpret_cast<uint8_t**>(clientWorld + 0x3e08 + shift) != client) continue;
+            uint8_t* fow = *reinterpret_cast<uint8_t**>(clientWorld + 0x3e60 + shift);
+            if (!fow || (reinterpret_cast<uintptr_t>(fow) & 7) || reinterpret_cast<uintptr_t>(fow) < 0x10000) continue;
+            const uint32_t chunksX = *reinterpret_cast<uint32_t*>(fow + 0x08), chunksZ = *reinterpret_cast<uint32_t*>(fow + 0x0c);
+            const uint8_t* bitmap = *reinterpret_cast<uint8_t**>(fow + 0x18);
+            const uint64_t total = *reinterpret_cast<uint64_t*>(fow + 0x20);
+            if (!bitmap || chunksX == 0 || chunksZ == 0 || chunksX > 256 || chunksZ > 256 || total < static_cast<uint64_t>(chunksX) * chunksZ || total > 65536) continue;
+            s_shift = shift;
+            break;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_shift = kNoShift;
+    }
+    static int s_logged = 1;
+    if (s_logged != s_shift && g_log) {
+        s_logged = s_shift;
+        if (s_shift != kNoShift) g_log("Explored map: the client world's fields are %d bytes from the 11-04 build's", s_shift);
+        else g_log("Explored map: not found in this game build (every place counts as explored)");
+    }
+    return s_shift;
 }
 
+size_t ResolveHintCountAt() {
+    uint8_t* a = FindUnique("8D 81 ?? ?? ?? ?? 48 0F 45 D0 44 88 2A");
+    uint8_t* b = FindUnique("8D 86 ?? ?? ?? ?? 4D 85 FF 48 0F 45 C8");
+    int32_t da = 0, db = 0;
+    if (a) ReadCode(a + 2, &da, 4);
+    if (b) ReadCode(b + 2, &db, 4);
+    if (!a || !b || da != db || da < 0x20000 || da > 0x60000) {
+        if (g_log) g_log("Key hints off: the hint list was not found in this game build");
+        return 0;
+    }
+    return static_cast<size_t>(da);
+}
 uint8_t* GetHintCountPtr() {
+    if (!g_hintCountAt) return nullptr;
     auto* g = static_cast<uint8_t*>(GetUiG());
     auto* ui = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    return (ui && *reinterpret_cast<void**>(ui)) ? (ui + kHintListOffset + kHintCountOffset) : nullptr;
+    return (ui && *reinterpret_cast<void**>(ui)) ? (ui + g_hintCountAt) : nullptr;
 }
 
 // The waypoint set on a place: the UI state keeps a copy of that marker's slot (0xA0) here, uid at +0 and position
 // at +0x10, both 0 when no waypoint is set (found 2026-11-09 by setting and clearing one on a read obelisk)
-constexpr size_t kWaypointSlotOffset = 0x14020;
+constexpr size_t kWaypointSlotOffset = 0x14578;
 
 bool IsWaypointMarker(const uint8_t* m) {
     auto* g = static_cast<uint8_t*>(GetUiG());
@@ -1953,32 +2361,51 @@ bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
 bool ModIconHeight(double* xyz);
 bool ModIconKeepOff(); // a chest: land beside it
 bool SpinView(); // the dungeon map's 3D view is up (halls::spin::g_on)
+#ifdef UMM_DEV_BRIDGE
+namespace live_view {
+bool OpenFromMap(int floorNumber); // below: the map closed and the live view up on that storey (false: it cannot be)
+}
+#endif
+uint32_t GetMarkerOrigTypeHash(const uint8_t* m); // below: a marker's own type (before the mod re-types it)
+int DungeonOfMarker(const uint8_t* m);              // below: the dungeon a game marker is the entrance of (-1 none)
+std::string DungeonTitle(uint8_t* client, int d);  // below: a dungeon's name as its map titles it
+uint8_t* g_mapFrameClient = nullptr;                // the game client of the World Map's last frame
 bool SpinGroundSpot(double* xyz); // the ground under the cursor in the 3D view (the ghost pin), this frame or the last
+// 4: a chest: land close beside it (about 2 m; a pad or trap, 2, keeps 3 m off).
 // 3: the 3D view is up and the cursor is on nothing it can point at (Embervale Teleport then starts no teleport: its
 // flat map reading of the cursor is wrong there, it put a teleport 100 m off, 2026-11-25). In the 3D view the pin under
 // the cursor (DrawSpinPins), else the ground the ghost pin stands on.
+// The game's marker under the cursor as a teleport target: not the shown dungeon's own entrance marker (on its dungeon map
+// it sits at the bottom floor's height, so a teleport onto floor 10 of a spire went to floor 1, 2026-12-03)
+bool ShownDungeonEntrance(const uint8_t* m); // below
+bool GameIconTarget() { return GameIconUnderCursor() && !ShownDungeonEntrance(g_hoveredGameMarker); }
 extern "C" __declspec(dllexport) int MapHoveredIcon(double* xyz) {
     if (!xyz) return 0;
     if (SpinView()) {
-        if (ModIconHeight(xyz)) return ModIconKeepOff() ? 2 : 1;
+        if (ModIconHeight(xyz)) return ModIconKeepOff() ? 4 : 1;
         return SpinGroundSpot(xyz) ? 1 : 3;
     }
     // a Return Beacon on the dungeon map (1), or a teleport pad (2: land beside it, not on it; Embervale Teleport before
     // 1.1.14 takes only 1, so it keeps the plain spot there)
     if (halls::HoveredBeacon(xyz)) return halls::HoveredSpotKeepOff() ? 2 : 1;
-    if (GameIconUnderCursor()) {
+    if (GameIconTarget()) {
         __try {
             const int64_t x = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x10);
             const int64_t y = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x18);
             const int64_t z = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x20);
             if (y <= 0) return 0;
             xyz[0] = x / 4294967296.0, xyz[1] = y / 4294967296.0, xyz[2] = z / 4294967296.0;
+            // a chest (the mod's gold, silver and wooden chest markers): 2, land beside it; on its spot a teleport put
+            // the player inside the chest (2026-11-27)
+            const uint32_t type = *reinterpret_cast<const uint32_t*>(g_hoveredGameMarker + 0x30), orig = GetMarkerOrigTypeHash(g_hoveredGameMarker);
+            for (const uint32_t chest : {kGoldChestTypeHash, kSilverChestTypeHash, kWoodChestTypeHash})
+                if (type == chest || orig == chest) return 4;
             return 1;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
         }
     }
-    return ModIconHeight(xyz) ? (ModIconKeepOff() ? 2 : 1) : 0;
+    return ModIconHeight(xyz) ? (ModIconKeepOff() ? 4 : 1) : 0;
 }
 // Embervale Teleport: the name of the pin MapHoveredIcon gives (UTF-8, in the game's language), for its notice
 // ("Preparing your teleport to Return Beacon 2..."). 0 when that pin has no name here.
@@ -1987,11 +2414,17 @@ extern "C" __declspec(dllexport) int MapHoveredIconName(char* out, int capacity)
     if (!out || capacity < 2) return 0;
     double xyz[3];
     const int got = MapHoveredIcon(xyz);
-    if (got == 0 || got == 3) return 0;
+    if (got == 0 || got == 3) return 0; // (4, a chest, has its name)
     const char* name = nullptr;
     if (SpinView()) name = ModIconHeight(xyz) ? ModIconName() : nullptr; // (the ghost pin: no name)
     else if (halls::HoveredBeacon(xyz)) name = halls::HoveredBeaconName();
-    else if (GameIconUnderCursor()) name = GetTickCount64() - g_hoverTitleTick < 150ULL && g_hoverTitleText[0] ? g_hoverTitleText : nullptr;
+    else if (GameIconTarget()) {
+        name = GetTickCount64() - g_hoverTitleTick < 150ULL && g_hoverTitleText[0] ? g_hoverTitleText : nullptr;
+        // a dungeon's entrance: its full name as its map titles it (a spire's own pin is its region alone, "Springlands")
+        static std::string s_title;
+        if (const int d = DungeonOfMarker(g_hoveredGameMarker); d >= 0 && g_mapFrameClient)
+            if (s_title = DungeonTitle(g_mapFrameClient, d); !s_title.empty()) name = s_title.c_str();
+    }
     else name = ModIconName();
     if (!name || !*name) return 0;
     std::snprintf(out, static_cast<size_t>(capacity), "%s", name);
@@ -2077,7 +2510,7 @@ bool LevelMapView(uint8_t* mapState, float& zoom, float& originX, float& originY
 bool MarkerNudge(const uint8_t* m, float& mx, float& mz);
 bool MarkerNudgeAt(float x, float z, float& mx, float& mz);
 // The locators of the players the World Map shows (you, and the others unless Other Players is off), from the client's
-// player list (client + 0x4642c0, 0x240 apart, live position at +0x10 / +0x18)
+// player list (client + 0x467890, 0x240 apart, live position at +0x10 / +0x18)
 void SetLocatorExclusions(uint8_t* client, uint8_t* mapState) {
     for (DrawExclusion& e : g_locators) e.active = false;
     for (DrawExclusion& e : g_locatorKeep) e.active = false;
@@ -2085,9 +2518,9 @@ void SetLocatorExclusions(uint8_t* client, uint8_t* mapState) {
     g_locatorKeepTick = GetTickCount64();
     float zoom = 0.0f, ox = 0.0f, oy = 0.0f, worldH = 0.0f;
     if (!client || !LevelMapView(mapState, zoom, ox, oy, worldH)) return;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
     if (!players || count > 64) return;
     size_t n = 0;
     for (uint64_t i = 0; i < count && n < std::size(g_locators); ++i) {
@@ -2198,7 +2631,7 @@ void DrawAssetRectAbs(void* parentWidgetRaw, size_t assetOffset, float absX, flo
     UMM_DRAW_TOTAL();
     if (g_skipDraws) return; // (a UI pass that doesn't draw)
     uint8_t* assets = GetUiAssets();
-    if (!assets || !parentWidgetRaw || w <= 0.0f || h <= 0.0f || alpha <= 0.0f || Excluded(absX, absY, w, h)) return;
+    if (!assets || !assetOffset || !parentWidgetRaw || w <= 0.0f || h <= 0.0f || alpha <= 0.0f || Excluded(absX, absY, w, h)) return;
     if (UnderRing(absX, absY, w, h)) {
         if (g_ringQueue.size() < 4096) g_ringQueue.push_back({0, assetOffset, {}, absX, absY, w, h, rgba, alpha, brightness});
         return;
@@ -2451,7 +2884,88 @@ bool DrawBossIconImage(void* widget, float x, float y, float w, float h, uint32_
 // An icon's UI image, looked up once a UI pass for each icon reference (the same few dozen icons are drawn thousands of
 // times on the World Map; each looked up by its GUID every time). g_uiPassSerial changes with every pass of the overlay.
 uint64_t g_uiPassSerial = 0;
+// An icon of the mod's own tables (an item's or a UI texture's GUID, ore_deposits.h and the like) that this game does
+// not have is not drawn. Asked for, the game stops with "corrupted game ui texture": the Grasshoppers row's icon left
+// the game with the 2026-12-01 update, and 1.3.59 crashed whenever the Bait rows came into view (Nexus bug 1185385,
+// "The game crashes at the bait filter", Chester141 and seven more, 2026-12-03). Known = among the resource keys of
+// the game's own index (enshrouded.kfc beside the exe: 32-byte keys, the GUID first; read once). The index not read:
+// every icon is taken as known, as before. Icons the game itself hands over are not asked about.
+namespace icon_guard {
+std::vector<std::array<uint64_t, 2>> g_known;
+int g_state = 0; // 0 not read, 1 read, 2 could not be read
+int g_refused = 0;
+void Load() {
+    if (g_state) return;
+    g_state = 2;
+    wchar_t path[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    std::wstring file(path, n);
+    const size_t slash = file.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        if (g_log) g_log("Icons: the game's folder was not found; icons are not checked");
+        return;
+    }
+    file = file.substr(0, slash + 1) + L"enshrouded.kfc";
+    // (shared with everything: the game has the file open itself, and the C library's own open was refused)
+    const HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        if (g_log) g_log("Icons: the game's index could not be opened (error %lu); icons are not checked", GetLastError());
+        return;
+    }
+    std::vector<uint8_t> data;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0x200 && size.QuadPart < (256 << 20)) {
+        data.resize(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &got, nullptr) || got != data.size()) data.clear();
+    }
+    CloseHandle(f);
+    if (data.empty() && g_log) g_log("Icons: the game's index could not be read; icons are not checked");
+    constexpr size_t kAt = 16 + 10 * 8; // (the keys' place: {u32 offset from here, u32 count}; tools/resources/kfclib.py)
+    if (data.size() < kAt + 8) return;
+    uint32_t rel = 0, count = 0;
+    std::memcpy(&rel, data.data() + kAt, 4), std::memcpy(&count, data.data() + kAt + 4, 4);
+    const size_t first = kAt + rel;
+    if (count < 1000 || count > 4000000 || first + static_cast<size_t>(count) * 32 > data.size()) {
+        if (g_log) g_log("Icons: the game's index is not as known (%u keys at %zu of %zu); icons are not checked", count, first, data.size());
+        return;
+    }
+    g_known.resize(count);
+    for (uint32_t i = 0; i < count; ++i) std::memcpy(g_known[i].data(), data.data() + first + static_cast<size_t>(i) * 32, 16);
+    std::sort(g_known.begin(), g_known.end());
+    g_state = 1;
+    if (g_log) g_log("Icons: %u resource keys read from the game's index", count);
+}
+bool Own(const void* ref) {
+    static uint8_t* lo = nullptr;
+    static uint8_t* hi = nullptr;
+    if (!lo) {
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Load), &self) || !self) return false;
+        auto* base = reinterpret_cast<uint8_t*>(self);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        lo = base, hi = base + nt->OptionalHeader.SizeOfImage;
+    }
+    const auto* p = static_cast<const uint8_t*>(ref);
+    return p >= lo && p < hi;
+}
+bool Known(const void* ref16) {
+    if (g_state != 1 || !ref16 || !Own(ref16)) return true;
+    std::array<uint64_t, 2> key;
+    std::memcpy(key.data(), ref16, 16);
+    if (key[0] == 0 && key[1] == 0) return true;
+    if (std::binary_search(g_known.begin(), g_known.end(), key)) return true;
+    if (g_refused < 8 && g_log) {
+        ++g_refused;
+        const auto* b = static_cast<const uint8_t*>(ref16);
+        g_log("Icons: %02x%02x%02x%02x%02x%02x%02x%02x... is not in this game: not drawn", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    }
+    return false;
+}
+} // namespace icon_guard
 const uint32_t* IconImage(const void* iconRef16) {
+    if (!icon_guard::Known(iconRef16)) return nullptr;
     struct Entry { const void* ref; uint64_t serial; uint32_t id; bool ok; };
     static Entry cache[256];
     Entry& e = cache[(reinterpret_cast<uintptr_t>(iconRef16) >> 4) & 255u];
@@ -2487,6 +3001,7 @@ void DrawIconRectAbs(void* parentWidgetRaw, const void* iconRef16, float absX, f
     }
     const auto* bytes = static_cast<const uint64_t*>(iconRef16);
     if (bytes[0] == 0 && bytes[1] == 0) return;
+    if (!icon_guard::Known(iconRef16)) return; // (an icon this game does not have)
     float rect[4] = {absX, absY, w, h};
     uint64_t packedCol = MakePackedColor(rgba, alpha, brightness);
     g_drawImage(parentWidgetRaw, rect, IconImage(iconRef16), &packedCol);
@@ -2500,7 +3015,7 @@ void DrawBoxAbs(void* parentWidgetRaw, size_t assetOffset, float absX, float abs
                 uint32_t rgba, float alpha, float border, float brightness = 1.0f) {
     if (g_skipDraws) return; // (a UI pass that doesn't draw)
     uint8_t* assets = GetUiAssets();
-    if (!assets || !parentWidgetRaw || w <= 0.0f || h <= 0.0f || alpha <= 0.0f || Excluded(absX, absY, w, h)) return;
+    if (!assets || !assetOffset || !parentWidgetRaw || w <= 0.0f || h <= 0.0f || alpha <= 0.0f || Excluded(absX, absY, w, h)) return;
     if (UnderRing(absX, absY, w, h)) {
         if (g_ringQueue.size() < 4096) {
             RingDraw d{3, assetOffset, {}, absX, absY, w, h, rgba, alpha, brightness};
@@ -2709,7 +3224,7 @@ void ApplyFilterChange(uint8_t* client, uint32_t typeHash, bool enable) {
         return;
     }
     uint8_t disableFlag = enable ? 0 : 1;
-    void* mgr = client ? *reinterpret_cast<void**>(client + 0x4667f0) : nullptr;
+    void* mgr = client ? *reinterpret_cast<void**>(client + 0x469e00) : nullptr;
     if (g_applyTypeFilterDirect && mgr) {
         g_applyTypeFilterDirect(mgr, typeHash, disableFlag);
     } else if (g_setTypeFilter && GetUiG()) {
@@ -2739,8 +3254,8 @@ void SetSingleFilterState(uint8_t* client, uint8_t* mapState, uint32_t typeHash,
         g_oreEnabled[OreIndexOf(typeHash)] = enable;
         SaveMinimapConfig();
     } else {
-        auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-        size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+        auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+        size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
         for (size_t i = 0; i < count; ++i) {
             if (entries[i].typeHash == typeHash) {
                 entries[i].enabled = enable ? 1 : 0;
@@ -2755,7 +3270,7 @@ void SetSingleFilterState(uint8_t* client, uint8_t* mapState, uint32_t typeHash,
         *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
         *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
     }
-    if (FilterLockCount() > 0) SaveFilterLocks();
+    if (FilterLockCount() > 0) SaveFilterLocks(client);
 }
 
 // A category's switch: every row in it, the locked ones too (a click on the switch is a click on each of its rows; a
@@ -2783,8 +3298,8 @@ void SetCategoryFilterState(uint8_t* client, uint8_t* mapState, uint8_t category
         }
     }
     if (anyResource) SaveMinimapConfig();
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     for (size_t i = 0; i < count; ++i) {
         if (FilterCategory(entries[i]) == category) {
             entries[i].enabled = enable ? 1 : 0;
@@ -2796,7 +3311,7 @@ void SetCategoryFilterState(uint8_t* client, uint8_t* mapState, uint8_t category
         *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
         *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
     }
-    if (FilterLockCount() > 0) SaveFilterLocks();
+    if (FilterLockCount() > 0) SaveFilterLocks(client);
 }
 
 // Show All / Hide All: every row, except the locked rows and categories unless passLocks (the buttons held down).
@@ -2813,8 +3328,8 @@ void SetAllFiltersState(uint8_t* client, uint8_t* mapState, bool enable, bool pa
         if (open(OreHash(o), kOreCategory[o])) g_oreEnabled[o] = enable;
     }
     SaveMinimapConfig();
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     for (size_t i = 0; i < count; ++i) {
         if (!open(entries[i].typeHash, FilterCategory(entries[i]))) continue;
         entries[i].enabled = enable ? 1 : 0;
@@ -2824,15 +3339,15 @@ void SetAllFiltersState(uint8_t* client, uint8_t* mapState, bool enable, bool pa
         *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
         *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
     }
-    if (FilterLockCount() > 0) SaveFilterLocks();
+    if (FilterLockCount() > 0) SaveFilterLocks(client);
 }
 
 // Resource rows a game row switches with it (Water Source's wells and barrels) follow that row's state, which the
 // game keeps; called once the world is up.
 void SyncLinkedResourceRows(uint8_t* client) {
     if (!client) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     if (count == 0) return;
     for (const auto& grp : kCategoryGroups) {
         for (size_t r = 0; r < grp.rowCount; ++r) {
@@ -2865,8 +3380,8 @@ FilterSnapshot TakeFilterSnapshot(uint8_t* client) {
     s.states.emplace_back(kTownPortalTypeHash, g_townPortalsEnabled);
     s.states.emplace_back(kSpoilsTypeHash, g_spoilsEnabled);
     for (size_t o = 0; o < kOreCount; ++o) s.states.emplace_back(OreHash(o), g_oreEnabled[o]);
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     for (size_t i = 0; i < count; ++i) s.states.emplace_back(entries[i].typeHash, entries[i].enabled != 0);
     return s;
 }
@@ -2883,7 +3398,7 @@ bool SameFilterRows(const FilterSnapshot& a, const FilterSnapshot& b) {
 void RestoreFilterSnapshot(uint8_t* client, uint8_t* mapState, const FilterSnapshot& s) {
     const FilterSnapshot now = TakeFilterSnapshot(client);
     if (!SameFilterRows(now, s)) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
     const size_t fixed = 6 + kOreCount;
     for (size_t i = 0; i < s.states.size(); ++i) {
         const auto [hash, on] = s.states[i];
@@ -2905,7 +3420,7 @@ void RestoreFilterSnapshot(uint8_t* client, uint8_t* mapState, const FilterSnaps
         *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
         *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
     }
-    if (FilterLockCount() > 0) SaveFilterLocks();
+    if (FilterLockCount() > 0) SaveFilterLocks(client);
 }
 
 // The message on the World Map for a hide click or an undo / redo: which rows changed and how (filter_notice.h).
@@ -3229,7 +3744,7 @@ uint8_t SnapshotRowCategory(uint8_t* client, size_t i) {
     if (i == 3) return 0;          // other players
     if (i == 4) return 1;          // Town Portals
     if (i < 6 + kOreCount) return kOreCategory[i - 6];
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
     return FilterCategory(entries[i - 6 - kOreCount]);
 }
 
@@ -3380,16 +3895,19 @@ int MatchingFilterPreset(uint8_t* client) {
     return -1;
 }
 
-bool PresetKeyGoingDown(int vk) {
+bool PresetKeyGoingDown(int vk, KeyPlace place) {
     auto heldWith = [vk](int k) { return k == vk || KeyIsDown(k); }; // the key itself is going down now
+    // OpenSettings (Alt+Shift+M: the game's M opened the map too, 2026-11-14): in all three places
+    if (inp::KeysHeld(g_keys.openSettings, heldWith)) return true;
+    if (place == kKeysVanilla) return false;
     for (int p = 0; p < kPresetCount; ++p)
         if (inp::KeysHeld(g_keys.Preset(p), heldWith) || inp::KeysHeld(g_keys.SavePreset(p), heldWith)) return true;
-    // ... and OpenSettings (Alt+Shift+M: the game's M opened the map too, 2026-11-14)
-    if (inp::KeysHeld(g_keys.openSettings, heldWith)) return true;
     // ... and the minimap's hide key (Alt+Shift+H: the game's H opens the skills)
     if (inp::KeysHeld(g_keys.toggleMinimap, heldWith)) return true;
-    // ... and the dungeon / overworld map key (Ctrl+D: the game's D would pan the map)
-    if (inp::KeysHeld(g_keys.dungeonToggle, heldWith)) return true;
+    // ... and, on the mod's map only, the dungeon / overworld map key (Ctrl+D: the game's D would pan the map). While
+    // playing it does nothing, and was kept from the game all the same: Ctrl held to dodge, D pressed, and the game
+    // never saw the D (the forum's report, 2026-11-29).
+    if (place == kKeysMap && inp::KeysHeld(g_keys.dungeonToggle, heldWith)) return true;
     return false;
 }
 
@@ -3489,12 +4007,12 @@ const void* GetIconRefForType(uint8_t* client, uint32_t typeHash) {
     if (IsOreHash(typeHash)) return kOreIcons[OreIndexOf(typeHash)];
     if (typeHash == 0x26d18a06u) {
         if (uint8_t* assets = GetUiAssets()) {
-            const auto* bytes = reinterpret_cast<const uint64_t*>(assets + 0xe0e0);
-            if (bytes[0] != 0 || bytes[1] != 0) return assets + 0xe0e0;
+            const auto* bytes = reinterpret_cast<const uint64_t*>(assets + kCompassPlayerIcon);
+            if (kCompassPlayerIcon && (bytes[0] != 0 || bytes[1] != 0)) return assets + kCompassPlayerIcon;
         }
     }
     if (!client || !g_getMarkerType) return nullptr;
-    void* mgr = *reinterpret_cast<void**>(client + 0x4667f0);
+    void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
     if (!mgr) return nullptr;
     if (typeHash == kCompletedQuestTypeHash) {
         if (uint8_t* sqType = g_getMarkerType(0xc52e92e5u, mgr)) {
@@ -3587,9 +4105,8 @@ size_t CollectActiveBuildZones(uint8_t* client, BuildZoneBox* outZones, size_t m
     if (!client || !outZones || maxZones == 0) return 0;
     size_t count = 0;
     if (uint8_t* clientWorld = GetClientWorld(client)) {
-        if (*reinterpret_cast<uint8_t**>(clientWorld + 0x3db8) == client ||
-            *reinterpret_cast<uint8_t**>(clientWorld + 0x3da8) == client) {
-            if (uint8_t* baseReg = *reinterpret_cast<uint8_t**>(clientWorld + 0x3ec8)) {
+        if (const int shift = ClientWorldShift(client, clientWorld); shift != kNoShift) {
+            if (uint8_t* baseReg = *reinterpret_cast<uint8_t**>(clientWorld + 0x3f18 + shift)) {
                 uint32_t baseCount = *reinterpret_cast<uint32_t*>(baseReg + 0x24);
                 if (baseCount <= 64u) {
                     for (uint32_t b = 0; b < baseCount && count < maxZones; ++b) {
@@ -3610,8 +4127,8 @@ size_t CollectActiveBuildZones(uint8_t* client, BuildZoneBox* outZones, size_t m
     }
     if (count == 0) {
         // Fallback: check Flame Altar markers in arr0 with standard 40m radius (80m x 80m x 80m)
-        uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x36ea00);
-        uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x36ea08);
+        uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
+        uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
         if (arrBase && arrCount > 0 && arrCount <= 10000) {
             for (uint64_t i = 0; i < arrCount && count < maxZones; ++i) {
                 uint8_t* m = arrBase + i * 0xA0;
@@ -3673,8 +4190,9 @@ uint64_t g_lootOfflineTick = 0;         // when that was read
 double g_lootLeftDaySec = -1.0, g_lootJoinDaySec = -1.0, g_lootDaySec = -1.0;
 
 // The game's time of day in this world, in seconds into its day (it runs about 32 times real time).
+// (its daytime system: UI client +0x46a600, GameClient +0x46a7f0; +0x466ff0 before the 2026-12-01 patch)
 bool WorldTimeOfDaySec(uint8_t* client, double& outSec) {
-    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x466ff0);
+    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
     if (!daytime) return false;
     constexpr int64_t kDayNanoseconds = 86400000000000LL;
     const int64_t ns = *reinterpret_cast<int64_t*>(daytime + 0x48);
@@ -3695,8 +4213,8 @@ std::string GetLootedChestsPath() {
 
 void CollectAltarPositions(uint8_t* client, std::vector<std::pair<int32_t, int32_t>>& out) {
     out.clear();
-    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x36ea00);
-    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x36ea08);
+    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
+    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
     if (!arrBase || arrCount == 0 || arrCount > 10000) return;
     for (uint64_t i = 0; i < arrCount; ++i) {
         uint8_t* m = arrBase + i * 0xA0;
@@ -4045,6 +4563,11 @@ using SendCommandFn = void (*)(void* gameClient, void* command);
 using ChatAppendFn = uint8_t* (*)(uint8_t* result, void* store, uint8_t type, uint64_t* text, uint32_t a, uint32_t b,
                                   uint32_t c, uint64_t account, uint64_t* time);
 SendCommandFn g_sendCommand = nullptr;
+// The game's UI command ids (UiDispatch). The 2026-12-01 patch inserted 4 commands at 0x12, so every id from 0x12 up
+// grew by 4 (chat 0x74 -> 0x78, waypoint 0x42 -> 0x46, custom pin 0x43 -> 0x47, ping 0x47 -> 0x4b). The dispatcher's
+// command count (cmp eax, count at UiDispatch + 0x20) names the table; commands are sent only for the one known here.
+constexpr uint8_t kCmdChat = 0x78, kCmdWaypoint = 0x46, kCmdCustomPin = 0x47, kCmdPing = 0x4b;
+constexpr uint32_t kUiCommandCount = 0x9c; // 0x98 up to the 11-04 build
 ChatAppendFn g_origChatAppend = nullptr;
 std::atomic<void*> g_localChatStore{nullptr}; // the local client's chat store (game client + 0xf8)
 constexpr uint8_t kChestChatType = 255;
@@ -4079,7 +4602,7 @@ void ShareChestState(size_t chestIdx, bool looted) {
     if (len <= 0 || len >= static_cast<int>(sizeof(line))) return;
     // The game's chat command: 0x74, the entry type, the text, and its length at +0x402
     alignas(8) uint8_t command[0x410]{};
-    command[0] = 0x74;
+    command[0] = kCmdChat;
     command[1] = kChestChatType;
     std::memcpy(command + 2, line, static_cast<size_t>(len));
     *reinterpret_cast<uint16_t*>(command + 0x402) = static_cast<uint16_t>(len);
@@ -4334,7 +4857,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     chest_glow::UpdateKey(client, appFocused);
     // The filter preset keys while playing too (requested 2026-11-11): the minimap and the World Map change together,
     // the notice beside the minimap
-    if (client[0x1cd8] == 1 && appFocused) {
+    if (appFocused && PlayKeysFree(client)) { // (not while typing, not under the live view: was every frame of play)
         g_playingKeysTick = nowTick;
         EnsureKeyMsgHook(GetForegroundWindow());
         const uint64_t noticeBefore = g_filterNoticeTick;
@@ -4359,9 +4882,9 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     if (interactDown && !g_interactKeyWasDown) {
         g_lootPendingChest = kTotalChestCount;
         if (uint8_t* clientWorld = GetClientWorld(client)) {
-            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c18);
-            int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
-            int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c28);
+            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+            int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
+            int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
             if (rawX != 0 || rawZ != 0) {
                 g_lootPendingChest = NearestChestTo(static_cast<float>(static_cast<double>(rawX) * 2.3283064365386963e-10),
                                                     static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10),
@@ -4424,8 +4947,8 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
             players[numPlayers][1] = pz;
             ++numPlayers;
         }
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-        const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
+        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
+        const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
         for (uint64_t i = 0; playerArray && playerCount <= 64 && i < playerCount; ++i) {
             uint8_t* pl = playerArray + i * 0x240;
             const float ox = *reinterpret_cast<float*>(pl + 0x10), oz = *reinterpret_cast<float*>(pl + 0x18);
@@ -4604,9 +5127,9 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
     if (!client) return;
 
     // We distribute only the currently enabled & visible chest markers across:
-    // - arr2 (client + 0x3bea50, Hollow Halls array: 6 vanilla entries, 1024 capacity -> up to 1018 chest slots)
-    // - arr1 (client + 0x396a28, Custom Pins array: 0..10 vanilla entries, 1024 capacity -> remaining chest slots)
-    constexpr size_t kOffsets[2] = { 0x3bea50, 0x396a28 };
+    // - arr2 (client + 0x3c2020, Hollow Halls array: 6 vanilla entries, 1024 capacity -> up to 1018 chest slots)
+    // - arr1 (client + 0x399ff8, Custom Pins array: 0..10 vanilla entries, 1024 capacity -> remaining chest slots)
+    constexpr size_t kOffsets[2] = { 0x3c2020, 0x399ff8 };
     uint8_t* bases[2]{};
     uint64_t counts[2]{};
     uint64_t caps[2]{};
@@ -4635,17 +5158,20 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
     const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
     const bool keepLootedAsGrey = (g_lootedChestMode == 1);
     const bool chestsHere = ChestsOnThisMap();
-    if (g_goldChestEnabled && chestsHere) {
+    const bool pickedHere = !g_findPickedChests.empty(); // (Find's picks show where the setting hides chests)
+    if (g_goldChestEnabled && (chestsHere || pickedHere)) {
         for (size_t c = 0; c < kTotalChestCount; ++c) {
             if (!IsGoldChest(c)) continue;
+            if (!chestsHere && !FindPickedChest(c)) continue;
             if (IsChestCurrentlyCleared(c) && !keepLootedAsGrey) continue;
             if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
             if (RegionHidesAt(kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue; // Map Key > Region > Hide: not there at all
             activeIndices[activeCount++] = c;
         }
     }
-    if (g_silverChestEnabled && chestsHere) {
+    if (g_silverChestEnabled && (chestsHere || pickedHere)) {
         for (size_t c = kGoldChestCount; c < kWoodChestFirst; ++c) { // wooden chests: DrawWoodChestsOnMap
+            if (!chestsHere && !FindPickedChest(c)) continue;
             if (IsChestCurrentlyCleared(c) && !keepLootedAsGrey) continue;
             if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
             if (RegionHidesAt(kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
@@ -4699,7 +5225,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
 
 void RemoveChestsFromUiArrays(uint8_t* client) {
     if (!client) return;
-    constexpr size_t kOffsets[2] = { 0x3bea50, 0x396a28 };
+    constexpr size_t kOffsets[2] = { 0x3c2020, 0x399ff8 };
     for (int a = 0; a < 2; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kOffsets[a]);
         uint64_t count = *reinterpret_cast<uint64_t*>(client + kOffsets[a] + 8);
@@ -4725,15 +5251,13 @@ bool IsPositionExploredByCharacter(uint8_t* client, int32_t wx, int32_t wz) {
     bool inCorner = false;
     const bool hallExplored = halls::ExploredInHall(static_cast<float>(wx), static_cast<float>(wz), inCorner);
     if (inCorner) return hallExplored;
-    // GameClient is at (client - 0x1f0), so GameClient + 0x47d4e0 == client + 0x47d2f0 holds clientWorld;
-    // [clientWorld + 0x3da8] == client, and fow is pointed to by [clientWorld + 0x3dc0].
+    // GameClient is at (client - 0x1f0), so GameClient + 0x480af0 == client + 0x480900 holds clientWorld;
+    // [clientWorld + 0x3e48] == client, and fow is pointed to by [clientWorld + 0x3e60].
     uint8_t* clientWorld = GetClientWorld(client);
     if (!clientWorld) return true;
-    if (*reinterpret_cast<uint8_t**>(clientWorld + 0x3da8) != client &&
-        *reinterpret_cast<uint8_t**>(clientWorld + 0x3db8) != client) {
-        return true;
-    }
-    uint8_t* fow = *reinterpret_cast<uint8_t**>(clientWorld + 0x3dc0);
+    const int shift = ClientWorldShift(client, clientWorld);
+    if (shift == kNoShift) return true;
+    uint8_t* fow = *reinterpret_cast<uint8_t**>(clientWorld + 0x3e60 + shift);
     if (!fow) return true;
 
     float worldZ = *reinterpret_cast<float*>(fow + 0x04);
@@ -4816,7 +5340,7 @@ uint32_t QuestPinIdForPlaceInner(uint8_t* client, uint32_t placeId) {
     if (GetTickCount64() - built > 2000) {
         built = GetTickCount64();
         pins.clear();
-        constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -4847,7 +5371,7 @@ bool HiddenPinOnQuestPlaceInner(uint8_t* client, uint32_t pinId, int32_t px, int
     if (GetTickCount64() - built > 2000) {
         built = GetTickCount64();
         places.clear();
-        constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -4886,7 +5410,7 @@ uint32_t QuestPinIdForPlace(uint8_t* client, uint32_t placeId) {
     }
 }
 
-// The lore list FUN_140d50dd0 (IsLoreRumorMarkerId) walks: client + 0xb3d40 groups (count at +0xb3d48, 0x22f00
+// The lore list FUN_140d50dd0 (IsLoreRumorMarkerId) walks: client + 0xb7310 groups (count at +0xb7318, 0x22f00
 // bytes each, items at +0x18 / count +0x20), items of 0x1748 bytes whose entries (0xb8 bytes, count at item +0x171c)
 // start at item +0x58 and list marker ids (16 bytes apart, count at entry +0x78). FUN_140d1fd90 reads the byte
 // 0x34 before an entry as "found": a rumor whose entry is found points at something already discovered.
@@ -4895,8 +5419,8 @@ uint32_t QuestPinIdForPlace(uint8_t* client, uint32_t placeId) {
 bool FindLoreRumorEntry(uint8_t* client, uint32_t id08, uint8_t** itemOut, uint8_t** entryOut) {
     if (!client || id08 == 0u) return false;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb3d48);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb3d40);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
         if (!g || groups > 64) return false;
         for (uint64_t gi = 0; gi < groups; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
@@ -4927,8 +5451,8 @@ bool LoreRumorLine(uint8_t* client, uint32_t id08, char* out, size_t cap) {
     uint8_t *item = nullptr, *entry = nullptr;
     if (!FindLoreRumorEntry(client, id08, &item, &entry)) return false;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb3d48);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb3d40);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
         for (uint64_t gi = 0; g && gi < groups && gi < 64; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
             uint8_t* items = *reinterpret_cast<uint8_t**>(grp + 0x18);
@@ -4963,15 +5487,15 @@ bool IsLoreRumorIdCached(uint32_t id08) {
     const uint64_t now = GetTickCount64();
     if (cache.size() > 8192) cache.clear();
     if (const QuestAnswer* a = cache.find(id08); a && now - a->tick < 2000) return a->value != 0;
-    const bool yes = g_isLoreRumorMarkerId(id08);
+    const bool yes = g_isLoreRumorMarkerId(id08) != nullptr;
     cache[id08] = {yes ? 1u : 0u, now};
     return yes;
 }
 int LoreRumorFoundUncached(uint8_t* client, uint32_t id08) {
     if (!client || id08 == 0u) return -1;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb3d48);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb3d40);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
         if (!g || groups > 64) return -1;
         for (uint64_t gi = 0; gi < groups; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
@@ -5168,8 +5692,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     }
     if (!client) return;
 
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     bool spireFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xa17072beu);
     bool fastTravelFilterOn = IsFilterEnabled(filterEntries, filterCount, 0x1095684eu);
     bool mainQuestFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xa7cadc08u);
@@ -5179,8 +5703,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     bool passageFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xdb17bf33u);
     const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
 
-    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x36ea00);
-    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x36ea08);
+    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
+    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
 
     struct SpirePos2D { int32_t x; int32_t z; };
     SpirePos2D discoveredSpires[32]{};
@@ -5364,9 +5888,9 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
             // A place with an unread lore rumor about it shows as the game's "?" in its stead, exactly as vanilla does
             // (the marker's icon lookup, FUN_140d1fd90, site 3): while the game draws the place at all (any state but
             // Hidden: completed and discovered places too), no quest objective is on it, and this character doesn't
-            // have the rumor's lore entry yet; none at all while the game's client +0x4642b1 switch is on. With the
+            // have the rumor's lore entry yet; none at all while the game's client +0x467881 switch is on. With the
             // "?" row off the place shows as itself (reported by GARONNN; checked against the game's code)
-            const bool gameRumorSwapOff = client[0x4642b1] != 0;
+            const bool gameRumorSwapOff = client[0x467881] != 0;
             // (rowOn: the place's own row. Off, the "?" goes with the place, as on the game's own map: Ancient Vault
             // off hid the Sunken Ancient City's "?", 2026-11-14)
             auto isSubpinRumor = [&](bool rowOn) {
@@ -5564,8 +6088,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
 
     DevPerf(PerfSyncLoop2, qLoop);
     // Count markers in the other 3 UI marker arrays:
-    // +0x396a28 (custom pins / waypoints), +0x3bea50 (Hollow Halls), +0x3e6a78 (Player Graves)
-    constexpr size_t kExtraArrayOffsets[3] = { 0x396a28, 0x3bea50, 0x3e6a78 };
+    // +0x399ff8 (custom pins / waypoints), +0x3c2020 (Hollow Halls), +0x3ea048 (Player Graves)
+    constexpr size_t kExtraArrayOffsets[3] = { 0x399ff8, 0x3c2020, 0x3ea048 };
     // (no counts asked for, the sync before the game reads its markers: only the Hollow Halls' visibility, below)
     for (size_t a = 0; a < 3; ++a) {
         if (numQueries == 0 && a != 1) continue;
@@ -5600,9 +6124,9 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
 
     int otherPlayerCount = 0;
     if (numQueries > 0) {
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x18);
+        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
+        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
         if (playerArray && playerCount > 0 && playerCount <= 64) {
             for (uint64_t i = 0; i < playerCount; ++i) {
                 uint8_t* p = playerArray + i * 0x240;
@@ -5653,7 +6177,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     }
 
     if (dirty) {
-        ++(*reinterpret_cast<uint32_t*>(client + 0x36e9fc));
+        ++(*reinterpret_cast<uint32_t*>(client + 0x371fcc));
         if (mapState) {
             *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
             *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
@@ -5677,6 +6201,8 @@ struct FindPlaceEntry {
     int matchTier;
     std::string title;
     std::string typeLabel;
+    int32_t chest = -1;   // the chest it is (kChestSpawns), or -1
+    int32_t deposit = -1; // the deposit it is (kOreDeposits: a creature, an ore...), or -1
 };
 
 struct FindDisplayRow {
@@ -5758,6 +6284,7 @@ XInputGetStateFn RealXInputGetState() {
 XInputGetStateFn g_origXInputGetStateEx = nullptr; // ordinal 100: the same, with the Guide button
 std::atomic<uint32_t> g_xinputCalls{0}, g_xinputExCalls{0};
 inp::SharedBinding g_padChords[6]; // glow, Find on the map, the minimap's zoom in and out, Settings, hide the minimap
+inp::SharedBinding g_padLiveChords[12]; // the live view: on / off (always kept from the game), then its own keys (while it is up)
 inp::SharedBinding g_padEnter;     // the button that enters the Map Key
 inp::SharedBinding g_padMapChords[5]; // on the map only: mark a chest, hide a row, undo, redo, dungeon / overworld map
 std::atomic<uint16_t> g_padSearchHide{0};
@@ -5790,7 +6317,17 @@ DWORD PadFilterState(DWORD r, DWORD user, XINPUT_STATE* st) {
                                                   inp::PadHideMask(g_padChords[2].Get(), pad) |
                                                   inp::PadHideMask(g_padChords[3].Get(), pad) |
                                                   inp::PadHideMask(g_padChords[4].Get(), pad) |
-                                                  inp::PadHideMask(g_padChords[5].Get(), pad));
+                                                  inp::PadHideMask(g_padChords[5].Get(), pad)
+#ifdef UMM_DEV_BRIDGE
+                                                  | inp::PadHideMask(g_padLiveChords[0].Get(), pad) |
+                                                  (LiveUp()
+                                                       ? inp::PadHideMask(g_padLiveChords[11].Get(), pad) | inp::PadHideMask(g_padLiveChords[1].Get(), pad) | inp::PadHideMask(g_padLiveChords[2].Get(), pad) |
+                                                             inp::PadHideMask(g_padLiveChords[3].Get(), pad) | inp::PadHideMask(g_padLiveChords[4].Get(), pad) |
+                                                             inp::PadHideMask(g_padLiveChords[5].Get(), pad) | inp::PadHideMask(g_padLiveChords[6].Get(), pad) |
+                                                             inp::PadHideMask(g_padLiveChords[7].Get(), pad) | inp::PadHideMask(g_padLiveChords[8].Get(), pad) | inp::PadHideMask(g_padLiveChords[9].Get(), pad) | inp::PadHideMask(g_padLiveChords[10].Get(), pad) | inp::PadHideMask(g_padLiveChords[11].Get(), pad)
+                                                       : uint16_t(0))
+#endif
+                                                  );
     // B on a dungeon map opened from its pin: back to the overworld, as Esc (the user, 2026-11-25); the press hidden from
     // the game until it comes up, so the map stays open
     static bool bWasDown[XUSER_MAX_COUNT]{};
@@ -5804,6 +6341,14 @@ DWORD PadFilterState(DWORD r, DWORD user, XINPUT_STATE* st) {
         g_dungeonFromPin = false;
         back = XINPUT_GAMEPAD_B;
     }
+#ifdef UMM_DEV_BRIDGE
+    // The live view up: the left stick slides the view, the character stays
+    if (GetTickCount64() - g_liveTick < 250) {
+        InterlockedExchange(&g_liveStickX, g.sThumbLX), InterlockedExchange(&g_liveStickY, g.sThumbLY);
+        InterlockedExchange(&g_liveStickRY, g.sThumbRY);
+        g.sThumbLX = g.sThumbLY = g.sThumbRY = 0;
+    }
+#endif
     held[user] = static_cast<uint16_t>((held[user] | g_padSwallow[user].exchange(0) | chords | back) & g.wButtons);
     g.wButtons &= static_cast<WORD>(~held[user]);
     if (onMap) g.wButtons &= static_cast<WORD>(~inp::PadButtons(g_padEnter.Get()));
@@ -6509,28 +7054,33 @@ void SetNativeFindTextFieldValue(uint8_t* dlg, const std::string& val) {
     }
 }
 
-// The game's text editor sets UI owner + 0x2fe70 while a field is being typed in, and the game ignores Escape
+// The game's text editor sets UI owner + 0x303c8 while a field is being typed in, and the game ignores Escape
 // while it is set. Find's own close clears it only for the field it recorded; Tab in the field can leave it set.
 // (The owner is *(G + 0xd0) itself, as in Find's ReleaseDialogInput.)
 bool ClearTextInputFlag() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    if (!owner || !*reinterpret_cast<void**>(owner) || !owner[0x2fe70]) return false;
-    owner[0x2fe70] = 0;
+    if (!owner || !*reinterpret_cast<void**>(owner) || !owner[0x303c8]) return false;
+    owner[0x303c8] = 0;
     return true;
 }
 
 void SetTextInputFlag() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    if (owner && *reinterpret_cast<void**>(owner)) owner[0x2fe70] = 1;
+    if (owner && *reinterpret_cast<void**>(owner)) owner[0x303c8] = 1;
 }
 
 // True while one of the game's own text fields (a pin's name, ...) is being typed in.
 bool GameTextInputActive() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    return owner && *reinterpret_cast<void**>(owner) && owner[0x2fe70];
+    return owner && *reinterpret_cast<void**>(owner) && owner[0x303c8];
+}
+// The play keys act: on the play screen (not a menu, the inventory, the map), nothing being typed (the game's chat or
+// a text field, the mod's search boxes), and no live view up (its keys are its own).
+bool PlayKeysFree(const uint8_t* client) {
+    return client && client[0x1cd8] == 1 && !GameTextInputActive() && !TypingNow() && !LiveUp();
 }
 
 void CloseNativeFindDialog() {
@@ -6786,8 +7336,8 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     g_findExactHidden = 0;
     if (!client) return;
 
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
 
     float refX = 5120.0f, refZ = 5120.0f;
     GetPlayerOrMapCenterWorldPos(mapState, refX, refZ);
@@ -6803,6 +7353,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     }
     std::string queryLower = ToLowerAscii(queryTrim);
 
+    int32_t candChest = -1, candDeposit = -1; // the chest or deposit the next candidate is (FindPlaceEntry)
     auto processCandidate = [&](float wx, float wz, uint32_t iconHash, uint32_t filterHash,
                                 bool isFilterOn, bool isLocked, const std::string& titleIn, const char* typeLabel,
                                 bool listAlways = false, const std::string& rumorLine = std::string()) {
@@ -6849,11 +7400,13 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         entry.matchTier = tier;
         entry.title = title;
         entry.typeLabel = typeLabel ? typeLabel : umm_lang::T(umm_lang::Str::MapLocation);
+        entry.chest = candChest;
+        entry.deposit = candDeposit;
         g_findMatchedPlaces.push_back(std::move(entry));
     };
 
     // 1. Scan arr0, arr1, arr2, arr3 for all non-chest markers
-    constexpr size_t kArrayOffsets[4] = { 0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78 };
+    constexpr size_t kArrayOffsets[4] = { 0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048 };
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -6955,8 +7508,10 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         const UiText& subTitle = GetChestSubtypeTitle(sp.subtype);
         float wx = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
         float wz = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
+        candChest = static_cast<int32_t>(c);
         processCandidate(wx, wz, chestHash, chestHash, isFilterOn, false,
                           std::string(subTitle.utf8, subTitle.len), typeLabel);
+        candChest = -1;
     }
 
     // 2b. Ore deposits (Mining), from the voxel world data
@@ -6968,8 +7523,10 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         }
         // Lore notes and bosses by their own names ("Armored Fell Thunderbrute"), under their row's name
         const char* name = IsKnowledgeDeposit(d) ? KnowledgeSpotName(d) : OreName(dep.ore);
+        candDeposit = static_cast<int32_t>(d);
         processCandidate(static_cast<float>(dep.x), static_cast<float>(dep.z), OreHash(dep.ore), OreHash(dep.ore),
                          isFilterOn, false, name, OreName(dep.ore));
+        candDeposit = -1;
     }
 
     // 2c. Items the game always puts in one container (Ghost Glider, recipes, blocks, tools...) by their own names, at
@@ -6993,14 +7550,16 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
                     : !IsWoodChest(it.chest) ? umm_lang::T(umm_lang::Str::SilverChest)
                                              : WoodChestName();
         }
+        candChest = it.chest < kTotalChestCount ? static_cast<int32_t>(it.chest) : -1;
         processCandidate(wx, wz, icon, icon, rowOn, false, name, where, true);
+        candChest = -1;
     }
 
-    // 3. Scan Other Players in multiplayer from client + 0x4642c0
+    // 3. Scan Other Players in multiplayer from client + 0x467890
     {
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x18);
+        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
+        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
         if (playerArray && playerCount > 0 && playerCount <= 64) {
             for (uint64_t i = 0; i < playerCount; ++i) {
                 uint8_t* p = playerArray + i * 0x240;
@@ -7155,6 +7714,17 @@ void RevealFilteredFindRows(const std::vector<size_t>& matchIndices) {
 void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vector<size_t>& matchIndices) {
     if (!mapState || matchIndices.empty()) return;
     RevealFilteredFindRows(matchIndices);
+    // the chests and creatures picked: shown even where a setting keeps them off this map (FindPickedChest/Deposit)
+    g_findPickedChests.clear();
+    g_findPickedDeposits.clear();
+    for (size_t idx : matchIndices) {
+        if (idx >= g_findMatchedPlaces.size()) continue;
+        if (g_findMatchedPlaces[idx].chest >= 0) g_findPickedChests.push_back(static_cast<uint32_t>(g_findMatchedPlaces[idx].chest));
+        if (g_findMatchedPlaces[idx].deposit >= 0) g_findPickedDeposits.push_back(static_cast<uint32_t>(g_findMatchedPlaces[idx].deposit));
+    }
+    std::sort(g_findPickedChests.begin(), g_findPickedChests.end());
+    std::sort(g_findPickedDeposits.begin(), g_findPickedDeposits.end());
+    g_chestLootDirty = true; // the chest markers rewritten with them
 
     g_pulsingPlaces.clear();
     float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
@@ -7190,7 +7760,7 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
     uint8_t numSteps = *reinterpret_cast<uint8_t*>(mapView + 0x54);
     float baseZoomFactor = *reinterpret_cast<float*>(mapView + 0x58);
     if (baseZoomFactor <= 0.0001f) baseZoomFactor = 1.0f;
-    size_t* zoomStepPtr = *reinterpret_cast<size_t**>(mapView + 0x258);
+    size_t* zoomStepPtr = *reinterpret_cast<size_t**>(mapView + 0x230);
 
     float targetZoom = *reinterpret_cast<float*>(mapView + 0x10);
     if (numSteps > 0 && numSteps <= 16) {
@@ -7238,14 +7808,14 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
         if (zoomStepPtr) {
             *zoomStepPtr = targetStep;
         }
-        *reinterpret_cast<uint8_t*>(mapView + 0x250) = 1;
-        *reinterpret_cast<uint8_t*>(mapView + 0x260) = 0;
-        *reinterpret_cast<float*>(mapView + 0x268) = 0.0f;
+        *reinterpret_cast<uint8_t*>(mapView + 0x228) = 1;
+        *reinterpret_cast<uint8_t*>(mapView + 0x238) = 0;
+        *reinterpret_cast<float*>(mapView + 0x240) = 0.0f;
         *reinterpret_cast<float*>(mapView + 0x10) = targetZoom;
-        *reinterpret_cast<float*>(mapView + 0x238) = targetZoom;
+        *reinterpret_cast<float*>(mapView + 0x210) = targetZoom;
     }
 
-    *reinterpret_cast<uint64_t*>(mapView + 0x18c) = 0;
+    *reinterpret_cast<uint64_t*>(mapView + 0x188) = 0;
 
     if (g_centerMapOnPos) {
         g_centerMapOnPos(mapView, targetCanvasPos2D, 1);
@@ -7253,7 +7823,7 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
 
     // Ensure immediate frame-accurate zoom & center state even when mapState[3] is 0 while dialog closes
     *reinterpret_cast<float*>(mapView + 0x10) = targetZoom;
-    *reinterpret_cast<float*>(mapView + 0x238) = targetZoom;
+    *reinterpret_cast<float*>(mapView + 0x210) = targetZoom;
     *reinterpret_cast<float*>(mapView + 0x20) = targetCanvasPos2D[0];
     *reinterpret_cast<float*>(mapView + 0x24) = targetCanvasPos2D[1];
     // NOTE: mapView + 0x28/+0x2c is the right-click waypoint target pos (0x140c269e1), NOT camera center!
@@ -7262,12 +7832,12 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
     *reinterpret_cast<float*>(mapView + 0x34) = targetCanvasPos2D[1];
     *reinterpret_cast<float*>(mapView + 0x1a8) = targetCanvasPos2D[0];
     *reinterpret_cast<float*>(mapView + 0x1ac) = targetCanvasPos2D[1];
-    *reinterpret_cast<float*>(mapView + 0x1b0) = targetCanvasPos2D[0];
-    *reinterpret_cast<float*>(mapView + 0x1b4) = targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x20) = targetCanvasPos2D[0];
+    *reinterpret_cast<float*>(mapView + 0x24) = targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x194) = 0.0f;
     *reinterpret_cast<float*>(mapView + 0x198) = 0.0f;
-    *reinterpret_cast<float*>(mapView + 0x19c) = 0.0f;
-    *reinterpret_cast<float*>(mapView + 0x1f8) = targetZoom * targetCanvasPos2D[0];
-    *reinterpret_cast<float*>(mapView + 0x1fc) = targetZoom * targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x1d0) = targetZoom * targetCanvasPos2D[0];
+    *reinterpret_cast<float*>(mapView + 0x1d4) = targetZoom * targetCanvasPos2D[1];
     uint64_t panTs = *reinterpret_cast<uint64_t*>(mapView + 0x1a0);
     *reinterpret_cast<uint64_t*>(mapView + 0x08) = (panTs != 0) ? panTs : *reinterpret_cast<uint64_t*>(mapView + 0x00);
 
@@ -7289,9 +7859,10 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
             if (uint8_t* d0 = *pD0) {
-                d0[0x140e0] = 0;
-                *reinterpret_cast<float*>(d0 + 0x31f38) = targetCanvasPos2D[0];
-                *reinterpret_cast<float*>(d0 + 0x31f3c) = targetCanvasPos2D[1];
+                // (the World Map tab builder's state: 0x140e0 / 0x31f38 before the 2026-12-01 patch, FUN_140c3b130 now)
+                d0[0x14638] = 0;
+                *reinterpret_cast<float*>(d0 + 0x324a8) = targetCanvasPos2D[0];
+                *reinterpret_cast<float*>(d0 + 0x324ac) = targetCanvasPos2D[1];
             }
         }
     }
@@ -7310,7 +7881,7 @@ bool MarkerHiddenOnMap(const uint8_t* m); // regions.inl
 // A quest / rumor pin (type 0xafce0c5f, search radius at +0x28) whose circle holds (wx, wz) while no other shown marker is
 // within reach of it: its spot (the smallest circle if several). False if none.
 bool RumorCircleAtInner(uint8_t* client, float wx, float wz, float reach, int32_t& outX, int32_t& outZ) {
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     float bestR = 1e9f;
     bool nearOther = false;
     for (size_t a = 0; a < 4; ++a) {
@@ -7347,15 +7918,15 @@ bool RumorCircleAt(uint8_t* client, float wx, float wz, float reach, int32_t& ou
 // (lore notes, ores, ...) aren't markers of the game's: knownRow is the one under the cursor.
 bool HideRowTargetAt(uint8_t* client, int32_t wx, int32_t wz, float maxDist, uint32_t knownRow, HideRowTarget& out,
                      bool gameFirst = false) {
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     // The game's markers are drawn over the mod's icons, so one near the spot wins over knownRow (small ore or chest
     // icons sit under an Ancient Spire: Alt + click on the spire went to their row, often already off)
     // (gameFirst: Alt + click; Ctrl + click marks the chest icon under the cursor)
     uint32_t h = gameFirst ? 0u : knownRow;
     if (!h) {
     float best = maxDist * maxDist;
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7389,10 +7960,10 @@ bool HideRowTargetAt(uint8_t* client, int32_t wx, int32_t wz, float maxDist, uin
             h = fh;
         }
     }
-    // Other players: the client's player list (client + 0x4642c0, 0x240 apart, live position at +0x10)
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    // Other players: the client's player list (client + 0x467890, 0x240 apart, live position at +0x10)
+    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
     if (g_otherPlayersEnabled && players && playerCount <= 64) {
         for (uint64_t i = 0; i < playerCount; ++i) {
             const uint8_t* p = players + i * 0x240;
@@ -7444,11 +8015,11 @@ void AnnounceMarkDone(const char* name, bool on);
 // or the map showed an empty spot. The game's marker nearest that centre within 12 m, a quest / rumor pin first
 // (filtered off ones too: their type at +0x30 is 0 then). False if nothing there or its row is already on.
 bool ShowJournalTargetRowInner(uint8_t* client, uint8_t* mapState, float wx, float wz) {
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     float best = 12.0f * 12.0f;
     uint32_t h = 0u;
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7534,7 +8105,7 @@ bool ShowJournalTargetRow(uint8_t* client, uint8_t* mapState, float wx, float wz
 
 // The row name of the game's marker at exactly (x, z), for a place mark undone or redone
 const char* PlaceRowNameAt(uint8_t* client, int32_t x, int32_t z) {
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7568,7 +8139,7 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32
     float best = maxDist * maxDist;
     const uint8_t* hit = nullptr;
     uint32_t hitRow = 0;
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7652,7 +8223,7 @@ void CenterMapViewOnWorldPos(uint8_t* mapState, float playerX, float playerZ) {
     float curZoom = *reinterpret_cast<float*>(mapView + 0x10);
     if (curZoom <= 0.01f) curZoom = 1.0f;
 
-    *reinterpret_cast<uint64_t*>(mapView + 0x18c) = 0;
+    *reinterpret_cast<uint64_t*>(mapView + 0x188) = 0;
     if (g_centerMapOnPos) {
         g_centerMapOnPos(mapView, targetCanvasPos2D, 1);
     }
@@ -7665,12 +8236,12 @@ void CenterMapViewOnWorldPos(uint8_t* mapState, float playerX, float playerZ) {
     *reinterpret_cast<float*>(mapView + 0x34) = targetCanvasPos2D[1];
     *reinterpret_cast<float*>(mapView + 0x1a8) = targetCanvasPos2D[0];
     *reinterpret_cast<float*>(mapView + 0x1ac) = targetCanvasPos2D[1];
-    *reinterpret_cast<float*>(mapView + 0x1b0) = targetCanvasPos2D[0];
-    *reinterpret_cast<float*>(mapView + 0x1b4) = targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x20) = targetCanvasPos2D[0];
+    *reinterpret_cast<float*>(mapView + 0x24) = targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x194) = 0.0f;
     *reinterpret_cast<float*>(mapView + 0x198) = 0.0f;
-    *reinterpret_cast<float*>(mapView + 0x19c) = 0.0f;
-    *reinterpret_cast<float*>(mapView + 0x1f8) = curZoom * targetCanvasPos2D[0];
-    *reinterpret_cast<float*>(mapView + 0x1fc) = curZoom * targetCanvasPos2D[1];
+    *reinterpret_cast<float*>(mapView + 0x1d0) = curZoom * targetCanvasPos2D[0];
+    *reinterpret_cast<float*>(mapView + 0x1d4) = curZoom * targetCanvasPos2D[1];
     uint64_t panTs = *reinterpret_cast<uint64_t*>(mapView + 0x1a0);
     *reinterpret_cast<uint64_t*>(mapView + 0x08) = (panTs != 0) ? panTs : *reinterpret_cast<uint64_t*>(mapView + 0x00);
 
@@ -7679,9 +8250,10 @@ void CenterMapViewOnWorldPos(uint8_t* mapState, float playerX, float playerZ) {
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
             if (uint8_t* d0 = *pD0) {
-                d0[0x140e0] = 0;
-                *reinterpret_cast<float*>(d0 + 0x31f38) = targetCanvasPos2D[0];
-                *reinterpret_cast<float*>(d0 + 0x31f3c) = targetCanvasPos2D[1];
+                // (the World Map tab builder's state: 0x140e0 / 0x31f38 before the 2026-12-01 patch, FUN_140c3b130 now)
+                d0[0x14638] = 0;
+                *reinterpret_cast<float*>(d0 + 0x324a8) = targetCanvasPos2D[0];
+                *reinterpret_cast<float*>(d0 + 0x324ac) = targetCanvasPos2D[1];
             }
         }
     }
@@ -7702,12 +8274,12 @@ void DrawPulsingMapHighlights(void* widgetRaw, const float* rootRect, uint8_t* m
     float zoom = *reinterpret_cast<float*>(mapView + 0x10);
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
-    float originX = *reinterpret_cast<float*>(mapView + 0x1f0) +
+    float originX = *reinterpret_cast<float*>(mapView + 0x1c8) +
+                    *reinterpret_cast<float*>(mapView + 0x188) -
+                    *reinterpret_cast<float*>(mapView + 0x1d0);
+    float originY = *reinterpret_cast<float*>(mapView + 0x1cc) +
                     *reinterpret_cast<float*>(mapView + 0x18c) -
-                    *reinterpret_cast<float*>(mapView + 0x1f8);
-    float originY = *reinterpret_cast<float*>(mapView + 0x1f4) +
-                    *reinterpret_cast<float*>(mapView + 0x190) -
-                    *reinterpret_cast<float*>(mapView + 0x1fc);
+                    *reinterpret_cast<float*>(mapView + 0x1d4);
 
     const float rootX = rootRect ? rootRect[0] : 0.0f;
     const float rootY = rootRect ? rootRect[1] : 0.0f;
@@ -7726,7 +8298,7 @@ void DrawPulsingMapHighlights(void* widgetRaw, const float* rootRect, uint8_t* m
         pulseCol = *reinterpret_cast<uint32_t*>(assets + kMapPulseColorOffset) | 0xff000000u;
     }
 
-    // Use the game's native World Map marker pulse function (0x140cf63e0, assets+0xee70 with blend mode 4)
+    // Use the game's native World Map marker pulse function (0x140cf63e0, assets+0xf448 with blend mode 4)
     for (const auto& p : g_pulsingPlaces) {
         float sx = originX + p.wx * zoom;
         float sy = originY + (mapWorldH - p.wz) * zoom;
@@ -7749,7 +8321,7 @@ void LoadMinimapConfig();
 bool ReadGameMarkerTypeNameInner(uint32_t typeHash, char* out, size_t cap) {
     uint8_t* client = GetUiClient();
     if (!client || !g_getMarkerType || !g_locaIdToText) return false;
-    void* mgr = *reinterpret_cast<void**>(client + 0x4667f0);
+    void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
     if (!mgr) return false;
     const uint8_t* type = g_getMarkerType(typeHash, mgr);
     if (!type) return false;
@@ -7834,12 +8406,12 @@ int DrawTreeAreasOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return 0;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) +
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) +
+                          *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) +
                           *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) +
-                          *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1] + 114.0f; // below the menu banner
     const float right = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
@@ -8024,15 +8596,15 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     const bool flameOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x7b4c9e16u));
     const bool nightOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x6df85109u));
     constexpr float kIconHalf = 13.0f, kCheck = 14.0f;
@@ -8054,7 +8626,7 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     }
     // The places marked done by hand, where the map draws their marker (not the game's own completed ones: theirs is
     // drawn already)
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t arr = 0; arr < 4; ++arr) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[arr]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[arr] + 8);
@@ -8087,17 +8659,17 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
 // A check mark on each gold and silver chest looted here once that has refilled since: the looted ones carry the
 // game's own (completed state), these keep theirs at the same corner of the icon.
 void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState) {
-    if (!widgetRaw || !client || !mapState || (!g_goldChestEnabled && !g_silverChestEnabled) || !ChestsOnThisMap()) return; // wood: its own
+    if (!widgetRaw || !client || !mapState || (!g_goldChestEnabled && !g_silverChestEnabled) || (!ChestsOnThisMap() && g_findPickedChests.empty())) return; // wood: its own
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
     const float zoom = *reinterpret_cast<float*>(mapView + 0x10);
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
@@ -8107,7 +8679,7 @@ void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* cl
         if (IsWoodChest(c)) continue;
         const ChestLootState& st = g_chestLootStates[c];
         if (!st.everLooted || st.looted) continue;
-        if (!ChestRowEnabled(c)) continue;
+        if (!ChestRowEnabled(c) || (!ChestsOnThisMap() && !FindPickedChest(c))) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
         const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
@@ -8147,12 +8719,12 @@ void DrawHeightCaretAbs(void* widgetRaw, float ax, float ay, bool up, float alph
 bool LocalPlayerY(uint8_t* client, float& y) {
     uint8_t* clientWorld = GetClientWorld(client);
     if (!clientWorld) return false;
-    const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+    const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
     y = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
     return rawY != 0 && std::isfinite(y);
 }
 
-// A player grave (client + 0x3e6a78) 4 m or more above or below you: +1 / -1, else 0
+// A player grave (client + 0x3ea048) 4 m or more above or below you: +1 / -1, else 0
 int8_t GraveHeightDir(const uint8_t* m, bool haveY, float playerY) {
     if (!haveY) return 0;
     const float gy = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) *
@@ -8185,16 +8757,16 @@ void DrawGraveHeightsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clie
     if (!(zoom > 0.0f)) return;
     float playerY = 0.0f;
     if (!LocalPlayerY(client, playerY)) return;
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     if (!IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x1ad8f96eu))) return;
-    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x3e6a78);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x3e6a78 + 8);
+    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x3ea048);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x3ea048 + 8);
     if (!base || count == 0 || count > 10000) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
@@ -8409,12 +8981,12 @@ int MapThinCell(float mapPx, float edgePx, float cell) {
     return static_cast<int>(std::floor(mapPx / cell)) - static_cast<int>(std::floor(edgePx / cell));
 }
 
-// Your position from the client's player list (client + 0x4642c0, 0x240 apart, live position at +0x10 / +0x18)
+// Your position from the client's player list (client + 0x467890, 0x240 apart, live position at +0x10 / +0x18)
 bool LocalPlayerXZ(uint8_t* client, float& x, float& z) {
     if (!client) return false;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
     if (!players || count > 64) return false;
     for (uint64_t i = 0; i < count; ++i) {
         const uint8_t* p = players + i * 0x240;
@@ -8523,8 +9095,10 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
             g_hoveredDepositRow = s_hover.row;
             if (s_hover.name) {
                 NoteModHoverIcon(s_hover.x, s_hover.y);
-                if (s_hover.spot < kOreDepositCount)
+                if (s_hover.spot < kOreDepositCount) {
                     NoteModHoverPosition(kOreDeposits[s_hover.spot].x, kOreDeposits[s_hover.spot].topY, kOreDeposits[s_hover.spot].z);
+                    if (kOreDeposits[s_hover.spot].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
+                }
                 if (s_hover.hasWorld) g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = s_hover.wx, g_modHoverIcon.wz = s_hover.wz;
                 DrawMapHoverTitle(s_hover.x + s_hover.half + 10.0f, s_hover.y, s_hover.name);
             }
@@ -8540,12 +9114,12 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) +
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) +
+                          *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) +
                           *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) +
-                          *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
@@ -8599,7 +9173,8 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     for (size_t i = 0; i < kOreDepositCount; ++i) {
         const size_t d = s_scatter[i];
         const OreDeposit& dep = kOreDeposits[d];
-        if (!oreOn[dep.ore]) continue;
+        // (a creature Hide on World Map keeps off: shown when Find picked it)
+        if (!oreOn[dep.ore] && !(FindPickedDeposit(d) && g_oreEnabled[dep.ore] && kOreAreaColors[dep.ore] == 0)) continue;
         const uint8_t pass = s_depPass[d];
         const float sx = originX + dep.x * zoom + (pass == 2 ? StackSide(d) * size * 0.7f : 0.0f);
         const float sy = originY + (mapWorldH - dep.z) * zoom;
@@ -8910,8 +9485,10 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     const bool beaconOnDungeonMap = halls::MapActive() && hovered < kOreDepositCount && kOreDeposits[hovered].ore == kBeaconsFirst;
     if (hoveredName && !beaconOnDungeonMap) {
         NoteModHoverIcon(hoveredSx, hoveredSy);
-        if (depositNamed && hovered < kOreDepositCount)
+        if (depositNamed && hovered < kOreDepositCount) {
             NoteModHoverPosition(kOreDeposits[hovered].x, kOreDeposits[hovered].topY, kOreDeposits[hovered].z);
+            if (kOreDeposits[hovered].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
+        }
         if (g_iconSpreadHover.on && g_iconSpreadHover.sx == hoveredSx && g_iconSpreadHover.sy == hoveredSy)
             g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = g_iconSpreadHover.wx, g_modHoverIcon.wz = g_iconSpreadHover.wz;
         DrawMapHoverTitle(hoveredSx + half + 10.0f, hoveredSy, hoveredName);
@@ -8969,7 +9546,7 @@ std::string DungeonTitle(uint8_t* client, int d) {
     }
     if (cave) {
         const halls::Dungeon& g = halls::g_dungeons[d];
-        constexpr size_t kPlaceArrays[2] = {0x36ea00, 0x3bea50};
+        constexpr size_t kPlaceArrays[2] = {0x371fd0, 0x3c2020};
         uint8_t* best = nullptr;
         float bestD = 150.0f;
         for (size_t a = 0; a < 2; ++a) {
@@ -9006,7 +9583,7 @@ std::string DungeonTitle(uint8_t* client, int d) {
         return name;
     }
     if (ex != 0.0f || ez != 0.0f) {
-        constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         uint8_t* best = nullptr;
         float bestD = 150.0f;
         for (size_t a = 0; a < 4; ++a) {
@@ -9047,7 +9624,7 @@ std::string DungeonTitle(uint8_t* client, int d) {
         std::string kind = umm_lang::T(umm_lang::Str::CatacombsTomb);
         if (const size_t cut = kind.find(" / "); cut != std::string::npos) kind.resize(cut);
         if (name.empty()) name = kind;
-        else if (name.find(kind) == std::string::npos) name += " â " + kind;
+        else if (name.find(kind) == std::string::npos) name += std::string(" — ") + kind; // (written as bytes: pasted, the dash was stored garbled and showed as boxes)
     } else if (name.empty()) name = umm_lang::T(hall ? umm_lang::Str::HollowHalls : vault ? umm_lang::Str::AncientVault : umm_lang::Str::AncientSpire);
     // a spire's pin is named for its region alone ("Springlands"): the kind first
     else if (!hall && !vault && name.find(umm_lang::T(umm_lang::Str::AncientSpire)) == std::string::npos)
@@ -9071,7 +9648,7 @@ std::string TowerTitle(uint8_t* client, int vault) {
     if (!client || vault < 0 || vault >= 6 || !g_getMarkerTitleText) return std::string();
     const int lang = static_cast<int>(umm_lang::Current());
     if (cacheLang[vault] == lang && !cache[vault].empty()) return cache[vault];
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     uint8_t* best = nullptr;
     float bestD = 30.0f;
     for (size_t a = 0; a < 4; ++a) {
@@ -9160,10 +9737,10 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
@@ -9195,6 +9772,7 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
     for (size_t c = dungeonMap ? 0 : kWoodChestFirst; c < kTotalChestCount; ++c) {
         const bool wood = IsWoodChest(c);
         if (!ChestRowEnabled(c) || (!wood && !dungeonMap)) continue;
+        if (!ChestsOnThisMap() && !FindPickedChest(c)) continue; // (a setting hides chests here: Find's picks only)
         const void* const rowIcon = wood ? icon : IsGoldChest(c) ? goldIcon : silverIcon;
         if (!rowIcon) continue;
         const ChestSpawn& sp = kChestSpawns[c];
@@ -10548,7 +11126,7 @@ const PanelLayout& CurrentPanelLayout() {
 }
 
 // World Map zoom steps. The map view keeps its steps in a float[5] at mapView+0x40, the count at +0x54 and the
-// current step's index at **(mapView+0x258); the zoom is step * mapView+0x58 (0.2). The game fills in 16, 8, 4, 2
+// current step's index at **(mapView+0x230); the zoom is step * mapView+0x58 (0.2). The game fills in 16, 8, 4, 2
 // (it leaves out its 0.7, which would make the map narrower than the screen), and a sixth step has no room. So the
 // mod keeps the whole list and shows the view five of them at a time: when the view reaches the window's last (or
 // first) step and there are more, the window slides one along and the index moves back one, which leaves the
@@ -10567,7 +11145,7 @@ int g_mapZoomWindowStart = kOverworldFirstStep;
 void FitMapZoom(uint8_t* mapState, float w, float h, float areaW, float areaH) {
     uint8_t* mapView = mapState ? *reinterpret_cast<uint8_t**>(mapState + 8) : nullptr;
     if (!mapView || mapView[0x54] != kMapZoomWindow || w <= 0.0f || h <= 0.0f) return;
-    uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x258);
+    uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x230);
     const float scale = *reinterpret_cast<float*>(mapView + 0x58);
     if (!idx || !(scale > 0.0f)) return;
     const float fit = std::min(areaW / w, areaH / h) * 0.92f;
@@ -10585,7 +11163,7 @@ void ApplyMapZoomSteps(uint8_t* mapState) {
     uint8_t* mapView = mapState ? *reinterpret_cast<uint8_t**>(mapState + 8) : nullptr;
     if (!mapView) return;
     auto* steps = reinterpret_cast<float*>(mapView + 0x40);
-    uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x258);
+    uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x230);
     if (!idx) return;
     auto windowMatches = [&](int start) {
         for (int i = 0; i < kMapZoomWindow; ++i) {
@@ -10699,18 +11277,18 @@ void KeepDungeonInView(uint8_t* mapState, const float* rootRect) {
     float minX, minZ, maxX, maxZ;
     uint8_t* mapView = mapState ? *reinterpret_cast<uint8_t**>(mapState + 8) : nullptr;
     if (!mapView || !rootRect || !g_centerMapOnPos || !halls::MapBounds(minX, minZ, maxX, maxZ)) return;
-    const float dragX = *reinterpret_cast<float*>(mapView + 0x18c), dragY = *reinterpret_cast<float*>(mapView + 0x190);
+    const float dragX = *reinterpret_cast<float*>(mapView + 0x188), dragY = *reinterpret_cast<float*>(mapView + 0x18c);
     const float zoom = *reinterpret_cast<float*>(mapView + 0x10);
     // Only when the map has just opened on this hall, the zoom step has changed or the map was moved and has come to
     // rest with the mouse button up (the game moves the view itself while you drag; +0x18c keeps an offset a zoom left)
-    uint64_t* stepIdx = *reinterpret_cast<uint64_t**>(mapView + 0x258);
+    uint64_t* stepIdx = *reinterpret_cast<uint64_t**>(mapView + 0x230);
     const int step = g_mapZoomWindowStart + (stepIdx ? static_cast<int>(*stepIdx) : 0);
     static int s_dungeon = -1, s_step = -1;
     static bool s_dragging = false, s_pending = false, s_moved = false;
     static uint64_t s_lastFrame = 0, s_movedTick = 0;
     static float s_cx = 0.0f, s_cy = 0.0f;
     const uint64_t now = GetTickCount64();
-    const float cx = *reinterpret_cast<float*>(mapView + 0x1f8), cy = *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float cx = *reinterpret_cast<float*>(mapView + 0x1d0), cy = *reinterpret_cast<float*>(mapView + 0x1d4);
     if (std::fabs(cx - s_cx) > 0.5f || std::fabs(cy - s_cy) > 0.5f) {
         s_moved = true;
         s_movedTick = now;
@@ -10735,8 +11313,8 @@ void KeepDungeonInView(uint8_t* mapState, const float* rootRect) {
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0001f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + dragX - *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + dragY - *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + dragX - *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + dragY - *reinterpret_cast<float*>(mapView + 0x1d4);
     const float left = rootRect[0], right = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float top = rootRect[1] + 88.0f, bottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 64.0f;
     // What the screen shows, on the map's canvas (x east, y south from the world's north edge), and the hall there
@@ -10752,14 +11330,14 @@ void KeepDungeonInView(uint8_t* mapState, const float* rootRect) {
     const float dx = shift(v0x, v1x, minX, maxX), dy = shift(v0y, v1y, h0y, h1y);
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return;
     // What is in the middle now (as the zoom steps work it out), moved by the difference; the offset cleared first
-    float center[2] = {(*reinterpret_cast<float*>(mapView + 0x1f8) - dragX) / zoom + dx,
-                       (*reinterpret_cast<float*>(mapView + 0x1fc) - dragY) / zoom + dy};
-    *reinterpret_cast<uint64_t*>(mapView + 0x18c) = 0;
+    float center[2] = {(*reinterpret_cast<float*>(mapView + 0x1d0) - dragX) / zoom + dx,
+                       (*reinterpret_cast<float*>(mapView + 0x1d4) - dragY) / zoom + dy};
+    *reinterpret_cast<uint64_t*>(mapView + 0x188) = 0;
     // The game's re-centring also sets the zoom: kept as it is (+0x10 now, +0x238 the target), as the zoom steps do
-    const float zoomTarget = *reinterpret_cast<float*>(mapView + 0x238);
+    const float zoomTarget = *reinterpret_cast<float*>(mapView + 0x210);
     g_centerMapOnPos(mapView, center, 1);
     *reinterpret_cast<float*>(mapView + 0x10) = zoom;
-    *reinterpret_cast<float*>(mapView + 0x238) = zoomTarget;
+    *reinterpret_cast<float*>(mapView + 0x210) = zoomTarget;
     *reinterpret_cast<float*>(mapView + 0x20) = center[0];
     *reinterpret_cast<float*>(mapView + 0x24) = center[1];
     *reinterpret_cast<float*>(mapView + 0x30) = center[0];
@@ -10922,10 +11500,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             halls::g_mapDungeon < static_cast<int>(halls::kOtherFirst) && halls::g_mapFloor >= 0 && // (spires only)
             halls::g_mapFloor == SpireArrivalFloor(client, halls::g_mapDungeon))
             halls::g_mapOverworld = true; // (on its arrival floor only: past its first teleporter, the spire's map)
-        // On Cinder's Cradle's islands: the overworld first too. They are open country you walk and glide over, and the
-        // islands' own map coming up on M read as a mistake ("my map is acting like I'm in some giant dungeon", the
-        // user, 2026-11-25, standing at a dungeon entrance tower); it stays one click or Ctrl+D away.
-        if (halls::IsIslands(halls::g_mapDungeon)) halls::g_mapOverworld = true;
+        // On Cinder's Cradle's floating islands: their own map, as any dungeon's. The overworld came first for a day
+        // ("my map is acting like I'm in some giant dungeon", the user, 2026-11-25, standing at an entrance tower on
+        // the ground: the islands' map then held the ground under them too). With only the rock that floats in it:
+        // "the default map for this location should be the dungeon map" (the user, 2026-11-26, on the Citadel).
         if (!g_dungeonMaps) {
             float ex = 0.0f, ez = 0.0f;
             halls::g_mapOverworld = true; // MapFocus: the entrance
@@ -11008,6 +11586,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     shared_pins::g_mapFrameTick.store(nowMapTick);
     shared_pins::g_dungeonMapUp.store(halls::MapActive());
     shared_pins::g_dungeonMapY.store(halls::g_mapPy);
+    shared_pins::g_liftAt = [](float x, float z, float y) {
+        float floorY = y;
+        return halls::MapActive() && halls::LevelFloorY(halls::g_mapDungeon, halls::g_mapFloor, halls::g_mapLevel, x, z, floorY) ? floorY : y;
+    };
     if (!halls::MapActive() && g_worldMapOpenCenterFrames == 0) // (the overworld's view as you leave it)
         if (uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8)) {
             float mapH = *reinterpret_cast<float*>(mapView + 0x3c);
@@ -11030,14 +11612,27 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (g_log) g_log("Map: opened from screen %u on %.0f,%.0f (you at %.0f,%.0f)", g_screenBeforeMap, cx, cz, px, pz);
         if (cx > 0.0f && !atPlayer) ShowJournalTargetRow(client, mapState, cx, cz);
     }
+    if (halls::g_mapRefit) { // the floor buttons: the new floor centred and fitted
+        halls::g_mapRefit = false;
+        if (halls::MapActive() && !halls::spin::g_on) g_worldMapOpenCenterFrames = 2;
+    }
     if (g_worldMapOpenCenterFrames > 0) {
         --g_worldMapOpenCenterFrames;
         float focusX = 0.0f, focusZ = 0.0f, extentW = 0.0f, extentH = 0.0f;
+        float levelX = 0.0f, levelZ = 0.0f, levelW = 0.0f, levelH = 0.0f;
+        const bool level = halls::MapLevelView(levelX, levelZ, levelW, levelH); // (several levels: the one shown)
         if (g_worldMapOpenCenterFrames == 1 && halls::MapExtent(extentW, extentH)) {
-            // The whole dungeon in view: between the menu banner and the key hints, left of the Map Key
+            // The whole dungeon in view: between the menu banner and the key hints, left of the Map Key. With several
+            // levels: the level shown in view, and the map zooms out as far as the whole dungeon
             FitMapZoom(mapState, extentW, extentH, g_lastRootW - 520.0f, g_lastRootH - 114.0f - 70.0f);
+            if (level) {
+                const int whole = halls::g_mapFitStep;
+                FitMapZoom(mapState, levelW, levelH, g_lastRootW - 520.0f, g_lastRootH - 114.0f - 70.0f);
+                halls::g_mapFitStep = whole;
+            }
         }
-        if (halls::MapFocus(focusX, focusZ)) CenterMapViewOnWorldPos(mapState, focusX, focusZ); // the dungeon / its entrance
+        if (level) CenterMapViewOnWorldPos(mapState, levelX, levelZ);
+        else if (halls::MapFocus(focusX, focusZ)) CenterMapViewOnWorldPos(mapState, focusX, focusZ); // the dungeon / its entrance
         else if (s_openOnEntrance) CenterMapViewOnWorldPos(mapState, s_entranceX, s_entranceZ); // Dungeon Maps off, in a hall
         else CenterMapViewOnPlayer(client, mapState);
     }
@@ -11079,6 +11674,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         }
     }
 
+    if (UiDrawPassNow()) g_devFrames.fetch_add(1, std::memory_order_relaxed); // (dev: map op fps)
     if (UiDrawPassNow()) UpdateChestLootTracking(client, focused); // (once a frame: the UI pass that draws)
 
     uint32_t allHashes[kTotalCategoryRows]{};
@@ -11202,7 +11798,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     }
 
     // Numpad + / - (or Page Up / Page Down) zoom the World Map one step in / out about the middle of the view (the
-    // wheel zooms about the cursor). The view's centre in map canvas units is (mapView+0x1f8 - drag) / zoom; the step
+    // wheel zooms about the cursor). The view's centre in map canvas units is (mapView+0x1d0 - drag) / zoom; the step
     // is set as Find does.
     {
         static bool plusWasDown = false, minusWasDown = false;
@@ -11215,7 +11811,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         plusWasDown = plusDown;
         minusWasDown = minusDown;
         uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
-        uint64_t* idx = mapView ? *reinterpret_cast<uint64_t**>(mapView + 0x258) : nullptr;
+        uint64_t* idx = mapView ? *reinterpret_cast<uint64_t**>(mapView + 0x230) : nullptr;
         const uint8_t numSteps = mapView ? mapView[0x54] : 0;
         const float zoom = mapView ? *reinterpret_cast<float*>(mapView + 0x10) : 0.0f;
         if (dir != 0 && idx && numSteps > 0 && numSteps <= 16 && *idx < numSteps && zoom > 0.0001f) {
@@ -11224,31 +11820,31 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 float base = *reinterpret_cast<float*>(mapView + 0x58);
                 if (base <= 0.0001f) base = 1.0f;
                 const float target = *reinterpret_cast<float*>(mapView + 0x40 + next * 4) * base;
-                // (mapView+0x18c is a drag still in progress, in screen units: part of what is in the middle now)
-                float center[2] = {(*reinterpret_cast<float*>(mapView + 0x1f8) - *reinterpret_cast<float*>(mapView + 0x18c)) / zoom,
-                                   (*reinterpret_cast<float*>(mapView + 0x1fc) - *reinterpret_cast<float*>(mapView + 0x190)) / zoom};
+                // (mapView+0x188 is a drag still in progress, in screen units: part of what is in the middle now)
+                float center[2] = {(*reinterpret_cast<float*>(mapView + 0x1d0) - *reinterpret_cast<float*>(mapView + 0x188)) / zoom,
+                                   (*reinterpret_cast<float*>(mapView + 0x1d4) - *reinterpret_cast<float*>(mapView + 0x18c)) / zoom};
                 *idx = static_cast<uint64_t>(next);
-                *reinterpret_cast<uint8_t*>(mapView + 0x250) = 1;
-                *reinterpret_cast<uint8_t*>(mapView + 0x260) = 0;
-                *reinterpret_cast<float*>(mapView + 0x268) = 0.0f;
+                *reinterpret_cast<uint8_t*>(mapView + 0x228) = 1;
+                *reinterpret_cast<uint8_t*>(mapView + 0x238) = 0;
+                *reinterpret_cast<float*>(mapView + 0x240) = 0.0f;
                 *reinterpret_cast<float*>(mapView + 0x10) = target;
-                *reinterpret_cast<float*>(mapView + 0x238) = target;
-                *reinterpret_cast<uint64_t*>(mapView + 0x18c) = 0;
+                *reinterpret_cast<float*>(mapView + 0x210) = target;
+                *reinterpret_cast<uint64_t*>(mapView + 0x188) = 0;
                 if (g_centerMapOnPos) g_centerMapOnPos(mapView, center, 1);
                 *reinterpret_cast<float*>(mapView + 0x10) = target;
-                *reinterpret_cast<float*>(mapView + 0x238) = target;
+                *reinterpret_cast<float*>(mapView + 0x210) = target;
                 *reinterpret_cast<float*>(mapView + 0x20) = center[0];
                 *reinterpret_cast<float*>(mapView + 0x24) = center[1];
                 *reinterpret_cast<float*>(mapView + 0x30) = center[0];
                 *reinterpret_cast<float*>(mapView + 0x34) = center[1];
                 *reinterpret_cast<float*>(mapView + 0x1a8) = center[0];
                 *reinterpret_cast<float*>(mapView + 0x1ac) = center[1];
-                *reinterpret_cast<float*>(mapView + 0x1b0) = center[0];
-                *reinterpret_cast<float*>(mapView + 0x1b4) = center[1];
+                *reinterpret_cast<float*>(mapView + 0x20) = center[0];
+                *reinterpret_cast<float*>(mapView + 0x24) = center[1];
+                *reinterpret_cast<float*>(mapView + 0x194) = 0.0f;
                 *reinterpret_cast<float*>(mapView + 0x198) = 0.0f;
-                *reinterpret_cast<float*>(mapView + 0x19c) = 0.0f;
-                *reinterpret_cast<float*>(mapView + 0x1f8) = target * center[0];
-                *reinterpret_cast<float*>(mapView + 0x1fc) = target * center[1];
+                *reinterpret_cast<float*>(mapView + 0x1d0) = target * center[0];
+                *reinterpret_cast<float*>(mapView + 0x1d4) = target * center[1];
                 const uint64_t panTs = *reinterpret_cast<uint64_t*>(mapView + 0x1a0);
                 *reinterpret_cast<uint64_t*>(mapView + 0x08) = panTs ? panTs : *reinterpret_cast<uint64_t*>(mapView + 0x00);
                 // Centring leaves a waypoint target (+0x28) and a latched click behind: cleared as after Find, and the
@@ -11331,10 +11927,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (padMarkChest || padHideRow) {
             if (uint8_t* view = *reinterpret_cast<uint8_t**>(mapState + 8)) {
                 const float zoom = *reinterpret_cast<float*>(view + 0x10);
-                mx = *reinterpret_cast<float*>(view + 0x1f0) + *reinterpret_cast<float*>(view + 0x18c) -
-                     *reinterpret_cast<float*>(view + 0x1f8) + *reinterpret_cast<float*>(view + 0x30) * zoom;
-                my = *reinterpret_cast<float*>(view + 0x1f4) + *reinterpret_cast<float*>(view + 0x190) -
-                     *reinterpret_cast<float*>(view + 0x1fc) + *reinterpret_cast<float*>(view + 0x34) * zoom;
+                mx = *reinterpret_cast<float*>(view + 0x1c8) + *reinterpret_cast<float*>(view + 0x188) -
+                     *reinterpret_cast<float*>(view + 0x1d0) + *reinterpret_cast<float*>(view + 0x30) * zoom;
+                my = *reinterpret_cast<float*>(view + 0x1cc) + *reinterpret_cast<float*>(view + 0x18c) -
+                     *reinterpret_cast<float*>(view + 0x1d4) + *reinterpret_cast<float*>(view + 0x34) * zoom;
                 haveCursor = true;
                 if (g_log) g_log("Map: controller at the middle of the view, %.0f, %.0f on screen (root %.0f x %.0f)", mx, my, rootW, rootH);
             }
@@ -11373,8 +11969,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 const float zoom = *reinterpret_cast<float*>(view + 0x10);
                 float worldH = *reinterpret_cast<float*>(view + 0x3c);
                 if (worldH <= 100.0f) worldH = 10240.0f;
-                const float ox = *reinterpret_cast<float*>(view + 0x1f0) + *reinterpret_cast<float*>(view + 0x18c) -
-                                 *reinterpret_cast<float*>(view + 0x1f8);
+                const float ox = *reinterpret_cast<float*>(view + 0x1c8) + *reinterpret_cast<float*>(view + 0x188) -
+                                 *reinterpret_cast<float*>(view + 0x1d0);
                 float nudgeX = 0.0f, nudgeZ = 0.0f;
                 MarkerNudge(menuMarker, nudgeX, nudgeZ); // (a place moved aside from a quest's pin: its menu beside it)
                 const float sx = ox + (static_cast<float>(*reinterpret_cast<const int32_t*>(menuMarker + 0x14)) + nudgeX) * zoom;
@@ -11423,7 +12019,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (g_devNear[0] > 0.0f) { // dev: the markers projected within 60 UI px of a screen point
             float zz = 0, dox = 0, doy = 0, dwh = 0;
             if (LevelMapView(mapState, zz, dox, doy, dwh) && g_log) {
-                constexpr size_t kAO[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+                constexpr size_t kAO[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
                 for (size_t a = 0; a < 4; ++a) {
                     uint8_t* base = *reinterpret_cast<uint8_t**>(client + kAO[a]);
                     const uint64_t n = *reinterpret_cast<uint64_t*>(client + kAO[a] + 8);
@@ -11518,7 +12114,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawRefilledChestsOnMap(root.raw, rootRect, client, mapState);
         UMM_FN_LAP(PerfMapChecks);
         g_markerChecks = false;
-        if ((g_woodChestEnabled || halls::MapActive()) && ChestsOnThisMap() && !halls::spin::g_on) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my);
+        if ((g_woodChestEnabled || halls::MapActive()) && (ChestsOnThisMap() || !g_findPickedChests.empty()) && !halls::spin::g_on) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my);
         UMM_FN_LAP(PerfMapWood);
         DrawGraveHeightsOnMap(root.raw, rootRect, client, mapState);
         if (g_townPortalsEnabled) DrawTownPortalsOnMap(root.raw, rootRect, mapState, haveCursor, mx, my); // Town Portal's open portals
@@ -11640,11 +12236,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawMapCursorPosition(root.raw, rootRect, mapState, haveCursor, mx, my, false);
         DrawFilterNotice(root.raw, rootRect);
         halls::g_mapFrameTick = GetTickCount64(); // MapDungeonBand: this copy draws the map
+        g_mapFrameClient = client;
         if (halls::MapActive()) { // MapDungeonName: whether you are in the dungeon shown (as the map opening finds it)
             float px = 0.0f, py = 0.0f, pz = 0.0f;
             int run = -1;
             if (GetHudPlayerWorldPos(client, px, pz) && LocalPlayerY(client, py)) run = halls::NearestRun(px, py, pz, true);
             halls::g_mapPlayerInside = run >= 0 && halls::g_runDungeon[run] == halls::g_mapDungeon;
+            // its name as the dungeon map titles it ("Ancient Spire — Springlands"; a spire's pin is its region alone)
+            if (halls::g_mapDungeon >= 0 && halls::g_mapDungeon < 256 && !halls::g_mapPlayerInside)
+                halls::NoteDungeonName(halls::g_mapDungeon, DungeonTitle(client, halls::g_mapDungeon).c_str());
         }
         // Hollow Halls Progression: a reached beacon's badge travels there
         if (!halls::spin::g_on && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked)) ClearMapViewClickLatch(mapState);
@@ -11665,22 +12265,36 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             if (halls::MapActive() && halls::SplitParts(halls::g_mapDungeon) && halls::g_mapFloor >= 0) {
                 const int vault = halls::g_mapDungeon - static_cast<int>(halls::kHallCount);
                 const int parts = halls::FloorCount(halls::g_mapDungeon);
-                std::string tower = vault >= 0 && vault < 6 && halls::g_mapFloor == kTowerFloor[vault] ? TowerTitle(client, vault) : std::string();
                 const int towerFloor = vault >= 0 && vault < 6 ? kTowerFloor[vault] : -1;
-                if (!tower.empty()) title = tower;
-                // (the tower's pin not read: the vault's name with the part's place among them all)
-                else if (!title.empty() && halls::g_mapFloor == towerFloor) title += std::string(" ") + halls::PartNumeral(halls::g_mapFloor);
+                // (the part the tower lands you in: the vault's own name, as every part. It was titled by the tower's
+                // pin, "Springlands Dungeon Entrance": "I was wrong about the dungeon naming. This should be called the
+                // Embervale Museum, but I want it also subtitled Springlands Dungeon", the user, 2026-11-26)
                 // (the rest: numbered among themselves where they are several, "Name I", "Name II")
-                else if (!title.empty() && parts > 2)
+                if (halls::g_mapFloor != towerFloor && !title.empty() && parts > 2)
                     title += std::string(" ") + halls::PartNumeral(halls::g_mapFloor - (towerFloor >= 0 && halls::g_mapFloor > towerFloor ? 1 : 0));
+            }
+            // An Ancient Vault's subtitle, under its name: the region it lies under and "Dungeon" ("Springlands Dungeon")
+            std::string subtitle;
+            if (!title.empty() && halls::IsVault(halls::g_mapDungeon) &&
+                halls::g_mapDungeon < static_cast<int>(halls::kHallCount + halls::kVaultCount)) {
+                const halls::Dungeon& vg = halls::g_dungeons[halls::g_mapDungeon];
+                const char* region = RegionName(RegionAt((vg.minX + vg.maxX) * 0.5f, (vg.minZ + vg.maxZ) * 0.5f));
+                if (region && *region) {
+                    char sub[160];
+                    std::snprintf(sub, sizeof(sub), umm_lang::T(umm_lang::Str::RegionDungeonFmt), region);
+                    subtitle = sub;
+                }
             }
             float titleH = 0.0f;
             if (!title.empty()) {
-                const float tw = umm_lang::TextWidth(title.c_str()) * 1.62f + 40.0f;
+                const float subH = subtitle.empty() ? 0.0f : 22.0f;
+                const float tw = std::max(umm_lang::TextWidth(title.c_str()) * 1.62f, umm_lang::TextWidth(subtitle.c_str()) * 1.25f) + 40.0f;
                 const float tx = rootRect[0] + rootW * 0.5f - tw * 0.5f, ty = rootRect[1] + 122.0f;
-                DrawFramedBoxAbs(root.raw, tx, ty, tw, 36.0f, 0xff15191au, 0.93f, 0xff6c8c96u, 0.45f, 6.0f);
+                DrawFramedBoxAbs(root.raw, tx, ty, tw, 36.0f + subH, 0xff15191au, 0.93f, 0xff6c8c96u, 0.45f, 6.0f);
                 DrawLabelAbs(tx, ty, tw, 36.0f, title.c_str(), 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center, nullptr, 1.25f);
-                titleH = 44.0f;
+                if (subH > 0.0f)
+                    DrawLabelAbs(tx, ty + 30.0f, tw, 24.0f, subtitle.c_str(), 0xffc6effcu, 0.9f, TextAlignH::Center, TextAlignV::Center, nullptr, 0.95f);
+                titleH = 44.0f + subH;
             }
             const char* label = umm_lang::T(halls::g_mapOverworld ? umm_lang::Str::DungeonMap : umm_lang::Str::OverworldMap);
             const float bw = umm_lang::TextWidth(label) * 1.6f + 40.0f, bh = 34.0f;
@@ -11746,7 +12360,31 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     else {
                         float px = 0.0f, pz = 0.0f, py = halls::g_mapPy;
                         GetHudPlayerWorldPos(client, px, pz);
-                        halls::spin::Enter(px, py, pz);
+                        bool live = false;
+#ifdef UMM_DEV_BRIDGE
+                        // ("I think I want the prototype to replace the existing 3d mapping", the user, 2026-11-29.)
+                        // Standing in the dungeon the map shows: the map closes and the live view comes up on the
+                        // storey shown. The live view is the game's own picture round you, so a dungeon you are not
+                        // in keeps the drawn 3D view.
+                        if (halls::VaultAt(px, py, pz) == halls::g_mapDungeon)
+                            live = live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel);
+#endif
+                        if (!live) halls::spin::Enter(px, py, pz);
+                    }
+                }
+                // [Reset View] beside it while the view is up: its turn, tilt and zoom as they start
+                if (halls::spin::g_on) {
+                    const char* rt = umm_lang::T(umm_lang::Str::ResetView);
+                    const float rw = umm_lang::TextWidth(rt) + 28.0f, rx3 = sx3 + sw + 8.0f;
+                    const bool hr = isHovered(rx3, by, rw, bh);
+                    DrawKeyButtonAbs(root.raw, rx3, by, rw, bh, hr, false);
+                    DrawLabelAbs(rx3, by, rw, bh, rt, hr ? key_style::kActiveText : key_style::kText, hr ? 1.0f : 0.92f, TextAlignH::Center,
+                                 TextAlignV::Center);
+                    if (hr) ClearMapViewClickLatch(mapState);
+                    if (clicked && hr) {
+                        float px = 0.0f, pz = 0.0f;
+                        GetHudPlayerWorldPos(client, px, pz);
+                        halls::spin::ResetView(px, halls::g_mapPy, pz);
                     }
                 }
                 // the game's own markers sit at their flat-map spots: all hidden while the view is up (regions.inl
@@ -11763,7 +12401,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 const float vTop = rootRect[1] + 114.0f, vBottom = rootRect[1] + rootH - 150.0f;
                 const bool overPanel = mx >= g_lastPanelX && mx <= g_lastPanelX + g_lastPanelW && my >= g_lastPanelY &&
                                        my <= g_lastPanelY + g_lastPanelH;
-                const bool overButtons = my < by + bh + 50.0f && std::fabs(mx - (rootRect[0] + rootW * 0.5f)) < 260.0f;
+                const bool overButtons = my < by + bh + 50.0f && std::fabs(mx - (rootRect[0] + rootW * 0.5f)) < 520.0f;
                 const bool inView = halls::spin::g_on && haveCursor && my > vTop && my < vBottom && !overPanel && !overButtons &&
                                     !g_settingsOpen && !g_findDialogOpen;
                 const bool lmb = focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -11802,14 +12440,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     // W A S D: the view moves as the flat map does under those keys ("WASD should move the 3d map like
                     // it does the 2d map", the user, 2026-11-25), up the screen, down, left and right whichever way the
                     // view is turned, at the same pace on screen at any zoom. Not while typing, in a menu of the map, or
-                    // with Ctrl or Alt held (Ctrl+D, Ctrl+Z: the map's own keys).
+                    // with Ctrl, Alt or the Windows key held (Ctrl+D, Ctrl+Z: the map's own keys; Win+Shift+S, a screenshot, moved the
+                    // map: the user, 2026-11-26).
                     {
                         static std::chrono::steady_clock::time_point s_last{};
                         const auto nowT = std::chrono::steady_clock::now();
                         const float dt = std::min(0.1f, std::chrono::duration<float>(nowT - s_last).count());
                         s_last = nowT;
                         const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-                        if (focused && !TypingNow() && !g_settingsOpen && mapState[0xf8] == 0 && !down(VK_CONTROL) && !down(VK_MENU)) {
+                        if (focused && !TypingNow() && !g_settingsOpen && mapState[0xf8] == 0 && !down(VK_CONTROL) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN)) {
                             constexpr float kPace = 900.0f; // root units a second
                             const float right = (down('D') ? 1.0f : 0.0f) - (down('A') ? 1.0f : 0.0f);
                             const float up = (down('W') ? 1.0f : 0.0f) - (down('S') ? 1.0f : 0.0f);
@@ -11885,10 +12524,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 const float zoom = *reinterpret_cast<float*>(view + 0x10);
                 float worldH = *reinterpret_cast<float*>(view + 0x3c);
                 if (worldH <= 100.0f) worldH = 10240.0f;
-                const float ox = *reinterpret_cast<float*>(view + 0x1f0) + *reinterpret_cast<float*>(view + 0x18c) -
-                                 *reinterpret_cast<float*>(view + 0x1f8);
-                const float oy = *reinterpret_cast<float*>(view + 0x1f4) + *reinterpret_cast<float*>(view + 0x190) -
-                                 *reinterpret_cast<float*>(view + 0x1fc);
+                const float ox = *reinterpret_cast<float*>(view + 0x1c8) + *reinterpret_cast<float*>(view + 0x188) -
+                                 *reinterpret_cast<float*>(view + 0x1d0);
+                const float oy = *reinterpret_cast<float*>(view + 0x1cc) + *reinterpret_cast<float*>(view + 0x18c) -
+                                 *reinterpret_cast<float*>(view + 0x1d4);
                 HideRowTarget target;
                 // the game's marker under the cursor (exactly its spot); else the nearest within reach
                 int32_t hx = 0, hz = 0;
@@ -11913,7 +12552,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 else if (g_log && zoom > 0.0f) { // dev: what was near the click
                     const float wx = (mx - ox) / zoom, wz = worldH - (my - oy) / zoom;
                     float best = 1e12f; uint32_t bo = 0, b30 = 0; int bx = 0, bz = 0; int bh = 0;
-                    constexpr size_t kOff[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+                    constexpr size_t kOff[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
                     for (size_t a = 0; a < 4; ++a) {
                         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kOff[a]);
                         const uint64_t n = *reinterpret_cast<uint64_t*>(client + kOff[a] + 8);
@@ -12022,12 +12661,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     float zoom = *reinterpret_cast<float*>(mapView + 0x10);
                     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
                     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
-                    float originX = *reinterpret_cast<float*>(mapView + 0x1f0) +
+                    float originX = *reinterpret_cast<float*>(mapView + 0x1c8) +
+                                    *reinterpret_cast<float*>(mapView + 0x188) -
+                                    *reinterpret_cast<float*>(mapView + 0x1d0);
+                    float originY = *reinterpret_cast<float*>(mapView + 0x1cc) +
                                     *reinterpret_cast<float*>(mapView + 0x18c) -
-                                    *reinterpret_cast<float*>(mapView + 0x1f8);
-                    float originY = *reinterpret_cast<float*>(mapView + 0x1f4) +
-                                    *reinterpret_cast<float*>(mapView + 0x190) -
-                                    *reinterpret_cast<float*>(mapView + 0x1fc);
+                                    *reinterpret_cast<float*>(mapView + 0x1d4);
                     if (zoom > 0.01f) {
                         float clickWx = (mx - originX) / zoom;
                         float clickWz = mapWorldH - ((my - originY) / zoom);
@@ -12563,8 +13202,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     }
                 }
 
-                auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-                size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+                auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+                size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
 
                 // The list scrolls under the title bar; a row is drawn (and clickable) only while fully inside it
                 const float contentTop = kTitleBarH + 6.0f + kActionRowH + kRegionRowH + kSearchRowH;
@@ -12641,7 +13280,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             catDragging = false;
                         } else if (released && catPressed == static_cast<int>(c) && !catDragging && hovCatToggle) {
                             SetCategoryFilterState(client, mapState, grp.category, !catOn);
-                            filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+                            filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
                         }
                     }
 
@@ -13307,7 +13946,7 @@ bool PinPressPan(uint8_t* mapState, bool focused, HWND foreground, bool otherOwn
         mx = g_lastRootX + pt.x * g_lastRootW / static_cast<float>(cr.right);
         my = g_lastRootY + pt.y * g_lastRootH / static_cast<float>(cr.bottom);
     }
-    float* anchor = reinterpret_cast<float*>(mapView + 0x1b0);
+    float* anchor = reinterpret_cast<float*>(mapView + 0x20);
     if (!down) {
         const bool was = g_pinPan.taking;
         g_pinPan.pressed = g_pinPan.taking = false;
@@ -13346,7 +13985,7 @@ bool PinPressPan(uint8_t* mapState, bool focused, HWND foreground, bool otherOwn
     // the point pressed stays under the mouse: the anchor (and the view's copies of it) follow
     const float ax = g_pinPan.anchor0[0] - (mx - g_pinPan.mouse0[0]) / zoom;
     const float ay = g_pinPan.anchor0[1] - (my - g_pinPan.mouse0[1]) / zoom;
-    for (int f : {0x1b0, 0x20, 0x30, 0x1a8}) {
+    for (int f : {0x20, 0x30, 0x1a8}) { // (0x1b0, a copy of +0x20, is gone since the 2026-12-01 patch)
         *reinterpret_cast<float*>(mapView + f) = ax;
         *reinterpret_cast<float*>(mapView + f + 4) = ay;
     }
@@ -13368,7 +14007,7 @@ void OpenModIconMenu(uint8_t* mapState, uint8_t* client) {
     const double wx = g_modHoverIcon.hasWorld ? g_modHoverIcon.wx : (g_modHoverIcon.sx - ox) / zoom;
     const double wz = g_modHoverIcon.hasWorld ? g_modHoverIcon.wz : worldH - (g_modHoverIcon.sy - oy) / zoom;
     int64_t rawY = 0;
-    if (uint8_t* clientWorld = client ? GetClientWorld(client) : nullptr) rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+    if (uint8_t* clientWorld = client ? GetClientWorld(client) : nullptr) rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
     g_modIconSlotName = g_modHoverIcon.name;
     uint8_t* m = g_modIconSlot;
     std::memset(m, 0, sizeof(g_modIconSlot));
@@ -13554,7 +14193,7 @@ void RunQuestAt(uint8_t* client) {
     g_questAtPending = false;
     const float qx = g_questAt[0], qz = g_questAt[1];
     __try {
-            constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+            constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
             for (size_t a = 0; a < 4; ++a) {
                 uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
                 const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -13587,8 +14226,8 @@ void RunQuestAt(uint8_t* client) {
                         }
                         // the groups: their headers' game text, and which group and item this is
                         __try {
-                            const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb3d48);
-                            uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb3d40);
+                            const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
+                            uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
                             for (uint64_t gi = 0; g && gi < groups && gi < 64; ++gi) {
                                 uint8_t* grp = g + gi * 0x22f00;
                                 uint8_t* items = *reinterpret_cast<uint8_t**>(grp + 0x18);
@@ -13976,6 +14615,18 @@ void ReadMapKeys(bool writeMissing) {
     g_padChords[3].Set(fresh.miniZoomOut);
     g_padChords[4].Set(fresh.openSettings);
     g_padChords[5].Set(fresh.toggleMinimap);
+    g_padLiveChords[0].Set(fresh.liveView);
+    g_padLiveChords[1].Set(fresh.liveZoomIn);
+    g_padLiveChords[2].Set(fresh.liveZoomOut);
+    g_padLiveChords[3].Set(fresh.liveUp);
+    g_padLiveChords[4].Set(fresh.liveDown);
+    g_padLiveChords[5].Set(fresh.liveLeft);
+    g_padLiveChords[6].Set(fresh.liveRight);
+    g_padLiveChords[7].Set(fresh.liveHome);
+    g_padLiveChords[8].Set(fresh.liveInside);
+    g_padLiveChords[9].Set(fresh.liveTeleport);
+    g_padLiveChords[10].Set(fresh.liveFocus);
+    g_padLiveChords[11].Set(fresh.liveFast);
     g_padEnter.Set(fresh.padMapKey);
     g_padMapChords[0].Set(fresh.padMarkChest);
     g_padMapChords[1].Set(fresh.padHideRow);
@@ -14261,7 +14912,7 @@ void SaveCollapsedSections() {
     async_io::IniWrite("MinimapV2", "KnownSections", known.c_str(), GetMinimapConfigPath().c_str());
 }
 
-void SaveFilterLocks() {
+void SaveFilterLocks(uint8_t* knownClient) {
     if (g_applyingLockedStates) return;
     const std::string cfg = GetMinimapConfigPath();
     std::string rows, cats, collapsed;
@@ -14285,10 +14936,13 @@ void SaveFilterLocks() {
     async_io::IniWrite("Locks", "Collapsed", collapsed.c_str(), cfg.c_str());
 
     // The locked rows' ON / OFF, read from the live filters (kept as last saved while there is no world)
-    uint8_t* client = GetUiClient();
-    if (!client || *reinterpret_cast<uint8_t*>(client + 0x40ebe0) == 0) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    // (the caller's client where it has one: outside a UI frame there is none to ask for, and a row switched from
+    // there (the dev bridge) kept its old locked state, which the next load put back: Dungeon Spoils off again,
+    // 2026-11-29)
+    uint8_t* client = knownClient ? knownClient : GetUiClient();
+    if (!client || *reinterpret_cast<uint8_t*>(client + 0x4121b0) == 0) return;
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     g_lockedStates.clear();
     for (const auto& grp : kCategoryGroups) {
         if (grp.category == 4 && IsCategoryLocked(4)) {
@@ -14403,10 +15057,10 @@ void SaveMinimapConfig() {
 // A position anywhere on the world (a Hollow Hall reaches the west edge, x under 100 m: no minimap there before)
 bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
     if (!client) return false;
-    // 1. Primary live player world position from clientWorld (GetUiG() + 0x47d4e0)
+    // 1. Primary live player world position from clientWorld (GetUiG() + 0x480af0)
     if (uint8_t* clientWorld = GetClientWorld(client)) {
-        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c18);
-        int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c28);
+        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+        int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
         if (rawX != 0 || rawZ != 0) {
             float wx = static_cast<float>(static_cast<double>(rawX) * 2.3283064365386963e-10);
             float wz = static_cast<float>(static_cast<double>(rawZ) * 2.3283064365386963e-10);
@@ -14417,12 +15071,12 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
             }
         }
     }
-    // 2. Fallback to UI player coordinates in d0 (+0x14030 / +0x14040)
+    // 2. Fallback to UI player coordinates in d0 (+0x14588 / +0x14598)
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
             if (uint8_t* d0 = *pD0) {
-                int64_t rawPx = *reinterpret_cast<int64_t*>(d0 + 0x14030);
-                int64_t rawPz = *reinterpret_cast<int64_t*>(d0 + 0x14040);
+                int64_t rawPx = *reinterpret_cast<int64_t*>(d0 + 0x14588);
+                int64_t rawPz = *reinterpret_cast<int64_t*>(d0 + 0x14598);
                 if (rawPx != 0 || rawPz != 0) {
                     float px = static_cast<float>(rawPx) / 65536.0f;
                     float pz = static_cast<float>(rawPz) / 65536.0f;
@@ -14435,9 +15089,9 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
             }
         }
     }
-    // 3. Fallback to client + 0x38 / +0x40 (world map local player float coords)
-    float cpx = *reinterpret_cast<float*>(client + 0x38);
-    float cpz = *reinterpret_cast<float*>(client + 0x40);
+    // 3. Fallback to client + 0x40 / +0x48 (world map local player float coords; +0x38 / +0x40 before the 2026-12-01 patch)
+    float cpx = *reinterpret_cast<float*>(client + 0x40);
+    float cpz = *reinterpret_cast<float*>(client + 0x48);
     if (std::isfinite(cpx) && std::isfinite(cpz) &&
         cpx > 0.0f && cpx < 12000.0f && cpz > 0.0f && cpz < 12000.0f) {
         outX = cpx;
@@ -14648,6 +15302,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         float d2 = 1e9f, sx = 0, sy = 0, x = 0, y = 0, z = 0;
         std::string name;
         size_t chest = kTotalChestCount;
+        bool beacon = false; // a Return Beacon: Embervale Teleport lands beside it too
     } hover;
     const auto over = [&](float psx, float psy, float half) {
         if (!haveCursor) return false;
@@ -14660,11 +15315,14 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
     if (!halls::spin::g_set) return;
     const halls::spin::DrawKey key(widget, halls::spin::kPinsKey); // over the picture
     halls::spin::DrawTraps3D(widget, left, top, right, bottom);
+    halls::DrawMapBeacons(widget, rootRect, nullptr, haveCursor, mx, my, clicked); // (teleporters, numbered beacons, the legend)
     float sx = 0.0f, sy = 0.0f;
-    if (ChestsOnThisMap()) {
+    if (ChestsOnThisMap() || !g_findPickedChests.empty()) {
+        const bool allChests = ChestsOnThisMap(); // (else Find's picks only)
         const void* icons[3] = {GetIconRefForType(client, kGoldChestTypeHash), GetIconRefForType(client, kSilverChestTypeHash),
                                 GetIconRefForType(client, kWoodChestTypeHash)};
         for (size_t c = 0; c < kTotalChestCount; ++c) {
+            if (!allChests && !FindPickedChest(c)) continue;
             const ChestSpawn& sp = kChestSpawns[c];
             const float x = sp.px1 + sp.px0 / 65536.0f, y = sp.py1 + sp.py0 / 65536.0f, z = sp.pz1 + sp.pz0 / 65536.0f;
             if (!halls::spin::Covers(x, z)) continue;
@@ -14698,7 +15356,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
     // the drawn surface, with its own icon (the game draws none in this view: its pins sit at flat-map spots). A slot's
     // type (+0x30) is what the mod's sync left it showing as (0: its filter row is off).
     {
-        constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         int drawn = 0;
         for (const size_t off : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
@@ -14712,11 +15370,14 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
                 const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
                 const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
                 if (!halls::spin::Covers(x, z)) continue;
+                if (halls::MapBeaconAt(x, z)) continue; // (the dungeon's own beacons: their numbered badges, DrawMapBeacons)
                 // (a dungeon of several levels: only the markers of the level shown; one without a height stays)
                 {
                     const float y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
                     const bool several = halls::FloorCount(halls::g_mapDungeon) > 1 || halls::LevelCount(halls::g_mapDungeon, halls::g_mapFloor) > 1;
                     if (several && y > 1.0f && (y < halls::g_mapLo - 2.0f || y > halls::g_mapHi + 2.0f)) continue;
+                    halls::LevelPos at(x, z);
+                    if (y > 1.0f && halls::OffMapLevel(y)) continue; // (levels share heights: the one it stands on)
                 }
 #ifdef UMM_DEV_BRIDGE
                 {
@@ -14769,7 +15430,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         for (size_t d = 0; d < kOreDepositCount && drawn < 300; ++d) {
             const OreDeposit& dep = kOreDeposits[d];
             if (dep.x < x0 || dep.z < z0 || dep.x >= x1 || dep.z >= z1 || !halls::spin::Covers(dep.x, dep.z)) continue;
-            if (!g_oreEnabled[dep.ore] || kOreAreaColors[dep.ore] != 0 || CreatureOffWorldMap(dep.ore)) continue;
+            if (!g_oreEnabled[dep.ore] || kOreAreaColors[dep.ore] != 0 || (CreatureOffWorldMap(dep.ore) && !FindPickedDeposit(d))) continue;
             const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dep.x, dep.z);
             if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
             const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
@@ -14790,7 +15451,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
                 DrawAssetRectAbs(widget, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f * alpha, 1.12f);
             ++drawn;
             if (over(sx, sy, half)) {
-                hover.sx = sx, hover.sy = sy, hover.x = dep.x, hover.y = dep.topY, hover.z = dep.z, hover.chest = kTotalChestCount;
+                hover.sx = sx, hover.sy = sy, hover.x = dep.x, hover.y = dep.topY, hover.z = dep.z, hover.chest = kTotalChestCount, hover.beacon = dep.ore == kBeaconsFirst;
                 const char* name = OreName(dep.ore);
                 hover.name = name ? name : "";
             }
@@ -14803,7 +15464,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         g_modHoverIcon.name = hover.name;
         g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = hover.x, g_modHoverIcon.wz = hover.z;
         NoteModHoverPosition(hover.x, hover.y, hover.z);
-        g_modHoverIcon.keepOff = hover.chest < kTotalChestCount; // a chest: Embervale Teleport lands beside it
+        g_modHoverIcon.keepOff = hover.chest < kTotalChestCount || hover.beacon; // a chest or beacon: Embervale Teleport lands beside it
         DrawMapHoverTitle(hover.sx + 24.0f, hover.sy, hover.name.c_str());
         // Ctrl + click on a chest: looted / not looted
         if (clicked && hover.chest < kTotalChestCount && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
@@ -14864,13 +15525,15 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         const float yaw = halls::spin::g_cam.yaw, tilt = std::max(0.3f, std::sin(halls::spin::g_cam.pitch));
         float dirX = faceX * std::cos(yaw) - faceZ * std::sin(yaw), dirZ = (faceX * std::sin(yaw) + faceZ * std::cos(yaw)) * tilt;
         if (const float len = std::hypot(dirX, dirZ); len > 0.001f) dirX /= len, dirZ /= len;
-        const uint32_t own = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x18));
+        const uint32_t own = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x20));
         float ground = py;
         const bool hasGround = halls::spin::SurfaceY(px, pz, ground);
         // (as halls::PlayerOnShownFloor)
-        const bool shown = (halls::g_mapFloor < 0 || halls::FloorAt(halls::g_mapDungeon, py) == halls::g_mapFloor) &&
-                           (halls::LevelCount(halls::g_mapDungeon, halls::g_mapFloor) < 2 ||
-                            halls::LevelAt(halls::g_mapDungeon, halls::g_mapFloor, py) == halls::g_mapLevel);
+        halls::LevelPos at(px, pz);
+        int placeFloor = -1, placeLevel = 0;
+        halls::PlaceLevel(halls::g_mapDungeon, px, py, pz, placeFloor, placeLevel);
+        const bool shown = (halls::g_mapFloor < 0 || placeFloor == halls::g_mapFloor) &&
+                           (halls::LevelCount(halls::g_mapDungeon, halls::g_mapFloor) < 2 || placeLevel == halls::g_mapLevel);
         if (shown) {
             if (halls::spin::ToScreen(left, top, right, bottom, px, ground + 0.3f, pz, sx, sy))
                 DrawPlayerTriangle(widget, sx, sy, dirX, dirZ, 1.25f, own, own, 1.0f);
@@ -14915,9 +15578,9 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float top = rootRect[1] + 114.0f;
     constexpr float kScale = 1.25f;
-    uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
     static minimap_players::Roster roster;
     uint8_t localHidden = 0; // p[0x207]: in a hidden place (the Hollow Halls); the players in there with you
     uint32_t activeIds[64]{};
@@ -14984,7 +15647,7 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
     DrawDottedPlayerArrow(widget, sx, sy, faceDirX, faceDirZ, ownColor);
 }
 
-// Queries Enshrouded's WeatherSystem (client + 0x466fe8) and WeatherVolumeManager for active
+// Queries Enshrouded's WeatherSystem (client + 0x46a5f8; 0x466fe8 before the 2026-12-01 patch, GameClient +0x46a7e8) and WeatherVolumeManager for active
 // weather volumes overlapping (playerX, playerZ).
 // Returns: 0 = Clear, 1 = Rain, 2 = Storm, 3 = Snow, 4 = Fog
 // The weather at the player, asked of the game itself: FUN_140a9d530(out[4], weatherSystem, position, time)
@@ -14995,7 +15658,7 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
 // It needs the weather clock, which the game keeps in an ECS time resource the mod cannot reach. Every moving
 // instance gives it back exactly: the renderer holds where the instance is now, and it moves in a straight
 // line from its start position since its start time, so now = start + distance / speed.
-//   WeatherSystem (client + 0x466fe8): +0x28 page records (0x40: +8 slots, +0x10 slot count), +0x30 page count,
+//   WeatherSystem (client + 0x46a5f8): +0x28 page records (0x40: +8 slots, +0x10 slot count), +0x30 page count,
 //     +0x50 page shift, +0x60 slot mask, +0x88 instance handles (u32: index low 16, generation high 16), +0x90
 //     handle count, +0x148 the renderer. A 0x50-byte slot: generation (u32 & 0x7fffffff), then the instance:
 //     +8 / +0x18 start x / z (32.32), +0x28 speed (m/s), +0x30 start time (ns), +0x40 render handle.
@@ -15062,12 +15725,12 @@ int GetActivePlayerWeather(uint8_t* client, float /*playerX*/, float /*playerZ*/
     }
     if (!client || !weatherAt) return 0;
     __try {
-        uint8_t* weatherSys = *reinterpret_cast<uint8_t**>(client + 0x466fe8);
+        uint8_t* weatherSys = *reinterpret_cast<uint8_t**>(client + 0x46a5f8);
         uint8_t* clientWorld = GetClientWorld(client);
         if (!weatherSys || !clientWorld) return 0;
         int64_t nowNs = 0;
         if (!WeatherClockNs(weatherSys, nowNs)) return 0;
-        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + 0x2c18); // x, y, z (32.32)
+        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + 0x2c68); // x, y, z (32.32); 0x2c18 before the 2026-12-01 patch
         float mix[4]{}; // clear, rain, snow, blizzard
         weatherAt(mix, weatherSys, pos, nowNs);
         // 1 rain, 2 storm (the game's blizzard), 3 snow
@@ -15335,7 +15998,7 @@ void FormatInGameTimeOfDay(uint8_t* client, float playerX, float playerZ,
     std::snprintf(outText, outCap, "12:00 PM  -  Day");
     if (!client) return;
 
-    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x466ff0);
+    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
     if (!daytime) return;
 
     constexpr int64_t kDayNanoseconds = 86400000000000LL;
@@ -15528,6 +16191,34 @@ struct MmTurnWindow {
             } __except (EXCEPTION_EXECUTE_HANDLER) {
             }
         }
+    }
+    // As End, but every corner drawn since Begin goes where map(x, y) puts it (the live view: the spot of the floor it
+    // stands for, as the game's own camera shows it, at any turn and tilt)
+    template <class Map>
+    void EndMapped(float vx, float vy, float vw, float vh, Map map) {
+        vx = vx * scale + offX, vy = vy * scale + offY, vw *= scale, vh *= scale;
+        if (dl) {
+            __try {
+                uint8_t* const nowBase = *reinterpret_cast<uint8_t**>(dl + 0x35280);
+                const uint64_t nowCursor = *reinterpret_cast<uint64_t*>(dl + 0x352c0);
+                const uint64_t from = nowBase == base ? (cursor + 23) / 24 * 24 : 0;
+                if (nowBase && nowCursor > from && nowCursor - from < (64ull << 20))
+                    for (uint64_t o = from; o + 24 <= nowCursor; o += 24) {
+                        float* v = reinterpret_cast<float*>(nowBase + o);
+                        map(v[0], v[1]);
+                    }
+                float* list = *reinterpret_cast<float**>(dl + 0x31110);
+                const uint64_t n = *reinterpret_cast<uint64_t*>(dl + 0x31118);
+                if (list && n > clips && n - clips < 4096)
+                    for (uint64_t i = clips; i < n; ++i) {
+                        float* r = list + i * 4;
+                        r[0] = vx, r[1] = vy, r[2] = vw, r[3] = vh; // (what was cut to the square is cut to the screen)
+                    }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+        if (pushed) g_popUiClipRect(uiCtx);
+        pushed = false;
     }
     void End(float vx, float vy, float vw, float vh, float cx, float cy, float c, float s) {
         const float uiCx = cx, uiCy = cy;
@@ -15832,7 +16523,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // OpenSettings ([Keys]): the Settings card opens or closes, as the minimap's cog does (not while typing)
     {
         static bool s_was = false;
-        const bool down = appFocused && screen == 1 && !GameTextInputActive() && BindingDown(g_keys.openSettings);
+        const bool down = appFocused && PlayKeysFree(client) && BindingDown(g_keys.openSettings);
         if (down && !s_was) {
             g_minimapSettingsOpen = !g_minimapSettingsOpen;
             // Opened with the controller (LB + D-pad Down): the pad goes into the card, as View does into the Map Key;
@@ -15845,7 +16536,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // ToggleMinimap ([Keys]): the minimap and its info bar hidden for screenshots, or back (not saved)
     {
         static bool s_was = false;
-        const bool down = appFocused && screen == 1 && !GameTextInputActive() && BindingDown(g_keys.toggleMinimap);
+        const bool down = appFocused && PlayKeysFree(client) && BindingDown(g_keys.toggleMinimap);
         if (down && !s_was) {
             g_minimapKeyHidden = !g_minimapKeyHidden;
             if (g_log) g_log("Minimap %s by its key", g_minimapKeyHidden ? "hidden" : "shown");
@@ -16017,7 +16708,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     const float mmSettingsY = std::max(rootY + kTopReserve, std::min(rootY + rootH - SettingsCardH() - kHotbarReserve, frameY));
 
     // Hotkeys: '[' (zoom out) and ']' (zoom in), or Numpad '-' / '+'
-    if (appFocused && !g_findDialogOpen) {
+    if (appFocused && !g_findDialogOpen && PlayKeysFree(client)) { // (not while typing: "[" and "]" in the chat zoomed the minimap)
         bool zoomOutKey = BindingDown(g_keys.miniZoomOut);
         bool zoomInKey  = BindingDown(g_keys.miniZoomIn);
         if (zoomOutKey && !g_minimapZoomOutKeyWasDown) {
@@ -16144,7 +16835,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // Popped below, or by SafeRunHudMinimapLayerBody if a fault cut the drawing short (an open push breaks the UI).
     // (solid only while the MinimapMouse key is held, being used then; with Settings up the mouse stays free but the
     // opacity shows, to see what the setting does: 2026-11-16)
-    const bool mmMouseHeld = appFocused && !g_minimapSettingsOpen && BindingDown(g_keys.minimapMouse);
+    const bool mmMouseHeld = appFocused && !g_minimapSettingsOpen && !LiveUp() && BindingDown(g_keys.minimapMouse);
     if (g_minimapOpacityPct < 100 && !mmMouseHeld && g_pushUiOpacity && g_popUiOpacity) {
         void* ctx = *reinterpret_cast<void**>(anchor.raw);
         if (ctx) {
@@ -16355,10 +17046,10 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         // ------------------------------------------------------------------------
         // 2. Collect & Draw Real World Map Markers (Synced with Big Map Filters)
         // ------------------------------------------------------------------------
-        void* mgr = *reinterpret_cast<void**>(client + 0x4667f0);
-        auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-        size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
-        const bool hideClearedOnBigMap = (client[0x4642b1] != 0);
+        void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
+        auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+        size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+        const bool hideClearedOnBigMap = (client[0x467881] != 0);
         const float customScale = kMarkerScaleLevels[g_customMarkerScaleIdx];
         // Vanilla Minimap: the game's markers as its World Map shows them (every pin it has, no Completed Places: Hide)
         const bool vanillaData = VanillaMinimapData();
@@ -16370,7 +17061,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         std::vector<MinimapMarkerDraw> drawList;
         drawList.reserve(96);
 
-        constexpr size_t kMarkerArrays[4] = { 0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78 };
+        constexpr size_t kMarkerArrays[4] = { 0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048 };
         const float iconPad = 10.0f * btnScale;
 
         float graveY = 0.0f;
@@ -16552,7 +17243,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float playerY = 0.0f;
             bool havePlayerY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 playerY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 havePlayerY = rawY != 0 && std::isfinite(playerY);
             }
@@ -16630,7 +17321,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float knowPlayerY = 0.0f;
             bool knowHavePlayerY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 knowPlayerY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 knowHavePlayerY = rawY != 0 && std::isfinite(knowPlayerY);
             }
@@ -16804,12 +17495,12 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         if (!vanillaData) DrawFindPinsOnMinimap(anchor.raw, vcx, vcy, playerX, playerZ, radiusMeters, pxPerMeterX, pxPerMeterY, btnScale);
 
         UMM_FN_LAP(PerfMmPortalsFind);
-        // Draw other players in multiplayer from client + 0x4642c0 (count at +0x4642c8, stride 0x240); the game's
+        // Draw other players in multiplayer from client + 0x467890 (count at +0x467898, stride 0x240); the game's
         // World Map always shows them
         if (g_otherPlayersEnabled || vanillaData) {
-            uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-            uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-            uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x18);
+            uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
+            uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+            uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
             static minimap_players::Roster roster;
             // p[0x207] is set for players in a hidden place, such as the Hollow Halls (the game moves them to their own
             // part of the world, top left). Show the players on the same side of it as you: everyone outside, or the
@@ -16835,7 +17526,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             float localY = 0.0f;
             bool haveLocalY = false;
             if (uint8_t* clientWorld = GetClientWorld(client)) {
-                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c20);
+                const int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
                 localY = static_cast<float>(static_cast<double>(rawY) * 2.3283064365386963e-10);
                 haveLocalY = rawY != 0 && std::isfinite(localY);
             }
@@ -16917,15 +17608,15 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             }
         }
 
-        // Also draw active multiplayer map pings if present (*(g + 0xd0) + 0x15130, count at +0x15b30)
+        // Also draw active multiplayer map pings if present (*(g + 0xd0) + 0x15688, count at +0x16088)
         if (auto* g = static_cast<uint8_t*>(GetUiG())) {
             if (uint8_t* d0 = *reinterpret_cast<uint8_t**>(g + 0xd0)) {
-                uint8_t pingCount = d0[0x15b30];
+                uint8_t pingCount = d0[0x16088];
                 if (pingCount > 0 && pingCount <= 16) {
                     const void* pingIcon = GetIconRefForType(client, 0x83405288u);
                     if (!pingIcon) pingIcon = GetIconRefForType(client, 0x26d18a06u);
                     for (uint8_t p = 0; p < pingCount; ++p) {
-                        uint8_t* pm = d0 + 0x15130 + static_cast<size_t>(p) * 0xA0;
+                        uint8_t* pm = d0 + 0x15688 + static_cast<size_t>(p) * 0xA0;
                         float ox = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x14)) +
                                    static_cast<float>(*reinterpret_cast<uint16_t*>(pm + 0x10)) / 65536.0f;
                         float oz = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x24)) +
@@ -16991,8 +17682,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         static const void* s_qIcon = nullptr;
         s_qOnEdge = false;
         {
-            const uint32_t tracked = *reinterpret_cast<const uint32_t*>(client + 0x36e9c8);
-            void* qmgr = *reinterpret_cast<void**>(client + 0x4667f0);
+            const uint32_t tracked = *reinterpret_cast<const uint32_t*>(client + 0x371f98); // 0x36e9c8 before 2026-12-01
+            void* qmgr = *reinterpret_cast<void**>(client + 0x469e00);
             // Its markers' spots, gathered once a second (a quest lookup per marker is too much for every pass)
             static std::vector<std::pair<float, float>> s_spots;
             static uint32_t s_spotsFor = 0, s_spotsHash = 0;
@@ -17012,7 +17703,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         if (q == tq || *reinterpret_cast<const uint32_t*>(q) == tracked) return true;
                         return tqObj && tqObjN < 256 && q >= tqObj && q < tqObj + tqObjN * 0x50;
                     };
-                    constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78}; // (QuestPinIdForPlaceInner's)
+                    constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048}; // (QuestPinIdForPlaceInner's)
                     for (size_t a = 0; a < 4; ++a) {
                         uint8_t* const arrA = *reinterpret_cast<uint8_t**>(client + kArrays[a]);
                         const uint64_t cntA = *reinterpret_cast<const uint64_t*>(client + kArrays[a] + 8);
@@ -17064,7 +17755,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         MmRotate(faceDirX, faceDirZ);
 
         // Your own colour, as every other player sees you (see minimap_players::ColorFor).
-        const uint32_t ownColor = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x18));
+        const uint32_t ownColor = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x20));
         DrawPlayerTriangle(anchor.raw, vcx, vcy, faceDirX, faceDirZ, btnScale, ownColor, ownColor, 1.0f);
 
         if (thinBorder) {
@@ -17273,6 +17964,3650 @@ void SafeRunHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocuse
     }
 }
 
+#ifdef UMM_DEV_BRIDGE
+// dev (map op "live" on / off): the live-view mockup in the game itself. While playing, with the camera pulled far up
+// over you (Quick Deposit's dev camera op), the map's pins drawn over the world where they stand: the chests, the
+// dungeon's numbered return beacons and teleporters, and the game's own markers the filters show. Projected as GG's
+// chest rings are (chest_glow.inl DrawMarkersInner: the client's view / projection matrices and the UI viewport).
+// "Like as though my character were flying and it was just zoom out and had the map pins" (the user, 2026-11-26).
+namespace live_view {
+bool g_on = false;
+std::atomic<bool> g_leaving{false};
+// The UI state (*(G + 0xd0)), as the view's last frame saw it. G itself is only set while the UI is being built: a dev
+// op and Leave() run outside that and found nothing, so the action bar's option was never put back on a hot reload
+// (the hotbar stayed gone with the view off, 2026-11-27).
+uint8_t* g_uiState = nullptr;
+uint8_t* UiState() {
+    if (auto* g = static_cast<uint8_t*>(GetUiG())) {
+        __try {
+            if (uint8_t* ui = *reinterpret_cast<uint8_t**>(g + 0xd0)) g_uiState = ui;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return g_uiState;
+}
+float g_range = 450.0f; // pins this far from you, m
+// The camera, pulled far up over you while the view is on: the game's own third-person camera with its distance from
+// its pivot set each frame (LocalPlayerCamera + 0x14a4, read in the camera transform, exe + 0xe98ea0 in the build of
+// 2026-11; Quick Deposit's dev camera op does the same for screenshots). The call to that transform is redirected
+// through the host; the game's own distance comes back the frame the view goes off. Its tilt stays the mouse's (the
+// game stops it some 72 degrees down).
+float g_dist = 80.0f;
+using TransformFn = void* (*)(void*, uint8_t*, void*, void*);
+TransformFn g_camNext = nullptr, g_camNext2 = nullptr;
+// The cut: what stands between the camera and you is not drawn (roofs, upper floors, the wall on the camera's side), so
+// the view sees into buildings and dungeons as the 3D map does. The camera's near distance (+0x20bc; 0.01 m as the
+// game sets it, beside its aspect at +0x20b8, its far distance 10,000 at +0x20c0 and its angle at +0x20c4: read in
+// game 2026-11-27) set to end g_cut metres short of you; 0: no cut. The game's own value goes back as the view goes off.
+float g_cut = 0.0f;      // the slanted cut: metres short of you along the view (0: off)
+float g_cutKept = 6.0f;
+// The level cut (the default): nothing above a flat plane just over your head is drawn, so ceilings, roofs and upper
+// floors go whatever the camera's tilt, as the 3D map leaves them out. (The slanted cut passes cut / sin(tilt) over
+// you, some 7 m at 6 m and 60 degrees: a room's ceiling stayed. The user, 2026-11-27: "some walls and ceilings should
+// be transparent but are not".) The game builds its projection in exe + 0xf6a050 (out, view angle, aspect, near, far;
+// called at exe + 0x87cfe8 and exe + 0x87d198 with the client's near and far): column vectors, 16 floats by column,
+// depth 0 at the near plane, w = the view's z. Its depth row is replaced by the plane's own equation in view space, so
+// the near plane is that plane: what is over it has negative depth and is clipped. Depth then counts metres under the
+// plane (times 0.6, which keeps it under w to the view's corners).
+// NOT IN USE (2026-11-27): replacing the depth row at all five callers of exe + 0xf6a050 (they were called, the rows
+// were replaced) changed nothing on screen: the picture is drawn with a projection made somewhere else. The hooks are
+// left out (kLevelCutHooks) until that place is found; the slanted cut below follows the camera's tilt instead.
+constexpr bool kLevelCutHooks = false;
+// NOT IN USE either (2026-11-27, second try): the frame's own camera build (exe + 0xf69ae0 at exe + 0x1be9fc) was
+// rebuilt each frame from a description carrying the level plane (88 frames counted, none refused) and the picture
+// did not change. With the first try (all five callers of exe + 0xf6a050) that makes every projection matrix found so
+// far: the world is not drawn from them. Only the near distance as a NUMBER reaches the picture (the slanted cut), so
+// the world's own drawing most likely starts its rays / its clip from that number. A level cut would need that
+// drawing's own shader. kLevelBuildHook keeps the hook out.
+constexpr bool kLevelBuildHook = false;
+int g_cutMode = 1;       // 0 none, 1 level (the renderer's projection, RenderProjDetour), 2 slanted (the near distance)
+bool g_cutAuto = true;   // the cut not chosen by hand yet: level when it can be had, as the view comes up (PickCut)
+// (1 is the default: at 50 degrees from 25 m inside the Springlands spire, style 0 showed only the outer wall and
+// style 1 the rooms as a cutaway, 2026-11-27; evidence\live-view-shadows\cut-style-*.png)
+// Then, with floors to look at (the user's recording, 2026-11-27, evidence\live-view-floors: "it seems like other
+// floors block it or cause strips of see through material. Not good UX"): tilted, style 1's slice runs through the
+// floor on the camera's side, a band where the floor ends and the storey below shows, shifting with every turn. One
+// flat slice cannot be both tilted far and clean. So style 0 is the default again, and inside a dungeon the tilt is
+// held to where its slice clears the floor all over the screen while passing no more than some 6 m over the middle
+// (g_tiltMin: 71 degrees from 23 m, 79 from 40 m). Style 1 stays on End for the free cutaway.
+int g_cutStyle = 1;      // the slanted cut: 0 roofs off, easing away with the tilt, 1 the view's middle always clear at any tilt
+float g_tiltMin = 0.35f; // the least tilt the view takes now (radians down from level)
+float g_cutHeight = 2.6f; // the level cut, metres over your feet
+float g_viewNow[16] = {}; // the view matrix the UI last drew with (DrawInner)
+float g_feetY = 0.0f;
+bool g_viewOk = false;
+// The level cut leans with the floors. It was one level plane, 2.6 m over the floor at the view's middle: a room joined
+// to it by a stair and a few metres higher was cut away whole ("area up ahead not displayed ... Just because the
+// elevation is a little different?", the user, 2026-11-29), one a few metres lower showed its roof (the "dark east
+// wing" from 350 m), and along a hall's ramps only the walls' feet were left. Now the plane passes 2.6 m over the floor
+// at the view's middle as before and leans to follow the floors round it (LeanFit, DrawInner): y = feet + cut +
+// gx (x - ax) + gz (z - az). Nothing is added over the place looked at.
+SRWLOCK g_leanLock = SRWLOCK_INIT;
+float g_leanGX = 0.0f, g_leanGZ = 0.0f;   // the cut's rise a metre east, a metre south
+double g_leanAX = 0.0, g_leanAZ = 0.0;    // the place the cut's height is given at (the view's middle)
+int g_leanOn = 1;                         // (dev: live "lean 0|1")
+float g_leanMax = 0.5f;                   // (dev: live "leanmax <rise per metre>")
+// ... and it stands higher where joined floors stand higher than a plane can follow: a room with a raised platform on
+// two sides (the Springlands hall's end room: the chests on its north platform, 4 m up, were cut away, "another
+// example", the user, 2026-11-29). The cut rises to clear the floors near the view's middle, as far as the ceiling
+// over the place looked at allows (a ray up from it) and 6 m at most: the place looked at is never roofed over.
+float g_leanLift = 0.0f;                  // metres the cut stands over g_cutHeight
+float g_leanLiftMax = 6.0f;               // (dev: live "lift <m>", 0: none)
+struct Lean { float gx, gz; double ax, az; float lift; };
+Lean LeanNow() {
+    AcquireSRWLockShared(&g_leanLock);
+    const Lean l{g_leanGX, g_leanGZ, g_leanAX, g_leanAZ, g_leanLift};
+    ReleaseSRWLockShared(&g_leanLock);
+    return l;
+}
+// the cut's height over the floor at the view's middle
+float CutOver() { return g_cutHeight + LeanNow().lift; }
+// how far the cut stands over (or under) its height at the view's middle, at a place
+float LeanAt(double x, double z) {
+    const Lean l = LeanNow();
+    return static_cast<float>(l.gx * (x - l.ax) + l.gz * (z - l.az));
+}
+// the cut's plane in a view's space (v: the view matrix as LevelCut knows it): normal and offset, what is under it kept
+void LeanViewPlane(const float* v, float& nx, float& ny, float& nz, float& d) {
+    const Lean l = LeanNow();
+    const float s = 1.0f / std::sqrt(1.0f + l.gx * l.gx + l.gz * l.gz);
+    const float wx = l.gx * s, wy = -s, wz = l.gz * s;
+    nx = wx * v[0] + wy * v[4] + wz * v[8], ny = wx * v[1] + wy * v[5] + wz * v[9], nz = wx * v[2] + wy * v[6] + wz * v[10];
+    const float world = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight + l.lift - l.gx * l.ax - l.gz * l.az) * s);
+    d = world - (nx * v[12] + ny * v[13] + nz * v[14]);
+}
+using ProjFn = void* (*)(float*, float, float, float, float);
+ProjFn g_projNext[5] = {};
+void* ProjDetour3(float* out, float angle, float aspect, float nearZ, float farZ);
+void* ProjDetour4(float* out, float angle, float aspect, float nearZ, float farZ);
+int g_cutLog = 0, g_cutCalls = 0, g_cutDone = 0;
+void LevelCut(float* out) {
+    __try {
+        ++g_cutCalls;
+        if (g_cutLog > 0 && g_log) {
+            --g_cutLog;
+            const float* v = g_viewNow;
+            g_log("Live view: level cut call: out %p  z row %g %g %g %g  w row %g %g %g %g  view up %g %g %g shift %g %g %g feet %g", out, out[2], out[6], out[10], out[14],
+                  out[3], out[7], out[11], out[15], v[4], v[5], v[6], v[12], v[13], v[14], g_feetY);
+        }
+        if (out[11] != 1.0f || out[15] != 0.0f || out[3] != 0.0f || out[7] != 0.0f) return; // (not the projection this was read from)
+        const float* v = g_viewNow;
+        // the world's plane "under the cut" in view space
+        float nx, ny, nz, d;
+        LeanViewPlane(v, nx, ny, nz, d);
+        if (!std::isfinite(nx + ny + nz + d) || d >= -1.0f) return; // (the camera at or under the plane: the game's own near plane)
+        constexpr float k = 0.6f;
+        out[2] = k * nx, out[6] = k * ny, out[10] = k * nz, out[14] = k * d;
+        ++g_cutDone;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_cutMode = 0;
+    }
+}
+// The frame's own camera build (see the patch note above HookCamera's new part): out begins with the projection as
+// LevelCut knows it; the description is copied whole (its other fields, the screen's turn at +0x44 among them, stay).
+using CamBuildFn = void* (*)(void*, uint8_t*);
+CamBuildFn g_camBuildNext = nullptr;
+int g_levelBuilt = 0, g_levelRefused = 0; // (dev: frames built with the level cut; frames whose projection was not the kind known)
+bool LevelRow(float* m) {
+    if (m[11] != 1.0f || m[15] != 0.0f || m[3] != 0.0f || m[7] != 0.0f || !(std::fabs(m[0]) > 0.01f) || !(std::fabs(m[5]) > 0.01f)) return false;
+    const float* v = g_viewNow;
+    float nx, ny, nz, d;
+    LeanViewPlane(v, nx, ny, nz, d);
+    if (!std::isfinite(nx + ny + nz + d) || d >= -1.0f) return false; // (the camera at or under the plane)
+    constexpr float k = 0.6f;
+    m[2] = k * nx, m[6] = k * ny, m[10] = k * nz, m[14] = k * d;
+    return true;
+}
+bool LevelDescription(const void* out, const uint8_t* desc, uint8_t* mine) {
+    __try {
+        float m[16];
+        std::memcpy(m, out, sizeof(m));
+        if (!LevelRow(m)) return false;
+        std::memcpy(mine, desc, 0x100);
+        const uint32_t kind = 4;
+        std::memcpy(mine, &kind, sizeof(kind));
+        std::memcpy(mine + 4, m, sizeof(m));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void* CamBuildDetour(void* out, uint8_t* desc) {
+    greeneye::Lease lease;
+    void* r = g_camBuildNext(out, desc);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out && desc && !g_leaving.load()) {
+        alignas(16) uint8_t mine[0x100];
+        if (LevelDescription(out, desc, mine)) {
+            r = g_camBuildNext(out, mine);
+            ++g_levelBuilt;
+        } else {
+            ++g_levelRefused;
+        }
+    }
+    return r;
+}
+// The level cut, third try (2026-11-27), at the place the picture's projection IS made: the renderer's own call of
+// exe + 0xf69ae0 (out, description) at exe + 0x12d36d. Town Portals clips its far view at this same call (its
+// portal_scene_probe.cpp ProjectionMatrixHook, return address exe + 0x12d372; portal_clip_math.h ClipReverseZ, which
+// this follows): the projection there is by column, left-handed, depth reversed (1 near, 0 far), w = the view's z.
+// Its depth row is replaced so that the near plane is the level plane g_cutHeight over the floor shown: nothing over
+// that plane is drawn, at any tilt and turn. The plane is laid in view space from the pose the view itself last gave
+// the camera (NotePose: the same frame's, where the UI's view matrix is a frame old and would rock the plane on turns).
+// Known from Town Portals (2026-11-09): the game's far "brick" pass works its depth out as from an ordinary
+// projection, and with an oblique one came out in front of far terrain there.
+SRWLOCK g_poseLock = SRWLOCK_INIT;
+float g_poseQuat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+double g_poseY = 0.0, g_poseX = 0.0, g_poseZ = 0.0;
+bool g_poseOk = false;
+void NotePose(const void* out) {
+    __try {
+        int64_t y, x, z;
+        float q[4];
+        std::memcpy(&x, static_cast<const uint8_t*>(out), sizeof(x));
+        std::memcpy(&y, static_cast<const uint8_t*>(out) + 8, sizeof(y));
+        std::memcpy(&z, static_cast<const uint8_t*>(out) + 0x10, sizeof(z));
+        std::memcpy(q, static_cast<const uint8_t*>(out) + 0x18, sizeof(q));
+        AcquireSRWLockExclusive(&g_poseLock);
+        std::memcpy(g_poseQuat, q, sizeof(q));
+        g_poseY = static_cast<double>(y) / 4294967296.0;
+        g_poseX = static_cast<double>(x) / 4294967296.0, g_poseZ = static_cast<double>(z) / 4294967296.0;
+        g_poseOk = true;
+        ReleaseSRWLockExclusive(&g_poseLock);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+using RenderProjFn = void* (*)(float*, const uint32_t*);
+RenderProjFn g_renderProjNext = nullptr;
+int g_levelDone = 0, g_levelNo = 0; // (dev: frames drawn with the level cut; frames it was not laid in)
+bool g_levelFlip = false;           // (dev op "live flip": the kept side's sign, should the depth run the other way)
+// The near plane (w - z >= 0) replaced by the half-space n . p + distance >= 0 of view space; the far corner opposite
+// the plane is kept. (Town Portals' ClipReverseZ.)
+float g_levelFlat = 0.5f; // (dev op "live flat <0..0.9>"; 0: as Town Portals' clip)
+bool ClipLevel(float* projection, const float* n, float distance) {
+    if (!std::isfinite(n[0] + n[1] + n[2] + distance) || distance >= -0.02f) return false;
+    double inverse[4][8] = {};
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) {
+            if (!std::isfinite(projection[c * 4 + r])) return false;
+            inverse[r][c] = projection[c * 4 + r], inverse[r][c + 4] = r == c ? 1 : 0;
+        }
+    for (int c = 0; c < 4; ++c) {
+        int pivot = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (std::fabs(inverse[r][c]) > std::fabs(inverse[pivot][c])) pivot = r;
+        if (std::fabs(inverse[pivot][c]) < 1e-10) return false;
+        for (int k = 0; k < 8; ++k) std::swap(inverse[c][k], inverse[pivot][k]);
+        const double divisor = inverse[c][c];
+        for (int k = 0; k < 8; ++k) inverse[c][k] /= divisor;
+        for (int r = 0; r < 4; ++r)
+            if (r != c) {
+                const double f = inverse[r][c];
+                for (int k = 0; k < 8; ++k) inverse[r][k] -= f * inverse[c][k];
+            }
+    }
+    const double corner[4] = {n[0] < 0 ? -1.0 : 1.0, n[1] < 0 ? -1.0 : 1.0, 0, 1};
+    const double pl[4] = {n[0], n[1], n[2], distance};
+    double denominator = 0;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) denominator += pl[r] * inverse[r][c + 4] * corner[c];
+    if (!std::isfinite(denominator) || denominator < 1e-5) return false;
+    // How steeply depth falls under the plane: depth = 1 - scale * (metres under the plane) / (distance along the view),
+    // scale = 1 / denominator at most (the far corner kept). Along the view's middle that is depth = c0 + ... / z with
+    // c0 = 1 - scale * n.z: 0 looking straight down, 0.3 at 55 degrees. Dozens of the game's passes take a pixel's
+    // distance from its depth as near / depth with the camera's near, 0.01: with c0 = 0 they saw the true shapes
+    // 3,000 times too near (the ambient occlusion's reach then spans the screen: floor dark, cut stone black), with
+    // c0 well over 0 one flat sheet (no occlusion: bright). "see the lighting issue. it changes based on angle" (the
+    // user's recording, 2026-11-29, evidence\live-view-level-cut\lighting-angle). c0 is now held at g_levelFlat at
+    // least, whatever the tilt, by a smaller scale (any smaller one is a valid plane clip): the same picture's
+    // lighting at every angle. Telling those passes a truer near instead (lnear) blacked out half the screen tilted.
+    double scale = 1.0 / denominator;
+    if (g_levelFlat > 0.0f && n[2] > 0.05f && 1.0 - scale * n[2] < g_levelFlat) scale = (1.0 - g_levelFlat) / n[2];
+    float row[4] = {};
+    for (int c = 0; c < 4; ++c) {
+        const double v = projection[c * 4 + 3] - pl[c] * scale;
+        if (!std::isfinite(v) || std::fabs(v) > 1e6) return false;
+        row[c] = static_cast<float>(v);
+    }
+    for (int c = 0; c < 4; ++c) projection[c * 4 + 2] = row[c];
+    return true;
+}
+int g_levelLog = 0;
+bool LevelProjection(float* out, const uint32_t* desc, float* plane = nullptr) {
+    __try {
+        if (*desc != 0) return false; // (not a plain view: an explicit matrix, a flat one)
+        float q[4];
+        double camY, camX, camZ;
+        AcquireSRWLockShared(&g_poseLock);
+        std::memcpy(q, g_poseQuat, sizeof(q));
+        camY = g_poseY, camX = g_poseX, camZ = g_poseZ;
+        const bool ok = g_poseOk;
+        ReleaseSRWLockShared(&g_poseLock);
+        if (!ok) return false;
+        // the world's "under the plane" normal (0, -1, 0) in view space: turned back by the camera's rotation
+        const float ux = -q[0], uy = -q[1], uz = -q[2], w = q[3];
+        // (... leaning with the floors: (gx, -1, gz), LeanNow)
+        const Lean lean = LeanNow();
+        const float leanS = (g_levelFlip ? -1.0f : 1.0f) / std::sqrt(1.0f + lean.gx * lean.gx + lean.gz * lean.gz);
+        const float vx = lean.gx * leanS, vy = -leanS, vz = lean.gz * leanS;
+        const float cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx, dot = ux * vx + uy * vy + uz * vz;
+        const float k = 2.0f * w * w - 1.0f;
+        const float n[3] = {vx * k + ux * 2.0f * dot + cx * 2.0f * w, vy * k + uy * 2.0f * dot + cy * 2.0f * w, vz * k + uz * 2.0f * dot + cz * 2.0f * w};
+        const float distance = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight + lean.lift + lean.gx * (camX - lean.ax) + lean.gz * (camZ - lean.az)) - camY) * leanS;
+        if (g_levelLog > 0 && g_log) {
+            --g_levelLog;
+            g_log("Live view: level cut: desc kind %u  z row %g %g %g %g  w row %g %g %g %g  x %g y %g  plane %g %g %g %g  cam y %.2f", *desc, out[2], out[6], out[10], out[14], out[3],
+                  out[7], out[11], out[15], out[0], out[5], n[0], n[1], n[2], distance, camY);
+        }
+        if (distance >= -1.0f) return false; // (the camera at or under the plane: the game's own near plane)
+        if (plane) plane[0] = n[0], plane[1] = n[1], plane[2] = n[2], plane[3] = distance;
+        return ClipLevel(out, n, distance);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Beside Town Portals (2026-11-29). Town Portals hooks exe + 0xf69ae0 itself and knows the renderer's call by its
+// return address, exe + 0x12d372 (portal_scene_probe.cpp ProjectionMatrixHook): a detour of the map mod's that calls
+// on and then changes the result puts its own return address there, and Town Portals' far view lost its exit clip
+// while this build was loaded. So nothing is changed after the call any more. The call site goes to a few bytes of
+// code (RenderProjStub) that ask RenderProjPrepare which description to build from and then JUMP on to the function
+// with the game's own return address still on the stack. With the level cut on, and only for the player's own view
+// (near 0.01, far 10,000: Town Portals' far view moves its near distance out), the description handed on is a copy
+// of kind 4, "this matrix": the game's own projection for the frame, built here first, with its depth row clipped to
+// the level plane. The copy's screen turn and flip (+0x44, +0x48) stay, and the function applies them as always.
+// Town Portals' hook leaves a kind-4 description alone, as it does any view that is not its own.
+// The near distance the frame's other passes are told (dev op "live lnear 0|1"). Dozens of the game's passes (ambient
+// occlusion, GI, fog, filters: "linearDepthParameters") work a pixel's distance out from its depth with the camera's
+// near and far NUMBERS, as for an ordinary projection. With the level plane as the near plane and the number still
+// 0.01 they got: straight down, the whole scene 3,000 times too near (ambient occlusion over everything: the floor dark,
+// cut stone black); tilted, a flat sheet 1 cm away (no occlusion: bright). "see the lighting issue. it changes based
+// on angle" (the user's recording, 2026-11-29, evidence\live-view-level-cut\lighting-angle). The number is now set,
+// in the frame's own description after the matrix is taken from it, to the one that gives the true distance at the
+// middle of the screen on the floor shown: exact all over looking straight down, and the right scale tilted.
+int g_levelNear = 0; // (off: see ClipLevel)
+// The near distance for the game's other passes, under the level cut. They take a pixel's distance from its depth as
+// near / depth with the client's near (0.01), and the level cut's depth is 1 on the cut and barely under 1 on the
+// floor: every pixel "1 cm from the camera". The game finds a pixel's lights by that distance, so a fill light lit
+// the picture only while the camera itself stood inside its radius: floor brightness 118 from 14 m, 38 from 16 m
+// (the user's screenshots, 2026-11-29). g_trueNear: the client's near is set (DrawInner, a frame on) to the number
+// that makes near / depth the true distance on the floor shown: 1 at the middle of the screen, 2 the least of the
+// middle and the screen's top and bottom edges (nothing on the floor then reads farther than it is... tilted, the
+// far side reads nearer than it is: depth is 1 all along a slanted cut, no one number is right for all of it).
+// The level cut's own matrix is still built with 0.01 (the copy's near is put back before the build).
+int g_trueNear = 2; // (dev op "live tnear 0|1|2")
+constexpr float kGameNearEarly = 0.01f;
+std::atomic<float> g_trueNearWant{0.0f}; // what the last frame's cut asks for (0: nothing)
+std::atomic<float> g_trueNearGiven[2];   // the last two written to the client: how its view is known again
+bool NearIsOurs(float nearZ) {
+    if (nearZ < 0.02f) return true;
+    for (const auto& given : g_trueNearGiven)
+        if (const float g = given.load(); g > 0.0f && std::fabs(nearZ - g) <= 1e-4f * g) return true;
+    return false;
+}
+float g_levelNearSet = 0.0f; // (dev: the last one given)
+uint32_t* g_levelDesc = nullptr; // 0x50 bytes kept by the loader (they outlive a hot reload: the function reads them after the mod's code has returned)
+bool LevelDescription(const uint32_t* desc, uint32_t* mine) {
+    __try {
+        if (desc[0] != 0) return false; // (not a plain view)
+        float nearZ, farZ;
+        std::memcpy(&nearZ, desc + 2, sizeof(nearZ));
+        std::memcpy(&farZ, desc + 3, sizeof(farZ));
+        if (!NearIsOurs(nearZ) || farZ != 10000.0f) return false; // (not the player's own view)
+        alignas(16) uint32_t plain[0x14];
+        std::memcpy(plain, desc, sizeof(plain));
+        std::memcpy(plain + 2, &kGameNearEarly, sizeof(float)); // (the cut's matrix as with the game's own near)
+        plain[0x11] = 0; // (no screen turn: the copy keeps it for the real call. The flag at +0x48 stays: it is what
+        // reverses the depth, z' = w - z, and the plane is laid in the reversed matrix; without it the build gave z row
+        // 0 0 1 -0.01 and no frame was cut, 2026-11-29)
+        alignas(16) float m[16] = {};
+        g_renderProjNext(m, plain);
+        float plane[4] = {};
+        if (!LevelProjection(m, plain, plane)) return false;
+        std::memcpy(mine, desc, 0x50);
+        mine[0] = 4;
+        alignas(16) float given[16];
+        std::memcpy(given, m, sizeof(given));
+        // (the real call reverses the depth of what it is given once more when the flag is set: handed over unreversed)
+        if (static_cast<uint8_t>(plain[0x12] & 0xff))
+            for (int c = 0; c < 4; ++c) given[c * 4 + 2] = given[c * 4 + 3] - given[c * 4 + 2];
+        std::memcpy(mine + 1, given, sizeof(given));
+        if (g_trueNear && plane[2] > 0.05f) {
+            // where the screen's middle meets the floor shown (g_cutHeight under the cut), and the depth there
+            const float zc = (-plane[3] + CutOver()) / plane[2];
+            float want = zc * (m[10] + m[14] / zc);
+            if (g_trueNear == 2 && std::fabs(m[5]) > 1e-3f) {
+                const float t = 1.0f / m[5]; // (the screen's top and bottom edges: y = +-t z in view space)
+                for (const float e : {t, -t}) {
+                    const float down = plane[2] + e * plane[1];
+                    if (down < 0.05f) continue; // (that edge looks over the floor's horizon)
+                    const float z = (-plane[3] + CutOver()) / down;
+                    const float n = z * (m[6] * e + m[10] + m[14] / z);
+                    if (std::isfinite(n) && n > 0.01f) want = std::min(want, n);
+                }
+            }
+            g_trueNearWant.store(std::isfinite(want) && want > 0.02f && want < 5000.0f ? want : 0.0f);
+        } else {
+            g_trueNearWant.store(0.0f);
+        }
+        if (g_levelNear && plane[2] > 0.15f) {
+            // the middle of the screen meets the floor shown (g_cutHeight under the plane) at zc along the view
+            const float zc = (-plane[3] + CutOver()) / plane[2];
+            const float n = zc * (m[10] + m[14] / zc);
+            if (std::isfinite(n) && n > 0.01f && n < 5000.0f) {
+                std::memcpy(const_cast<uint32_t*>(desc) + 2, &n, sizeof(n));
+                g_levelNearSet = n;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Where the voxel world's detail is taken from. The renderer hands the scene's brick tree (model scene + 0xa80) its
+// focus each frame (exe + 0x5afa0 (x, tree, parameters), called once, at exe + 0x12e693: parameters + 0 the focus, a
+// 32.32 fixed position, written to tree + 0x160; + 0x4c / + 0x50 the detail threshold's parts): the camera's place.
+// With the camera pulled 85 m and more over a vault the rooms under it fell out of the full-detail range and were
+// drawn as the distance look: black blocks with no floor, props or light ("nothing looks lit up from here", the user,
+// at 96 m, 2026-11-29; lit at 80 m, black at 88 m, whatever the lights and with the sun's shadows off). While the view
+// is on the focus is the floor looked at. Only a focus within 400 m of it is moved (Town Portals' far view has its
+// own scene and tree).
+using BrickFocusFn = void* (*)(void*, void*, uint8_t*);
+BrickFocusFn g_brickFocusNext = nullptr;
+std::atomic<int64_t> g_focusAt[3];
+std::atomic<uint64_t> g_focusTick{0};
+// (on: with the terrain mesher's, below. The game builds full detail round your character only; a room the view was
+// slid to, some 170 m from the character, stood there as thin wall edges with square holes for floor ("this room looks
+// odd with square cutouts", the user, 2026-11-29) and was whole with both at the view's middle.)
+bool g_focusMove = true; // (dev op "live focus 0|1")
+// (try, 2026-11-29: the view state's terrain mesher too: state + 0x978, its focus three floats at + 0x3b0, Town Portals' notes)
+std::atomic<uint8_t*> g_viewState{nullptr};
+float g_mesherSeen[3] = {};
+int g_mesherMove = 0; // (dev op "live mesher 0|1"; the focus already is at your feet, not the camera)
+int g_focusDone = 0;
+void BrickFocusMove(uint8_t* params) {
+    __try {
+        int64_t at[3];
+        std::memcpy(at, params, sizeof(at));
+        const int64_t want[3] = {g_focusAt[0].load(), g_focusAt[1].load(), g_focusAt[2].load()};
+        constexpr int64_t kNear = 400LL << 32;
+        for (int k = 0; k < 3; ++k)
+            if (at[k] - want[k] > kNear || want[k] - at[k] > kNear) return;
+        std::memcpy(params, want, sizeof(want));
+        ++g_focusDone;
+        if (uint8_t* state = g_viewState.load()) {
+            if (uint8_t* mesher = *reinterpret_cast<uint8_t**>(state + 0x978)) {
+                float* f = reinterpret_cast<float*>(mesher + 0x3b0);
+                g_mesherSeen[0] = f[0], g_mesherSeen[1] = f[1], g_mesherSeen[2] = f[2];
+                const float w[3] = {static_cast<float>(want[0] / 4294967296.0), static_cast<float>(want[1] / 4294967296.0), static_cast<float>(want[2] / 4294967296.0)};
+                if (g_mesherMove && std::fabs(f[0] - w[0]) < 400.0f && std::fabs(f[1] - w[1]) < 400.0f && std::fabs(f[2] - w[2]) < 400.0f) f[0] = w[0], f[1] = w[1], f[2] = w[2];
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// ---- The cut by rooms (dev, 2026-11-29; off until "live rooms 1") --------------------------------------------------
+// One cut plane cannot show rooms that stand 10 m apart in height together ("that entire lower pathway is missing ...
+// Also note the dark areas", the user, from 400 m; evidence dungeon-map-cases hall-wide-zoom-pathway-missing). Here
+// every room is cut over its own floor: the voxels over "its floor + g_over" are left out of what the game DRAWS (the
+// world itself, what you walk on and what the server knows, is never written).
+// How (Codex's voxel-cutaway trial of 2026-11-01, C:\temp\enshrouded-re\codex-cutaway\review-0.0.13, on the current
+// build; re\atlas\decomp\roomcut): the brick tree (exe + 0x5afa0's second argument) stages each brick's voxels through
+// exe + 0x5aad0 (tree, grid[3], level, out): 10 x 10 x 10 samples of u16 (material low, density high), x fastest, the
+// first at tree origin (tree + 0x118, three floats) + (grid * 6 - 1.5) * spacing, spacing 32 m >> level (0.5 m at
+// level 6). Its eleven callers are redirected; the samples over the cut are zeroed and the summary worked out again.
+// exe + 0x58a40 (tree + 0x180, tree, {boxes, count}) marks boxes (tree-local, two vec4) to be staged again; called
+// from the update's hook while the tree's own queue is empty (tree + 0x130 == 0), a few boxes a frame, nearest first.
+// The field of cut heights (2 m cells over the dungeon's box): over the floor shown, its own cells' height; where
+// another floor has cells and the one shown none, that floor's (the one nearest in height to the nearest cell of the
+// floor shown); elsewhere the nearest cell's. Not done: the near terrain meshes (the mesher), props over the cut.
+namespace room_cut {
+struct Field {
+    int x0 = 0, z0 = 0, w = 0, h = 0; // 2 m cells
+    float low = 0.0f, high = 0.0f;    // the least and the greatest cut height
+    std::vector<float> cut;
+    std::vector<uint8_t> shell; // 1: rock away from every floor: kept to just under the floors' height, painted g_shellMat
+    uint64_t key = 0;
+};
+SRWLOCK g_lock = SRWLOCK_INIT;
+std::shared_ptr<const Field> g_field; // what is cut by now (none: nothing is)
+std::atomic<uint64_t> g_rev{0};
+int g_want = 0;        // (dev op "live rooms 0|1")
+float g_over = 3.0f;   // the cut, metres over a room's floor (dev op "live roomsover <m>")
+float g_shell = 6.0f;  // rock farther than this from any floor is "shell" (dev op "live roomsshell <m>", 0: none, cut as the rooms)
+// The shell: left out whole (to 60 m under the lowest floor) it showed the rock far below, sunlit bright red, between
+// the rooms. Now it stays as ground half a metre under the nearest floor's height, its top 40 m painted a dark stone (4 m left the steps between two rooms' grounds red)
+// (the staged copy only), so the rooms stand on a dark plain. 109 Basalt (material_names.pkl); 0: left out whole.
+int g_shellMat = 109;  // (dev op "live roomsmat <id>")
+bool g_wantedNow = false;
+std::atomic<uint64_t> g_jobs{0}, g_removed{0}, g_marked{0};
+std::atomic<int> g_logJobs{6};
+using RawFn = uint64_t (*)(uint8_t*, const uint32_t*, unsigned, uint16_t*);
+using DirtyFn = void (*)(void*, void*, void*);
+RawFn g_rawNext = nullptr;
+DirtyFn g_dirty = nullptr;
+bool g_ready = false;
+
+std::shared_ptr<const Field> Now() {
+    AcquireSRWLockShared(&g_lock);
+    std::shared_ptr<const Field> f = g_field;
+    ReleaseSRWLockShared(&g_lock);
+    return f;
+}
+void Set(std::shared_ptr<const Field> f) {
+    AcquireSRWLockExclusive(&g_lock);
+    const bool same = (!f && !g_field) || (f && g_field && f->key == g_field->key);
+    if (!same) g_field = std::move(f), g_rev.fetch_add(1);
+    ReleaseSRWLockExclusive(&g_lock);
+}
+bool Active() { return g_ready && Now() != nullptr; }
+// the greatest cut height within r of a place (the near plane stands over it), false with no field there
+bool HighNear(float x, float z, float r, float& high) {
+    const auto f = Now();
+    if (!f) return false;
+    const int ix0 = std::max(0, static_cast<int>(std::floor((x - r - f->x0) * 0.5f))), ix1 = std::min(f->w - 1, static_cast<int>(std::floor((x + r - f->x0) * 0.5f)));
+    const int iz0 = std::max(0, static_cast<int>(std::floor((z - r - f->z0) * 0.5f))), iz1 = std::min(f->h - 1, static_cast<int>(std::floor((z + r - f->z0) * 0.5f)));
+    bool any = false;
+    for (int iz = iz0; iz <= iz1; iz += 2)
+        for (int ix = ix0; ix <= ix1; ix += 2) {
+            const float c = f->cut[static_cast<size_t>(iz) * f->w + ix];
+            if (!any || c > high) high = c, any = true;
+        }
+    return any;
+}
+// The field for a dungeon's floors (levels: each floor's own cells, halls.inl), the one shown first in line
+std::shared_ptr<const Field> Build(const std::vector<const halls::DetailLevel*>& levels, int shown, uint64_t key) {
+    if (shown < 0 || shown >= static_cast<int>(levels.size()) || !levels[static_cast<size_t>(shown)]) return nullptr;
+    int x0 = INT_MAX, z0 = INT_MAX, x1 = INT_MIN, z1 = INT_MIN;
+    for (const auto* lv : levels)
+        if (lv && lv->w > 0) x0 = std::min(x0, lv->x0), z0 = std::min(z0, lv->z0), x1 = std::max(x1, lv->x0 + lv->w * 2), z1 = std::max(z1, lv->z0 + lv->h * 2);
+    if (x0 >= x1) return nullptr;
+    constexpr int kMargin = 24;
+    x0 = (x0 - kMargin) & ~1, z0 = (z0 - kMargin) & ~1, x1 += kMargin, z1 += kMargin;
+    auto f = std::make_shared<Field>();
+    f->x0 = x0, f->z0 = z0, f->w = (x1 - x0 + 1) / 2, f->h = (z1 - z0 + 1) / 2, f->key = key;
+    if (f->w <= 0 || f->h <= 0 || static_cast<int64_t>(f->w) * f->h > 4000000) return nullptr;
+    const size_t n = static_cast<size_t>(f->w) * f->h;
+    constexpr float kNone = -1e9f, kGone = -2e9f;
+    std::vector<float> cut(n, kNone), ref(n, kNone);
+    const auto each = [&](const halls::DetailLevel& lv, const auto& fn) {
+        for (int iz = 0; iz < lv.h; ++iz)
+            for (int ix = 0; ix < lv.w; ++ix) {
+                const uint16_t top = lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2 + 1];
+                if (top == 0xffffu) continue;
+                const int gx = (lv.x0 + ix * 2 - x0) / 2, gz = (lv.z0 + iz * 2 - z0) / 2;
+                if (gx < 0 || gz < 0 || gx >= f->w || gz >= f->h) continue;
+                fn(static_cast<size_t>(gz) * f->w + gx, static_cast<float>(top));
+            }
+    };
+    // nearest-first fill of `into` from the cells set in it (four ways)
+    const auto spread = [&](std::vector<float>& into) {
+        std::vector<uint32_t> line;
+        line.reserve(n);
+        for (size_t i = 0; i < n; ++i)
+            if (into[i] != kNone) line.push_back(static_cast<uint32_t>(i));
+        for (size_t at = 0; at < line.size(); ++at) {
+            const uint32_t i = line[at];
+            const int ix = static_cast<int>(i % f->w), iz = static_cast<int>(i / f->w);
+            const float v = into[i];
+            if (ix > 0 && into[i - 1] == kNone) into[i - 1] = v, line.push_back(i - 1);
+            if (ix + 1 < f->w && into[i + 1] == kNone) into[i + 1] = v, line.push_back(i + 1);
+            if (iz > 0 && into[i - f->w] == kNone) into[i - f->w] = v, line.push_back(i - f->w);
+            if (iz + 1 < f->h && into[i + f->w] == kNone) into[i + f->w] = v, line.push_back(i + f->w);
+        }
+    };
+    bool any = false;
+    each(*levels[static_cast<size_t>(shown)], [&](size_t i, float top) { cut[i] = std::max(cut[i], top), any = true; });
+    if (!any) return nullptr;
+    ref = cut;
+    spread(ref);
+    std::vector<float> other(n, kNone);
+    for (size_t l = 0; l < levels.size(); ++l) {
+        if (static_cast<int>(l) == shown || !levels[l] || levels[l]->w <= 0) continue;
+        each(*levels[l], [&](size_t i, float top) {
+            if (cut[i] != kNone) return;
+            if (other[i] == kNone || std::fabs(top - ref[i]) < std::fabs(other[i] - ref[i])) other[i] = top;
+        });
+    }
+    for (size_t i = 0; i < n; ++i)
+        if (cut[i] == kNone && other[i] != kNone) cut[i] = other[i];
+    // Past g_shell metres from any floor the rock goes altogether: cut at the nearest room's height it stood round
+    // the rooms as one red cap from wall to wall (the halls' shell stone; seen from 400 m, 2026-11-29). The rooms
+    // keep their walls; between them is the dark.
+    std::vector<uint8_t> floorHere(n, 0);
+    for (size_t i = 0; i < n; ++i) floorHere[i] = cut[i] != kNone;
+    spread(cut);
+    if (g_shell > 0.0f) {
+        const int reach = std::max(1, static_cast<int>(g_shell * 0.5f + 0.5f));
+        std::vector<uint8_t> nearFloor(n, 0);
+        for (int iz = 0; iz < f->h; ++iz)
+            for (int ix = 0; ix < f->w; ++ix) {
+                if (!floorHere[static_cast<size_t>(iz) * f->w + ix]) continue;
+                for (int dz = -reach; dz <= reach; ++dz)
+                    for (int dx = -reach; dx <= reach; ++dx) {
+                        const int jx = ix + dx, jz = iz + dz;
+                        if (jx >= 0 && jz >= 0 && jx < f->w && jz < f->h) nearFloor[static_cast<size_t>(jz) * f->w + jx] = 1;
+                    }
+            }
+        f->shell.assign(n, 0);
+        for (size_t i = 0; i < n; ++i)
+            if (!nearFloor[i]) f->shell[i] = 1;
+    }
+    f->low = 1e9f, f->high = -1e9f;
+    for (size_t i = 0; i < n; ++i) {
+        float& c = cut[i];
+        if (!f->shell.empty() && f->shell[i]) {
+            if (g_shellMat) { c -= 0.5f; continue; } // (ground just under the floors round it)
+            c = kGone;
+            continue;
+        }
+        c += g_over, f->low = std::min(f->low, c), f->high = std::max(f->high, c);
+    }
+    for (float& c : cut)
+        if (c == kGone) c = f->low - g_over - 60.0f; // (everything from 60 m under the lowest floor up)
+    if (!g_shellMat) f->shell.clear();
+    f->cut = std::move(cut);
+    return f;
+}
+// Once a frame from the view's draw (DrawInner): the dungeon's floors and the one shown; none: no cut
+void Want(int dungeon, int shown, const std::vector<const halls::DetailLevel*>& levels) {
+    g_wantedNow = true;
+    if (!g_ready || !g_want || g_cutMode != 1) { Set(nullptr); return; }
+    const uint64_t key = (static_cast<uint64_t>(dungeon + 1) << 32) | (static_cast<uint64_t>(static_cast<int>(g_shell) & 0xff) << 24) | (static_cast<uint64_t>(g_shellMat & 0xff) << 48) | (static_cast<uint64_t>(shown + 1) << 8) | static_cast<uint64_t>(static_cast<int>(g_over * 4.0f) & 0xff);
+    if (const auto now = Now(); now && now->key == key) return;
+    Set(Build(levels, shown, key));
+    if (g_log) {
+        const auto f = Now();
+        if (f) g_log("Live view: cut by rooms: dungeon %d floor %d, field %d x %d cells at %d %d, cut heights %.1f..%.1f", dungeon, shown + 1, f->w, f->h, f->x0, f->z0, f->low, f->high);
+        else g_log("Live view: cut by rooms: no field for dungeon %d floor %d", dungeon, shown + 1);
+    }
+}
+// (the game's own summary of a staged brick, worked out again for the changed samples: Codex's trial, as it stood)
+uint64_t Summarize(const uint16_t* raw, uint64_t original, unsigned level) {
+    bool full = true;
+    unsigned types = 0;
+    for (int z = 1; z < 9; ++z)
+        for (int y = 1; y < 9; ++y)
+            for (int x = 1; x < 9; ++x) {
+                const uint16_t v = raw[x + y * 10 + z * 100];
+                const unsigned m = v & 255u, d = v >> 8;
+                if (m == 0 || (m < 128 && d != 255)) full = false;
+                if (m != 0 && (m >= 128 || d != 0)) types |= m >= 128 ? 2u : 1u;
+            }
+    uint64_t result = original & ~(uint64_t(0x1ff) << 32);
+    result |= uint64_t(types) << 32;
+    if (full) result |= uint64_t(1) << 40;
+    if (level < 6 && (original & (uint64_t(2) << 40))) result |= uint64_t(3) << 32;
+    return result;
+}
+constexpr float kOut = 192.0f;
+uint64_t FilterBy(const Field* f, uint8_t* tree, const uint32_t* grid, unsigned level, uint16_t* out, uint64_t result) {
+    __try {
+        float origin[3];
+        std::memcpy(origin, tree + 0x118, sizeof(origin));
+        if (!std::isfinite(origin[0] + origin[1] + origin[2])) return result;
+        const float spacing = 32.0f / static_cast<float>(1u << level);
+        const float first[3] = {origin[0] + (static_cast<float>(grid[0]) * 6.0f - 1.5f) * spacing, origin[1] + (static_cast<float>(grid[1]) * 6.0f - 1.5f) * spacing,
+                                origin[2] + (static_cast<float>(grid[2]) * 6.0f - 1.5f) * spacing};
+        const float span = 9.0f * spacing;
+        // (off the field, or wholly under the lowest cut: as it is)
+        // (the field's edge cells go on kOut metres past it: the rock round the dungeon's box stood as a red cliff to
+        // the near plane's height, seen tilted from 200 m, 2026-11-29)
+        if (first[0] + span < static_cast<float>(f->x0) - kOut || first[0] > static_cast<float>(f->x0 + f->w * 2) + kOut || first[2] + span < static_cast<float>(f->z0) - kOut || first[2] > static_cast<float>(f->z0 + f->h * 2) + kOut ||
+            first[1] + span <= f->low - g_over - (g_shell > 0.0f ? (g_shellMat ? 46.0f : 60.0f) : 0.0f))
+            return result;
+        unsigned removed = 0;
+        for (int z = 0; z < 10; ++z) {
+            const float wz = first[2] + z * spacing;
+            if (wz < static_cast<float>(f->z0) - kOut || wz > static_cast<float>(f->z0 + f->h * 2) + kOut) continue;
+            const int iz = std::max(0, std::min(f->h - 1, static_cast<int>(std::floor((wz - static_cast<float>(f->z0)) * 0.5f))));
+            for (int x = 0; x < 10; ++x) {
+                const float wx = first[0] + x * spacing;
+                if (wx < static_cast<float>(f->x0) - kOut || wx > static_cast<float>(f->x0 + f->w * 2) + kOut) continue;
+                const int ix = std::max(0, std::min(f->w - 1, static_cast<int>(std::floor((wx - static_cast<float>(f->x0)) * 0.5f))));
+                const float cut = f->cut[static_cast<size_t>(iz) * f->w + ix];
+                const bool paint = !f->shell.empty() && f->shell[static_cast<size_t>(iz) * f->w + ix];
+                for (int y = 0; y < 10; ++y) {
+                    const float sy = first[1] + y * spacing;
+                    uint16_t& v = out[x + y * 10 + z * 100];
+                    if (sy <= cut) {
+                        // (the shell's top: the dark stone, its density kept)
+                        if (paint && v && sy > cut - 40.0f - spacing && (v & 0xffu) != static_cast<unsigned>(g_shellMat)) v = static_cast<uint16_t>((v & 0xff00u) | static_cast<unsigned>(g_shellMat)), ++removed;
+                        continue;
+                    }
+                    if (v) v = 0, ++removed;
+                }
+            }
+        }
+        if (!removed) return result;
+        g_jobs.fetch_add(1), g_removed.fetch_add(removed);
+        if (g_logJobs.load() > 0 && g_log) {
+            g_logJobs.fetch_sub(1);
+            g_log("Live view: cut by rooms: staged level %u at %.1f %.1f %.1f (origin %.1f %.1f %.1f), %u samples left out", level, first[0], first[1], first[2], origin[0], origin[1], origin[2], removed);
+        }
+        return Summarize(out, result, level);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_ready = false;
+        return result;
+    }
+}
+uint64_t RawDetour(uint8_t* tree, const uint32_t* grid, unsigned level, uint16_t* out) {
+    // (the lease first, and held over the game's own call: this runs on the game's worker threads, and a generation
+    // freed while one of them was inside the call came back to code that was gone: the game died 5 s after a hot
+    // reload, twice on 2026-12-03, faulting in "unknown module")
+    greeneye::Lease lease;
+    const uint64_t result = g_rawNext(tree, grid, level, out);
+    if (!lease || !g_ready || g_leaving.load()) return result;
+    if (!out || !grid || level > 6 || !(result & (uint64_t(4) << 40))) return result;
+    const auto f = Now();
+    return f ? FilterBy(f.get(), tree, grid, level, out, result) : result;
+}
+// The boxes to stage again: what the field before and the field now cover, round the view's middle first
+struct Tile { float lo[3], hi[3]; };
+struct TreeState {
+    uint8_t* tree = nullptr;
+    uint64_t rev = 0;
+    std::vector<Tile> todo, done; // (done: marked under the field now: staged again when it goes)
+    std::shared_ptr<const Field> was;
+};
+TreeState g_trees[4];
+std::atomic<float> g_midX{0.0f}, g_midZ{0.0f}, g_midReach{150.0f};
+void TilesOf(const Field& f, std::vector<Tile>& into) {
+    constexpr float kTile = 48.0f;
+    const float under = g_shell > 0.0f ? (g_shellMat ? 52.0f : 66.0f) : 6.0f;
+    for (float z = static_cast<float>(f.z0) - 192.0f; z < static_cast<float>(f.z0 + f.h * 2) + 192.0f; z += kTile)
+        for (float x = static_cast<float>(f.x0) - 192.0f; x < static_cast<float>(f.x0 + f.w * 2) + 192.0f; x += kTile)
+            into.push_back(Tile{{x, f.low - g_over - under, z}, {x + kTile, f.high + 10.0f, z + kTile}});
+}
+void MarkInner(uint8_t* tree, const Tile* tiles, uint32_t count) {
+    struct alignas(16) Box { float lo[4], hi[4]; };
+    struct Span { Box* data; uint64_t count; };
+    float origin[3];
+    std::memcpy(origin, tree + 0x118, sizeof(origin));
+    Box boxes[4];
+    count = std::min<uint32_t>(count, 4);
+    for (uint32_t i = 0; i < count; ++i)
+        boxes[i] = Box{{tiles[i].lo[0] - origin[0], tiles[i].lo[1] - origin[1], tiles[i].lo[2] - origin[2], 0.0f}, {tiles[i].hi[0] - origin[0], tiles[i].hi[1] - origin[1], tiles[i].hi[2] - origin[2], 0.0f}};
+    Span span{boxes, count};
+    g_dirty(tree + 0x180, tree, &span);
+    g_marked.fetch_add(count);
+}
+bool Mark(uint8_t* tree, const Tile* tiles, uint32_t count) {
+    __try {
+        uint32_t pending = 1;
+        std::memcpy(&pending, tree + 0x130, sizeof(pending));
+        if (pending != 0 || !*reinterpret_cast<void**>(tree + 0x20)) return false; // (its own queue first, as the game's own intake)
+        MarkInner(tree, tiles, count);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_ready = false;
+        return false;
+    }
+}
+// From the brick tree's update (BrickFocusDetour), before the game's own: the view's own tree only (main: the one
+// whose focus the view moves)
+void OnUpdate(uint8_t* tree, bool main) {
+    if (!g_ready || !g_dirty || !tree || !main) return;
+    TreeState* s = nullptr;
+    for (auto& it : g_trees)
+        if (it.tree == tree) { s = &it; break; }
+    if (!s)
+        for (auto& it : g_trees)
+            if (!it.tree) { s = &it, it.tree = tree; break; }
+    if (!s) return;
+    if (const uint64_t rev = g_rev.load(); rev != s->rev) {
+        s->rev = rev;
+        // what was marked under the field before goes back first, then the field now
+        std::vector<Tile> next = std::move(s->done);
+        s->done.clear();
+        const auto f = Now();
+        if (f) TilesOf(*f, next);
+        s->todo = std::move(next), s->was = f;
+    }
+    if (s->todo.empty()) return;
+    // the tile nearest the view's middle, if within what it shows (the rest wait until the view comes near; with no
+    // field left: all of them, nearest first)
+    const float mx = g_midX.load(), mz = g_midZ.load(), reach = s->was ? g_midReach.load() : 1e9f;
+    size_t best = s->todo.size();
+    float bestD = 1e30f;
+    for (size_t i = 0; i < s->todo.size(); ++i) {
+        const Tile& t = s->todo[i];
+        const float dx = std::max(0.0f, std::max(t.lo[0] - mx, mx - t.hi[0])), dz = std::max(0.0f, std::max(t.lo[2] - mz, mz - t.hi[2])), d = dx * dx + dz * dz;
+        if (d < bestD) bestD = d, best = i;
+    }
+    if (best >= s->todo.size() || bestD > reach * reach) return;
+    const Tile tile = s->todo[best];
+    if (!Mark(tree, &tile, 1)) return;
+    s->todo.erase(s->todo.begin() + static_cast<std::ptrdiff_t>(best));
+    if (s->was) s->done.push_back(tile);
+}
+bool Install(const GreeneyeHost* h, uint8_t* exe) {
+    static const uint8_t kRaw[24] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56};
+    static const uint8_t kDirty[24] = {0x4c, 0x8b, 0xdc, 0x57, 0x41, 0x54, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00, 0x41, 0x8b, 0x40, 0x08, 0x48, 0x8b, 0xfa, 0x4c, 0x8b, 0xe1, 0x85};
+    static const uint32_t kCalls[11] = {0x59185, 0x5926b, 0x596e2, 0x59712, 0x59740, 0x5976e, 0x5979c, 0x597c9, 0x597fa, 0x5982b, 0x5cd62};
+    constexpr uint32_t kRawAt = 0x5aad0, kDirtyAt = 0x58a40;
+    bool ok = false;
+    __try {
+        ok = std::memcmp(exe + kRawAt, kRaw, sizeof(kRaw)) == 0 && std::memcmp(exe + kDirtyAt, kDirty, sizeof(kDirty)) == 0;
+        // (the eleven calls: all still the game's own, or all led elsewhere already by a generation before this one,
+        // whose detour the loader chains to this one's)
+        int own = 0;
+        for (const uint32_t at : kCalls) {
+            int32_t rel = 0;
+            std::memcpy(&rel, exe + at + 1, sizeof(rel));
+            ok = ok && exe[at] == 0xe8;
+            own += static_cast<int64_t>(at) + 5 + rel == static_cast<int64_t>(kRawAt);
+        }
+        ok = ok && (own == 11 || own == 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    if (!ok) {
+        // (a reload: the calls already lead to the generation before's detour, which hands on to this one's)
+        return false;
+    }
+    g_dirty = reinterpret_cast<DirtyFn>(exe + kDirtyAt);
+    for (const uint32_t at : kCalls) {
+        void* next = h->redirectCall(exe + at, reinterpret_cast<void*>(&RawDetour));
+        if (!next) return false;
+        g_rawNext = reinterpret_cast<RawFn>(next);
+    }
+    g_ready = true;
+    return true;
+}
+} // namespace room_cut
+bool BrickFocusWanted() {
+    greeneye::Lease lease;
+    return lease && g_on && g_focusMove && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+}
+void* BrickFocusDetour(void* a, void* tree, uint8_t* params) {
+    greeneye::Lease held; // (over the game's own call too: see RawDetour)
+    const bool wanted = params && BrickFocusWanted();
+    if (wanted) BrickFocusMove(params);
+    {
+        greeneye::Lease lease;
+        if (lease && !g_leaving.load()) {
+            // (with the view off the field goes, and what it left out is staged again)
+            if (!g_on || GetTickCount64() - g_focusTick.load() > 1000) room_cut::Set(nullptr);
+            bool main = wanted;
+            if (!main && params && room_cut::g_ready) { // (the view off: the tree whose focus is by the view's last middle)
+                int64_t at[3];
+                std::memcpy(at, params, sizeof(at));
+                const float fx = static_cast<float>(at[0] / 4294967296.0), fz = static_cast<float>(at[2] / 4294967296.0);
+                main = std::fabs(fx - room_cut::g_midX.load()) < 600.0f && std::fabs(fz - room_cut::g_midZ.load()) < 600.0f;
+            }
+            room_cut::OnUpdate(static_cast<uint8_t*>(tree), main);
+        }
+    }
+    return g_brickFocusNext(a, tree, params);
+}
+// (dev, 2026-11-29) The culling pass's sub-views as the renderer describes them (exe + 0xadf00 fills
+// keen::GpuCulling2SubViewConstants from records of 0x150 bytes: + 0x60 minObjectSize, + 0xb8 the exclusion circle
+// (three floats, used if + 0xc4), + 0xc8 the inclusion circle (if + 0xd4), + 0x140.. flags; the call at exe + 0xaedcf
+// is made once a sub-view, record in rdx). g_cullTry bits: 1 no exclusion circle, 2 no inclusion circle, 4 no least size.
+using CullViewFn = void* (*)(void*, uint8_t*, void*, void*);
+CullViewFn g_cullViewNext = nullptr;
+int g_cullTry = 0, g_cullSeen = 0;
+float g_cullLog[4][8] = {};
+uint8_t g_cullFlags[4][8] = {};
+void CullViewNote(uint8_t* v) {
+    __try {
+        static int s_i = 0;
+        const int i = s_i++ & 3;
+        std::memcpy(&g_cullLog[i][0], v + 0x60, 4);
+        std::memcpy(&g_cullLog[i][1], v + 0xb8, 12);
+        std::memcpy(&g_cullLog[i][4], v + 0xc8, 12);
+        g_cullFlags[i][0] = v[0xc4], g_cullFlags[i][1] = v[0xd4], g_cullFlags[i][2] = v[0x130];
+        std::memcpy(&g_cullFlags[i][3], v + 0x140, 5);
+        ++g_cullSeen;
+        if (g_cullTry & 1) v[0xc4] = 0;
+        if (g_cullTry & 2) v[0xd4] = 0;
+        if (g_cullTry & 4) std::memset(v + 0x60, 0, 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+bool CullViewWanted() {
+    greeneye::Lease lease;
+    return lease && g_on && !g_leaving.load();
+}
+void* CullViewDetour(void* out, uint8_t* view, void* c, void* d) {
+    if (view && CullViewWanted()) CullViewNote(view);
+    return g_cullViewNext(out, view, c, d);
+}
+// The terrain mesher's focus: the renderer calls the mesher's update (exe + 0x1e6760 (mesher, focus, parameters), at
+// exe + 0x12c8bf, mesher = view state + 0x978) with a 32.32 fixed position the mesher keeps as floats at + 0x3b0 and
+// splits its nodes by their distance from (exe + 0x1e7220): full detail only near it. While the view is on the focus
+// handed over is the floor looked at (a copy: the renderer's own position is left as it is).
+using MesherFn = void* (*)(void*, const int64_t*, void*, void*);
+MesherFn g_mesherNext = nullptr;
+int g_mesherFocus = 1, g_mesherDone = 0; // (dev op "live mesher 0|1": the focus the game hands over is your feet; the view's middle instead)
+double g_mesherGiven[3] = {};
+bool MesherFocusCopy(const int64_t* given, int64_t* mine) {
+    __try {
+        const int64_t want[3] = {g_focusAt[0].load(), g_focusAt[1].load(), g_focusAt[2].load()};
+        constexpr int64_t kNear = 400LL << 32;
+        for (int k = 0; k < 3; ++k) {
+            g_mesherGiven[k] = static_cast<double>(given[k]) / 4294967296.0;
+            if (given[k] - want[k] > kNear || want[k] - given[k] > kNear) return false;
+        }
+        std::memcpy(mine, want, sizeof(want));
+        ++g_mesherDone;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool MesherFocusWanted() {
+    greeneye::Lease lease;
+    return lease && g_on && g_mesherFocus && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+}
+// (the update's third argument: 0x28 bytes the mesher keeps at + 0xc478; its first 24 a 32.32 fixed position too)
+double g_mesherParam[5] = {};
+float g_mesherRaw[10] = {};
+float g_mesherSet[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}; // (dev op "live mset <i> <v>": the i-th float of the block, under 0: as it is)
+int g_mesherParamDone = 0;
+float g_mesherReach = 60.0f; // (dev op "live mreach <m>")
+bool MesherParamCopy(const void* given, int64_t* mine) {
+    __try {
+        std::memcpy(mine, given, 0x28);
+        double d[3], len = 0.0;
+        for (int k = 0; k < 3; ++k) g_mesherParam[k] = static_cast<double>(mine[k]) / 4294967296.0, d[k] = static_cast<double>(mine[k] - g_focusAt[k].load()) / 4294967296.0, len += d[k] * d[k];
+        std::memcpy(&g_mesherParam[3], mine + 3, 16);
+        std::memcpy(g_mesherRaw, given, 0x28);
+        len = std::sqrt(len);
+        if (!(len > g_mesherReach) || len > 400.0) return false;
+        for (int k = 0; k < 3; ++k) mine[k] = g_focusAt[k].load() + static_cast<int64_t>(d[k] / len * g_mesherReach * 4294967296.0);
+        ++g_mesherParamDone;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool MesherViewOn() {
+    greeneye::Lease lease;
+    return lease && g_on && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+}
+void* MesherDetour(void* mesher, const int64_t* focus, void* params, void* d) {
+    static int64_t s_mine[3], s_param[5]; // (the render thread's alone)
+    if (focus && params && MesherViewOn()) {
+        if ((g_mesherFocus & 1) && MesherFocusCopy(focus, s_mine)) focus = s_mine;
+        if (MesherParamCopy(params, s_param) && (g_mesherFocus & 2)) params = s_param;
+        bool any = false;
+        for (int i = 0; i < 10; ++i) any |= g_mesherSet[i] >= 0.0f;
+        if (any) {
+            if (params != s_param) std::memcpy(s_param, params, 0x28);
+            for (int i = 0; i < 10; ++i)
+                if (g_mesherSet[i] >= 0.0f) std::memcpy(reinterpret_cast<uint8_t*>(s_param) + i * 4, &g_mesherSet[i], 4);
+            params = s_param;
+        }
+    }
+    return g_mesherNext(mesher, focus, params, d);
+}
+// (try, 2026-11-29) The culling pass's "mainViewCameraPosition" (keen::GpuCulling2ShaderParameters + 4112): taken in
+// exe + 0xadf00 from its view record (r15) + 0x1a8, three 32.32 fixed numbers, right after the call at exe + 0xaec81.
+// What is drawn at which detail goes by the distance from it; pulled 85 m up, the rooms' full-detail pieces are out
+// of their range. g_lodDist: the position handed on is no farther than this from the floor looked at (0: as it is).
+float g_lodDist = 0.0f; // (dev op "live lod <m>"; off: at 60 it changed nothing seen at 96 m, 2026-11-29)
+int g_lodDone = 0;
+void CullCameraFix(uint8_t* record) {
+    greeneye::Lease lease;
+    if (!lease || !g_on || g_lodDist <= 0.0f || !record || g_leaving.load() || GetTickCount64() - g_focusTick.load() > 300) return;
+    int64_t at[3];
+    std::memcpy(at, record + 0x1a8, sizeof(at)); // (the renderer's own stack: readable)
+    double d[3], len = 0.0;
+    for (int k = 0; k < 3; ++k) d[k] = static_cast<double>(at[k] - g_focusAt[k].load()) / 4294967296.0, len += d[k] * d[k];
+    len = std::sqrt(len);
+    if (!(len > g_lodDist) || len > 400.0) return; // (near enough, or not this view at all)
+    for (int k = 0; k < 3; ++k) at[k] = g_focusAt[k].load() + static_cast<int64_t>(d[k] / len * g_lodDist * 4294967296.0);
+    std::memcpy(record + 0x1a8, at, sizeof(at));
+    ++g_lodDone;
+}
+uint8_t* CullCameraStub(void* next) {
+    static const uint8_t kCode[] = {0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0xf3, 0x0f, 0x11, 0x54, 0x24, 0x18, 0x48, 0x83, 0xec,
+                                    0x28, 0x49, 0x8b, 0xcf, 0xff, 0x15, 0x1a, 0x00, 0x00, 0x00, 0x48, 0x83, 0xc4, 0x28, 0x48, 0x8b, 0x4c, 0x24, 0x08,
+                                    0x48, 0x8b, 0x54, 0x24, 0x10, 0xf3, 0x0f, 0x10, 0x54, 0x24, 0x18, 0xff, 0x25, 0x08, 0x00, 0x00, 0x00};
+    static_assert(sizeof(kCode) == 55, "the two pointers follow at +55 and +63");
+    auto* stub = static_cast<uint8_t*>(VirtualAlloc(nullptr, 96, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!stub) return nullptr;
+    std::memcpy(stub, kCode, sizeof(kCode));
+    void* fix = reinterpret_cast<void*>(&CullCameraFix);
+    std::memcpy(stub + 55, &fix, sizeof(fix));
+    std::memcpy(stub + 63, &next, sizeof(next));
+    FlushInstructionCache(GetCurrentProcess(), stub, 96);
+    return stub; // (never freed: a frame may be in it as the mod reloads)
+}
+void* g_cullCameraNext = nullptr;
+const uint32_t* RenderProjPrepare(float* out, const uint32_t* desc) {
+    greeneye::Lease lease;
+    if (lease && g_on && g_cutMode == 1 && out && desc && g_levelDesc && g_renderProjNext && !g_leaving.load()) {
+        if (LevelDescription(desc, g_levelDesc)) {
+            ++g_levelDone;
+            return g_levelDesc;
+        }
+        ++g_levelNo;
+    }
+    return desc;
+}
+// mov [rsp + 8], rcx; sub rsp, 28h; call [prepare]; add rsp, 28h; mov rcx, [rsp + 8]; mov rdx, rax; jmp [next]; prepare; next
+uint8_t* RenderProjStub(void* next) {
+    static const uint8_t kCode[] = {0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x83, 0xec, 0x28, 0xff, 0x15, 0x12, 0x00, 0x00, 0x00, 0x48, 0x83,
+                                    0xc4, 0x28, 0x48, 0x8b, 0x4c, 0x24, 0x08, 0x48, 0x8b, 0xd0, 0xff, 0x25, 0x08, 0x00, 0x00, 0x00};
+    static_assert(sizeof(kCode) == 33, "the two pointers follow at +33 and +41");
+    auto* stub = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!stub) return nullptr;
+    std::memcpy(stub, kCode, sizeof(kCode));
+    void* prepare = reinterpret_cast<void*>(&RenderProjPrepare);
+    std::memcpy(stub + 33, &prepare, sizeof(prepare));
+    std::memcpy(stub + 41, &next, sizeof(next));
+    FlushInstructionCache(GetCurrentProcess(), stub, 64);
+    return stub; // (never freed: a frame may be in it as the mod reloads)
+}
+// The same build at exe + 0x1be9fc (the frame's camera as the game client keeps it): the voxel ("brick") shading works
+// pixels back to places with an inverse made from a projection of its own; with only the renderer's clipped, walls came
+// out plain-coloured and unlit (seen 2026-11-27). Both get the same plane.
+constexpr bool kFrameProjHook = false;
+RenderProjFn g_frameProjNext = nullptr;
+int g_frameDone = 0;
+bool g_frameCut = true; // (dev op "live framecut 0|1")
+void* FrameProjDetour(float* out, const uint32_t* desc) {
+    greeneye::Lease lease;
+    void* r = g_frameProjNext(out, desc);
+    if (lease && g_on && g_cutMode == 1 && g_frameCut && out && desc && !g_leaving.load() && LevelProjection(out, desc)) ++g_frameDone;
+    return r;
+}
+void* ProjDetour0(float* out, float angle, float aspect, float nearZ, float farZ) {
+    greeneye::Lease lease;
+    void* r = g_projNext[0](out, angle, aspect, nearZ, farZ);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
+    return r;
+}
+void* ProjDetour1(float* out, float angle, float aspect, float nearZ, float farZ) {
+    greeneye::Lease lease;
+    void* r = g_projNext[1](out, angle, aspect, nearZ, farZ);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
+    return r;
+}
+// (the third caller, exe + 0x861261: the one each frame goes through; the other two were never called while playing,
+// 2026-11-27)
+void* ProjDetour2(float* out, float angle, float aspect, float nearZ, float farZ) {
+    greeneye::Lease lease;
+    void* r = g_projNext[2](out, angle, aspect, nearZ, farZ);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
+    return r;
+}
+bool g_nearSet = false;
+float g_nearSeen = 0.0f, g_projSeen[16] = {}; // (dev: what the camera's near distance held before the write; the projection drawn with)
+int g_nearWrites = 0;
+constexpr float kGameNear = 0.01f;
+// The near and far distances everything is drawn with are the client's own (+0x46a8f0 and +0x46a8f4: 0.01 and 10,000,
+// set at exe + 0x84413e as the client is made; exe + 0x8607f0 copies them into the camera each frame, which is why a
+// write to the camera's copy never held). The cut writes the client's.
+uint8_t* g_client = nullptr;
+bool g_clientNearSet = false;
+void SetClientNear(uint8_t* client, bool on) {
+    __try {
+        float nearNow = 0.0f, farNow = 0.0f;
+        std::memcpy(&nearNow, client + 0x46a8f0, sizeof(nearNow));
+        std::memcpy(&farNow, client + 0x46a8f4, sizeof(farNow));
+        g_nearSeen = nearNow;
+        if (farNow != 10000.0f) return; // (not the layout this was read from: left alone)
+        if (on && g_cutMode == 1 && g_trueNear && !g_leaving.load()) {
+            const float want = g_trueNearWant.load();
+            const float n = want > 0.02f ? want : kGameNear;
+            if (n != nearNow) {
+                g_trueNearGiven[1].store(g_trueNearGiven[0].load());
+                g_trueNearGiven[0].store(n);
+                std::memcpy(client + 0x46a8f0, &n, sizeof(n));
+                ++g_nearWrites;
+            }
+            g_clientNearSet = n != kGameNear;
+        } else if (on && g_cut > 0.0f && !g_leaving.load()) {
+            // The slice stands square to the view, so over you it passes cut / sin(tilt) up and it meets the floor
+            // cut / cos(tilt) in front of you. Set by the tilt: 2.6 m over your feet (a room's ceiling goes), but never
+            // nearer than 3 m of floor in front of you. From 41 degrees down that is a clean cut over your head; with
+            // the camera flatter the ceiling stays (tilt the view down to see in).
+            float cut = g_cut;
+            if (g_viewOk) {
+                const float s = std::max(0.05f, std::min(1.0f, -g_viewNow[6])), c = std::sqrt(std::max(0.0f, 1.0f - s * s));
+                // (tilted away from overhead, the slice would run into the floor in front of you: seen at 60 degrees from
+                // 50 m, the near half of the floor gone, 2026-11-27. It stays clear of the floor out to the bottom of
+                // the screen, some 0.75 of the camera's distance, so roofs come back as the view tilts.)
+                cut = std::max(2.6f * s, 0.75f * g_dist * c);
+                // ("walls are an issue when the angle is changing ... make it so the focal point can't ever be blocked
+                // but other walls show?", the user, 2026-11-27. The second style: the slice stands just short of the
+                // view's middle whatever the tilt, so nothing ever stands between the camera and that spot; tilted, it
+                // takes the floor on the camera's side of the middle too. End goes through both, then none.)
+                if (g_cutStyle == 1) cut = std::max(1.5f, 2.6f * s);
+            }
+            const float n = std::max(kGameNear, g_dist - cut);
+            std::memcpy(client + 0x46a8f0, &n, sizeof(n));
+            g_clientNearSet = true;
+            ++g_nearWrites;
+        } else if (g_clientNearSet) {
+            std::memcpy(client + 0x46a8f0, &kGameNear, sizeof(kGameNear));
+            g_clientNearSet = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_cut = 0.0f;
+    }
+}
+// The action bar (the hotbar) off while the view is up: the game's own option. The settings the UI works on sit in the
+// UI state (*(G + 0xd0)) at +0x33cf0, valid while +0x340e8 is set (the settings menu and the pause menu's Hide HUD
+// button use them so: decomp settingsui 0bd44f0, minimap 0cd5690); their GameplaySettings begin at +0x2a8 (hideHUD is
+// the byte the Hide HUD button flips, +0x2d0): actionBarVisibility at +0x2d2 (0 always, 1 when needed, 2 never). The
+// byte is held at "never" while the view is up and its own value put back after; the game's apply / save call
+// (exe + 0xd75fd0) is not made, so nothing is written to the options file.
+// The settings block moved with the UI state's 2026-12-01 band (+0x640: 0x33cf0 -> 0x34330, its valid flag 0x33aa8 ->
+// 0x340e8; 38 matching uses in paired functions). The reflected GameplaySettings kept hideHUD..compass at +0x28..+0x2b;
+// pc::machine::GraphicsSettings lost a field (nvidiaReflexDefaultOff), so renderPreferences moved 0x90 -> 0x8c and
+// brightness +0xd4 -> +0xd0 (assuming the machine settings still start at +0x38). machine::Settings shrank by 4 too, so
+// +0x2a8 (the user settings after it) is unproven on this build: the byte checks below keep a wrong layout untouched.
+constexpr size_t kUiSettings = 0x34330, kBrightness = 0xd0;
+int g_barKept = -1; // the action bar's own setting while the view holds it at "never" (-1: not held)
+// Set as this generation of the mod is about to go: nothing of the game's is held from then on. (Leave() runs beside
+// the UI thread: without this the view's own frame took the action bar again right after Leave had put it back, and the
+// next generation then kept "never" as the player's own setting: the hotbar stayed gone with the view off, 2026-11-27.)
+bool g_hideBar = true;
+void SetBar(bool on) {
+    __try {
+        uint8_t* ui = UiState();
+        if (!ui || *reinterpret_cast<uint64_t*>(ui + 0x340e8) == 0) return;
+        uint8_t* gp = ui + kUiSettings + 0x2a8;
+        if (gp[0x28] > 1 || gp[0x29] > 2 || gp[0x2a] > 2 || gp[0x2b] > 2) return; // (not the layout this was read from)
+        if (on && g_hideBar && !g_leaving.load()) {
+            if (g_barKept < 0) g_barKept = gp[0x2a];
+            gp[0x2a] = 2;
+        } else if (g_barKept >= 0) {
+            gp[0x2a] = static_cast<uint8_t>(g_barKept);
+            g_barKept = -1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_hideBar = false;
+    }
+}
+void BarFix(int v) {
+    __try {
+        uint8_t* ui = UiState();
+        if (ui && *reinterpret_cast<uint64_t*>(ui + 0x340e8) != 0 && v >= 0 && v <= 2) ui[kUiSettings + 0x2a8 + 0x2a] = static_cast<uint8_t>(v);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// The picture brighter while the view is up: the cut opens rooms the game lights as closed rooms, near black from above.
+// The game's own Brightness option (machine settings at +0x38 of the same settings, GraphicsSettings +4,
+// RenderPreferences +0x90: sharpness, bloomStrength, brightness; so +0xd4, 0 as the game ships it) is raised by
+// g_bright and put back after, as the action bar's option is.
+float g_bright = 0.0f, g_brightKept = 0.0f; // (off: at noon neither 0.6 nor 2 changed the picture; the dawn "improvement" was the hour, 2026-11-27)
+bool g_brightHeld = false;
+void SetBright(bool on) {
+    __try {
+        uint8_t* ui = UiState();
+        if (!ui || *reinterpret_cast<uint64_t*>(ui + 0x340e8) == 0) return;
+        float* b = reinterpret_cast<float*>(ui + kUiSettings + kBrightness);
+        if (on && g_bright != 0.0f && g_cutMode != 0 && !g_leaving.load()) {
+            if (!g_brightHeld) {
+                if (!std::isfinite(*b) || std::fabs(*b) > 2.0f) return; // (not the layout this was read from)
+                g_brightKept = *b, g_brightHeld = true;
+            }
+            *b = g_brightKept + g_bright;
+        } else if (g_brightHeld) {
+            *b = g_brightKept;
+            g_brightHeld = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_bright = 0.0f;
+    }
+}
+// Before this generation of the mod goes (a hot reload): the view off and the game's own near distance back. Left set,
+// the game's own camera would draw nothing nearer than the cut.
+void UnhookRawImport();
+void FillLights(bool on, float fx, float feetY, float fz);
+void LightReach(uint8_t* uiClient, bool raise);
+void Features(uint8_t* uiClient, bool on);
+void SizeBias(bool on);
+void Leave() {
+    g_leaving.store(true);
+    g_on = false;
+    g_viewOk = false;
+    Sleep(40); // (a frame of the view that was already under way has finished its own writes)
+    UnhookRawImport();
+    FillLights(false, 0.0f, 0.0f, 0.0f);
+    if (g_client) LightReach(g_client, false), Features(g_client, false);
+    SizeBias(false);
+    if (g_client) SetClientNear(GameClientOf(g_client), false);
+    SetBar(false);
+    SetBright(false);
+}
+void SetNear(uint8_t* camera, bool on) {
+    __try {
+        if (on && g_cut > 0.0f) {
+            const float n = std::max(kGameNear, g_dist - g_cut);
+            std::memcpy(&g_nearSeen, camera + 0x20bc, sizeof(g_nearSeen));
+            ++g_nearWrites;
+            std::memcpy(camera + 0x20bc, &n, sizeof(n));
+            g_nearSet = true;
+        } else if (g_nearSet) {
+            std::memcpy(camera + 0x20bc, &kGameNear, sizeof(kGameNear));
+            g_nearSet = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_cut = 0.0f;
+    }
+}
+void SetDistance(uint8_t* camera) {
+    __try {
+        const float zero = 0.0f, distance = g_dist;
+        std::memcpy(camera + 0x14a4, &distance, sizeof(distance));
+        std::memcpy(camera + 0x148c, &zero, sizeof(zero)); // (no shoulder offset: you in the middle)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_on = false;
+    }
+}
+// Its other fields, found with a dump of the structure (2026-11-26): its turn at +0x1558 and its tilt at +0x155c,
+// radians (tilt: down is negative; the game stops it near -1.25).
+// NEVER WRITE THE TILT: set to -1.555 (straight down) each frame, the game died of an access violation in its own code
+// within a second or two (crash_dumps\enshrouded_20261126_224422, top frame exe + 0x56bc41) and took the user's
+// session with it. The view tilts by the mouse alone.
+// Map-style pan: the view slid over the ground, away from you (metres east and north; the arrow keys, Home back to
+// you). Only the position the transform hands back is moved: its first three fields, 64-bit fixed point with 2^32 to
+// the metre (seen in game 2026-11-27: 65536 to the metre moved nothing) (the transform's own stores at +0x29a, +0x2c0 and +0x2d9 from its start). The camera's own fields, its
+// pivot and its tilt are left alone. The turn (+0x1558) is only read, for which way "up the screen" is.
+float g_panX = 0.0f, g_panZ = 0.0f, g_turn = 0.0f;
+// The floor shown ("Add floor controls", the user, 2026-11-27): in a vault or spire the floor keys ([Keys] FloorUp /
+// FloorDown, as on the dungeon map) step the view a floor up or down from yours. The view's middle, and with it the
+// cut and the lights, goes to that floor's height; g_panY is how far that is from your feet, eased.
+bool g_openPending = false;  // the view has just come up: its first frame sets how far it opens from
+int g_floorShift = 0;        // floors from yours (0: yours)
+float g_panY = 0.0f, g_panYGoal = 0.0f;
+int g_floorShown = -1, g_floorCount = 0; // (for the label; -1: not in a dungeon with floors)
+int g_floorSlid = -1; // the floor last stepped to (its place is worked out once a step)
+bool g_floorKeep = false;    // the floor about to show was put back by undo / redo: no slide, the view is where it was
+bool g_floorFollow = false;  // the view was slid by hand since the last floor step: the floor shown follows the place
+int g_floorStepReq = 0;      // floor steps asked for (keys, wheel, buttons), worked out in DrawInner
+bool g_floorCan[2] = {};     // there is a floor below / above with rooms at the place looked at
+bool g_followOn = false;     // ... and has found floor under the view since: its height is the view's
+float g_followY = 0.0f;
+bool g_historyReset = true;  // the view came up: its undo history starts again
+int g_historyDepth[2] = {};  // (dev: views to undo, to redo)
+std::atomic<bool> g_devUndo{false}, g_devRedo{false};
+bool g_floorAnchorOn = false; // the place looked at as the floor steps began (the view's slide from you), kept across steps
+float g_floorAnchorX = 0.0f, g_floorAnchorZ = 0.0f;
+int g_dbgFloor[3] = {-1, -1, 0}; // (dev: the dungeon, part and level last found for you)
+float g_dbgAt[3] = {};
+// (150 m until 2026-11-29: "If I press W from here, I am blocked", the user, 152 m from the character in a Hollow Hall
+// some 400 m long)
+constexpr float kPanMax = 1500.0f;
+// The farthest the wheel and the controller zoom out (dev: live "zmax <m>"). 200 m until 2026-11-29; measured that day
+// in a Hollow Hall, straight down and tilted 45 degrees, at 40, 110, 200, 350 and 600 m: the floors lit at every one
+// (evidence\live-view-level-cut\zoom-range). A whole hall fits at about 350 m; past 400 m the rooms are specks.
+float g_distMax = 400.0f;
+bool g_distChosen = false;                      // the zoom was set by hand since the mod loaded: the view opens with it
+float g_distGoal = 80.0f;                       // the wheel's zoom, eased to
+bool g_glide = false;                           // the view glides to g_glideX/Z (a double click, Home)
+float g_glideX = 0.0f, g_glideZ = 0.0f;
+float g_curX = -1.0f, g_curY = -1.0f;           // the view's own pointer (root units; -1: not placed yet)
+bool g_curLeft = false, g_curRight = false;     // its buttons, as this frame saw them
+bool g_curDragged = false;                      // the left button's drag has moved the view
+float g_downX = 0.0f, g_downY = 0.0f;
+uint64_t g_lastClickTick = 0;
+// The click menu: open, where on screen, and the spot of the world it is for
+bool g_menu = false;
+float g_menuX = 0.0f, g_menuY = 0.0f, g_menuW[3] = {};
+uint8_t* g_camera = nullptr;                    // the game's camera, as the transform last got it (dev: read only)
+void ResetMouse() {
+    InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
+    InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
+    g_floorShift = 0, g_panY = g_panYGoal = 0.0f;
+    g_curX = g_curY = -1.0f;
+    g_curLeft = g_curRight = g_curDragged = g_glide = false;
+    g_menu = false;
+}
+int g_panLog = 0; // (dev: the next few shifted outputs logged)
+// The view's own turn and tilt. The transform's output is the camera's place (three 32.32 fixed-point numbers) and, at
+// +0x18, its rotation as a quaternion (x, y, z, w) that takes the camera's own axes to the world's: x to its right, y
+// to its up, z to the way it looks (read in game 2026-11-27: looking 15 degrees down toward -z gave 0, 0.9914, -0.1305,
+// 0). The view keeps the game's heading, adds its own turn (g_yaw), looks down by its own tilt (g_tilt, to 89 degrees:
+// the game's own camera stops near 72 and a flat camera leaves ceilings in the way of the cut), and stands g_dist from
+// the same spot the game's camera looks at. Only this output is changed: the camera's own tilt field must never be
+// written (it crashed the game, see above).
+float g_yaw = 0.0f, g_tilt = 1.553f; // radians; straight down (89 degrees) and north up as the view opens: a map
+bool g_ownPose = true;
+bool g_northUp = true;               // the heading is north (not the game camera's) before the view's own turn
+float g_planTurnSign = 1.0f;         // (dev: which way the drawn floor turns for the view's turn)
+bool g_plan = false;                 // (off: "I wanted the real looking game, but lit up, not whatever this is", the user, 2026-11-27)                  // in a dungeon, straight down and unturned: the mod's drawn floor over the dark inside
+void PoseOutput(void* out) {
+    int64_t pos[3];
+    float q[4];
+    std::memcpy(pos, out, sizeof(pos));
+    std::memcpy(q, static_cast<uint8_t*>(out) + 0x18, sizeof(q));
+    const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!std::isfinite(n) || n < 0.9f || n > 1.1f) return; // (not a rotation: left alone)
+    const auto turn = [&](float x, float y, float z, float* r) { // v + 2w (q x v) + 2 q x (q x v)
+        const float cx = q[1] * z - q[2] * y, cy = q[2] * x - q[0] * z, cz = q[0] * y - q[1] * x;
+        r[0] = x + 2.0f * (q[3] * cx + q[1] * cz - q[2] * cy);
+        r[1] = y + 2.0f * (q[3] * cy + q[2] * cx - q[0] * cz);
+        r[2] = z + 2.0f * (q[3] * cz + q[0] * cy - q[1] * cx);
+    };
+    float right[3], look[3];
+    turn(1.0f, 0.0f, 0.0f, right);
+    turn(0.0f, 0.0f, 1.0f, look);
+    const float rl = std::sqrt(right[0] * right[0] + right[2] * right[2]);
+    if (rl < 0.2f) return;
+    // the heading on the ground (right x up) and the right, turned by the view's own turn
+    const float cy = std::cos(g_yaw), sy = std::sin(g_yaw);
+    // (north up: the screen's right is east, +x; its up is north, +z)
+    const float rx0 = g_northUp ? 1.0f : right[0] / rl, rz0 = g_northUp ? 0.0f : right[2] / rl, hx0 = -rz0, hz0 = rx0;
+    const float rx = rx0 * cy - rz0 * sy, rz = rx0 * sy + rz0 * cy, hx = hx0 * cy - hz0 * sy, hz = hx0 * sy + hz0 * cy;
+    const float ct = std::cos(g_tilt), st = std::sin(g_tilt);
+    const float f[3] = {hx * ct, -st, hz * ct}, r[3] = {rx, 0.0f, rz};
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]}; // look x right
+    // the place: as far from the spot the game's camera looks at, along the new line
+    for (int i = 0; i < 3; ++i) pos[i] += static_cast<int64_t>(static_cast<double>((look[i] - f[i]) * g_dist) * 4294967296.0);
+    // the rotation whose columns are right, up, look
+    const float m00 = r[0], m01 = u[0], m02 = f[0], m10 = r[1], m11 = u[1], m12 = f[1], m20 = r[2], m21 = u[2], m22 = f[2];
+    float o[4];
+    const float tr = m00 + m11 + m22;
+    if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        o[3] = 0.25f * s, o[0] = (m21 - m12) / s, o[1] = (m02 - m20) / s, o[2] = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        o[3] = (m21 - m12) / s, o[0] = 0.25f * s, o[1] = (m01 + m10) / s, o[2] = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        o[3] = (m02 - m20) / s, o[0] = (m01 + m10) / s, o[1] = 0.25f * s, o[2] = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        o[3] = (m10 - m01) / s, o[0] = (m02 + m20) / s, o[1] = (m12 + m21) / s, o[2] = 0.25f * s;
+    }
+    if (!std::isfinite(o[0] + o[1] + o[2] + o[3])) return;
+    std::memcpy(out, pos, sizeof(pos));
+    std::memcpy(static_cast<uint8_t*>(out) + 0x18, o, sizeof(o));
+}
+double g_outPos[3] = {};
+float g_outQuat[6] = {}; // (dev: the transform's output as the game made it: position, then what follows it)
+void ShiftOutput(void* out, const uint8_t* camera, int which = 1) {
+    __try {
+        std::memcpy(&g_turn, camera + 0x1558, sizeof(g_turn));
+        if (which == 2) {
+            int64_t p[3];
+            std::memcpy(p, out, sizeof(p));
+            for (int i = 0; i < 3; ++i) g_outPos[i] = p[i] / 4294967296.0;
+            std::memcpy(g_outQuat, static_cast<uint8_t*>(out) + 0x18, sizeof(g_outQuat));
+        }
+        if (g_ownPose) PoseOutput(out);
+        if (g_panX == 0.0f && g_panZ == 0.0f && g_panY == 0.0f) return;
+        int64_t pos[3];
+        std::memcpy(pos, out, sizeof(pos));
+        pos[0] += static_cast<int64_t>(static_cast<double>(g_panX) * 4294967296.0);
+        pos[1] += static_cast<int64_t>(static_cast<double>(g_panY) * 4294967296.0);
+        pos[2] += static_cast<int64_t>(static_cast<double>(g_panZ) * 4294967296.0);
+        std::memcpy(out, pos, sizeof(pos));
+        if (g_panLog > 0 && g_log) { --g_panLog; g_log("Live view: hook %d moved the view to %.1f %.1f %.1f (pan %.1f %.1f)", which, pos[0] / 4294967296.0, pos[1] / 4294967296.0, pos[2] / 4294967296.0, g_panX, g_panZ); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_panX = g_panZ = 0.0f;
+    }
+}
+void* CameraDetour(void* out, uint8_t* camera, void* a3, void* a4) {
+    greeneye::Lease lease;
+    const bool on = lease && g_on && camera;
+    g_camera = camera;
+    if (on) SetDistance(camera);
+    void* r = g_camNext(out, camera, a3, a4);
+    if (on && out) ShiftOutput(out, camera), NotePose(out);
+    return r;
+}
+// The transform's second caller (exe + 0x3af4e5) fills the snapshot the frame is drawn from (copied to +0x20.. of its
+// record, with the distance at +0x48): the pan has to reach that one to show. Tried 2026-11-27: the first caller alone
+// moved nothing on screen.
+void CasterNear(uint8_t* camera) {
+    __try {
+        std::memcpy(camera + 0x20bc, &kGameNear, sizeof(kGameNear));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+void* CameraDetour2(void* out, uint8_t* camera, void* a3, void* a4) {
+    greeneye::Lease lease;
+    void* r = g_camNext2(out, camera, a3, a4);
+    if (lease && g_on && camera && out) ShiftOutput(out, camera, 2), NotePose(out);
+    // The cut and the shadows: with the client's near distance pushed out (the cut), sunlit patches popped in and out
+    // inside the tower's shadow on the ground beside it (the user's recording, 2026-11-27; evidence\live-view-shadows):
+    // parts of the tower nearer than the cut stopped casting shadow from frame to frame. The caller copies the camera's
+    // own near distance into its record right after this call (exe + 0x3af544); a write there never changed what is
+    // drawn, so that record is taken to be what casters are gathered with: it gets the game's own 0.01 back. UNSEEN.
+    if (lease && g_on && camera && g_clientNearSet) CasterNear(camera);
+    // (the caller copies the camera's near distance into its record right after this call, exe + 0x3af544: set here,
+    // the camera's own update has no frame left to put its 0.01 back first)
+
+    return r;
+}
+bool HookCamera() {
+    if (g_camNext) return true;
+    const GreeneyeHost* h = greeneye::Host();
+    auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    if (!h || !h->redirectCall || !exe) return false;
+    uint8_t* call = exe + 0x2b7a32;
+    uint8_t* transform = exe + 0xe98ea0;
+    // (the call after cvtpd2ps xmm8, xmm0; the distance and shoulder reads in its callee)
+    static const uint8_t kSite[] = {0x66, 0x44, 0x0f, 0x5a, 0xc0, 0xe8};
+    static const uint8_t kDistanceRead[] = {0xf3, 0x0f, 0x10, 0xa3, 0xa4, 0x14, 0x00, 0x00};
+    static const uint8_t kShoulderRead[] = {0xf2, 0x0f, 0x10, 0xa3, 0x8c, 0x14, 0x00, 0x00};
+    bool ok = false;
+    __try {
+        ok = std::memcmp(call - 5, kSite, sizeof(kSite)) == 0 && std::memcmp(transform + 0x211, kDistanceRead, sizeof(kDistanceRead)) == 0 &&
+             std::memcmp(transform + 0x16d, kShoulderRead, sizeof(kShoulderRead)) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    if (ok) g_camNext = reinterpret_cast<TransformFn>(h->redirectCall(call, reinterpret_cast<void*>(&CameraDetour)));
+    if (g_camNext && !g_camNext2) {
+        uint8_t* call2 = exe + 0x3af4e5; // (after mov dword ptr [rsp + 0x90], 1.0f)
+        static const uint8_t kSite2[] = {0xc7, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0xe8};
+        bool ok2 = false;
+        __try {
+            ok2 = std::memcmp(call2 - 11, kSite2, sizeof(kSite2)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok2 = false;
+        }
+        if (ok2) g_camNext2 = reinterpret_cast<TransformFn>(h->redirectCall(call2, reinterpret_cast<void*>(&CameraDetour2)));
+        if (g_log) g_log("Live view: draw snapshot hook %s", g_camNext2 ? "installed" : "unavailable");
+    }
+    if (g_camNext && !g_renderProjNext) {
+        uint8_t* site = exe + 0x12d36d; // (after lea rdx, [rbp + 0x29b0]; lea rcx, [rbp + 0x5a0])
+        static const uint8_t kRenderSite[] = {0x48, 0x8d, 0x8d, 0xa0, 0x05, 0x00, 0x00, 0xe8};
+        bool okr = false;
+        __try {
+            okr = std::memcmp(site - 7, kRenderSite, sizeof(kRenderSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okr = false;
+        }
+        void* target = nullptr;
+        if (okr) {
+            __try {
+                int32_t rel = 0;
+                std::memcpy(&rel, site + 1, sizeof(rel));
+                target = site + 5 + rel;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                target = nullptr;
+            }
+        }
+        if (h->keep) g_levelDesc = static_cast<uint32_t*>(h->keep("unlock-map-markers.level-desc.v1", 0x50));
+        uint8_t* stub = target && g_levelDesc ? RenderProjStub(target) : nullptr;
+        if (stub) {
+            void* base = h->redirectCall(site, stub);
+            if (base) {
+                std::memcpy(stub + 41, &base, sizeof(base));
+                g_renderProjNext = reinterpret_cast<RenderProjFn>(base);
+            }
+        }
+        if (g_log) g_log("Live view: renderer projection hook %s", g_renderProjNext ? "installed (level cut)" : "unavailable (the slanted cut is used)");
+    }
+    if (g_camNext && !g_cullCameraNext) {
+        uint8_t* site = exe + 0xaec81; // (after movups [rbp + 0x20], xmm1)
+        static const uint8_t kCamSite[] = {0x0f, 0x11, 0x4d, 0x20, 0xe8};
+        bool okc = false;
+        void* target = nullptr;
+        __try {
+            okc = std::memcmp(site - 4, kCamSite, sizeof(kCamSite)) == 0;
+            if (okc) {
+                int32_t rel = 0;
+                std::memcpy(&rel, site + 1, sizeof(rel));
+                target = site + 5 + rel;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okc = false;
+        }
+        uint8_t* stub = okc && target ? CullCameraStub(target) : nullptr;
+        if (stub) {
+            void* base = h->redirectCall(site, stub);
+            if (base) {
+                std::memcpy(stub + 63, &base, sizeof(base));
+                g_cullCameraNext = base;
+            }
+        }
+        if (g_log) g_log("Live view: culling camera hook %s", g_cullCameraNext ? "installed" : "unavailable");
+    }
+    if (g_camNext && !g_mesherNext) {
+        uint8_t* site = exe + 0x12c8bf; // (after mov rcx, [rdi + 0x978])
+        static const uint8_t kMesherSite[] = {0x48, 0x8b, 0x8f, 0x78, 0x09, 0x00, 0x00, 0xe8};
+        bool okm = false;
+        __try {
+            okm = std::memcmp(site - 7, kMesherSite, sizeof(kMesherSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okm = false;
+        }
+        if (okm) g_mesherNext = reinterpret_cast<MesherFn>(h->redirectCall(site, reinterpret_cast<void*>(&MesherDetour)));
+        if (g_log) g_log("Live view: terrain mesher focus hook %s", g_mesherNext ? "installed" : "unavailable (far out the rooms are drawn without detail)");
+    }
+    if (g_camNext && !g_cullViewNext) {
+        uint8_t* site = exe + 0xaedcf; // (after lea rcx, [rbp + rdi + 0x1690])
+        static const uint8_t kCullSite[] = {0x48, 0x8d, 0x8c, 0x3d, 0x90, 0x16, 0x00, 0x00, 0xe8};
+        bool okc = false;
+        __try {
+            okc = std::memcmp(site - 8, kCullSite, sizeof(kCullSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okc = false;
+        }
+        if (okc) g_cullViewNext = reinterpret_cast<CullViewFn>(h->redirectCall(site, reinterpret_cast<void*>(&CullViewDetour)));
+        if (g_log) g_log("Live view: culling sub-view hook %s", g_cullViewNext ? "installed" : "unavailable");
+    }
+    if (g_camNext && !g_brickFocusNext) {
+        uint8_t* site = exe + 0x12e693; // (after mov rdx, [rax + 0xa80])
+        static const uint8_t kFocusSite[] = {0x48, 0x8b, 0x90, 0x80, 0x0a, 0x00, 0x00, 0xe8};
+        bool okf = false;
+        __try {
+            okf = std::memcmp(site - 7, kFocusSite, sizeof(kFocusSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okf = false;
+        }
+        if (okf) g_brickFocusNext = reinterpret_cast<BrickFocusFn>(h->redirectCall(site, reinterpret_cast<void*>(&BrickFocusDetour)));
+        if (g_log) g_log("Live view: voxel detail focus hook %s", g_brickFocusNext ? "installed" : "unavailable (far out the rooms are drawn without detail)");
+        if (g_brickFocusNext && !room_cut::g_ready) {
+            const bool in = room_cut::Install(h, exe);
+            if (g_log) g_log("Live view: cut by rooms %s", in ? "ready (off until asked for)" : "unavailable (the staging calls are not as known)");
+        }
+    }
+    // (the level cut needs the voxel shading's rays fixed too, map_shader.inl: made at the game's start)
+    if ((!g_renderProjNext || !map_shader::BrickRaysFixed()) && g_cutMode == 1) g_cutMode = 2, g_cutStyle = 1, g_cut = g_cutKept > 0.0f ? g_cutKept : 6.0f;
+    if (g_log) g_log("Live view: voxel shading fixed for the level cut: %s", map_shader::BrickRaysFixed() ? "yes" : "no (needs a game start with this build; the slanted cut is used)");
+    // (left out: with the renderer's alone the picture is right, and this one changed nothing seen, 2026-11-27)
+    if (kFrameProjHook && g_camNext && g_renderProjNext && !g_frameProjNext) {
+        uint8_t* site = exe + 0x1be9fc; // (after lea rdx, [rbp + 0x5300]; lea rcx, [rbp + 0x7b0])
+        static const uint8_t kFrameSite[] = {0x48, 0x8d, 0x8d, 0xb0, 0x07, 0x00, 0x00, 0xe8};
+        bool okf = false;
+        __try {
+            okf = std::memcmp(site - 7, kFrameSite, sizeof(kFrameSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okf = false;
+        }
+        if (okf) g_frameProjNext = reinterpret_cast<RenderProjFn>(h->redirectCall(site, reinterpret_cast<void*>(&FrameProjDetour)));
+        if (g_log) g_log("Live view: frame projection hook %s", g_frameProjNext ? "installed" : "unavailable");
+    }
+    if (kLevelBuildHook && g_camNext && !g_camBuildNext) {
+        uint8_t* site = exe + 0x1be9fc; // (after lea rdx, [rbp + 0x5300]; lea rcx, [rbp + 0x7b0])
+        static const uint8_t kBuildSite[] = {0x48, 0x8d, 0x8d, 0xb0, 0x07, 0x00, 0x00, 0xe8};
+        bool okb = false;
+        __try {
+            okb = std::memcmp(site - 7, kBuildSite, sizeof(kBuildSite)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okb = false;
+        }
+        if (okb) g_camBuildNext = reinterpret_cast<CamBuildFn>(h->redirectCall(site, reinterpret_cast<void*>(&CamBuildDetour)));
+        if (g_log) g_log("Live view: camera build hook %s", g_camBuildNext ? "installed (level cut)" : "unavailable (the slanted cut is used)");
+        if (!g_camBuildNext && g_cutMode == 1) g_cutMode = 2, g_cutStyle = 1, g_cut = g_cutKept;
+    }
+    if (kLevelCutHooks && g_camNext && !g_projNext[0]) {
+        // (each call follows divss xmm2, xmm0: the aspect)
+        static const uint8_t kProjSite[] = {0xf3, 0x0f, 0x5e, 0xd0, 0xe8};
+        // (the last two build the projection from a view's own record, angle +0x54, aspect +0x58, near +0x5c, far +0x60:
+        // exe + 0x2ef06d and, in the renderer, exe + 0x47b02d; each follows movss [rsp + 0x20], xmm0. The first three
+        // fill a copy the picture is not drawn with: replaced there, nothing changed on screen, 2026-11-27.)
+        uint8_t* sites[5] = {exe + 0x87cfe8, exe + 0x87d198, exe + 0x861261, exe + 0x2ef06d, exe + 0x47b02d};
+        void* detours[5] = {reinterpret_cast<void*>(&ProjDetour0), reinterpret_cast<void*>(&ProjDetour1), reinterpret_cast<void*>(&ProjDetour2),
+                            reinterpret_cast<void*>(&ProjDetour3), reinterpret_cast<void*>(&ProjDetour4)};
+        static const uint8_t kProjSiteB[] = {0xf3, 0x0f, 0x11, 0x44, 0x24, 0x20, 0xe8};
+        bool okp = false;
+        __try {
+            okp = std::memcmp(sites[0] - 4, kProjSite, sizeof(kProjSite)) == 0 && std::memcmp(sites[1] - 4, kProjSite, sizeof(kProjSite)) == 0 &&
+                  std::memcmp(sites[2] - 4, kProjSite, sizeof(kProjSite)) == 0 && std::memcmp(sites[3] - 6, kProjSiteB, sizeof(kProjSiteB)) == 0 &&
+                  std::memcmp(sites[4] - 6, kProjSiteB, sizeof(kProjSiteB)) == 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            okp = false;
+        }
+        if (okp)
+            for (int i = 0; i < 5; ++i) g_projNext[i] = reinterpret_cast<ProjFn>(h->redirectCall(sites[i], detours[i]));
+        if (g_log) g_log("Live view: projection hooks %s", g_projNext[0] && g_projNext[1] && g_projNext[2] && g_projNext[3] && g_projNext[4] ? "installed" : "unavailable (the level cut is off)");
+        if (!g_projNext[0] || !g_projNext[1] || !g_projNext[2] || !g_projNext[3] || !g_projNext[4]) g_cutMode = g_cutMode == 1 ? 2 : g_cutMode, g_cut = g_cutMode == 2 ? g_cutKept : 0.0f;
+    }
+    if (g_log) g_log("Live view: camera hook %s", g_camNext ? "installed" : "unavailable (game build changed)");
+    return g_camNext != nullptr;
+}
+// Slides the view: forward (up the screen) and to the right, metres. Which way that is on the ground comes from the two
+// matrices the pins are drawn with, so it cannot disagree with the picture: the view matrix's third row is the
+// direction the camera looks along (see toScreen below: depth = x * view[2] + y * view[6] + z * view[10]).
+float g_lookX = 0.0f, g_lookZ = 1.0f, g_rightX = 1.0f, g_rightZ = 0.0f;
+void Pan(float forward, float right) {
+    // Up the screen, on the ground: a quarter turn from the screen's right. (It was the way the camera looks, flattened;
+    // looking straight down that has no length, and forward fell back to north however the view was turned: "A and D
+    // seem to work right after rotating, but it's like W and S are stuck with the setting before rotations", the user,
+    // 2026-11-27.)
+    g_floorAnchorOn = false; // (slid by hand: the floor steps go by the new place)
+    g_floorFollow = true;    // (... and the floor shown may follow the place, DrawInner)
+    const float fx = -g_rightZ, fz = g_rightX;
+    // (right of forward on the ground: the screen's right, by the sign of the view matrix's first row, set in DrawInner)
+    g_panX = std::max(-kPanMax, std::min(kPanMax, g_panX + fx * forward + g_rightX * right));
+    g_panZ = std::max(-kPanMax, std::min(kPanMax, g_panZ + fz * forward + g_rightZ * right));
+}
+void* ProjDetour3(float* out, float angle, float aspect, float nearZ, float farZ) {
+    greeneye::Lease lease;
+    void* r = g_projNext[3](out, angle, aspect, nearZ, farZ);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
+    return r;
+}
+void* ProjDetour4(float* out, float angle, float aspect, float nearZ, float farZ) {
+    greeneye::Lease lease;
+    void* r = g_projNext[4](out, angle, aspect, nearZ, farZ);
+    if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
+    return r;
+}
+// The mouse and keys kept from the game while the view is up, the second way (the first, taking the raw input messages
+// out of the game's queue, left the game without raw input for the rest of the session: kLiveTakeInput). Nothing of
+// Windows' is touched here. The game asks for each raw input message's content with GetRawInputData, through its own
+// import of it (Quick Deposit's dev menu op answers its own made-up handles at the same place). That import is pointed
+// at RawRead below, which asks Windows exactly as the game would and, while the view is up, hands back an event that
+// says nothing: a mouse that neither moved nor clicked, a key that is no key. The game still takes every message off
+// its queue and cleans it up itself. A button or key the game saw go down before the view came up still gets its
+// release, so nothing stays held; one whose press it never saw gets no release either.
+// The mod's own reads (its message hook) go through its own import and see what really happened.
+using RawReadFn = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+struct RawImportKept { void** slot; void* next; };
+RawImportKept* g_rawKept = nullptr;
+RawReadFn g_rawNext = nullptr;
+bool g_rawHooked = false;
+bool g_blankInput = true;          // (dev op "live blank 0": the game gets its input in the view)
+uint64_t g_tpWatchUntil = 0;       // (dev: mouse buttons the game is given until then are logged: round a teleport hold)
+volatile LONG g_rawBlanked = 0;    // (dev: events handed to the game blank)
+uint8_t g_gameSawKey[256] = {};    // keys the game was told went down
+USHORT g_gameSawButtons = 0;       // mouse buttons likewise, as RI_MOUSE_*_DOWN bits
+void BlankRaw(RAWINPUT* ri) {
+    if (ri->header.dwType == RIM_TYPEMOUSE) {
+        RAWMOUSE& m = ri->data.mouse;
+        constexpr USHORT kDowns = RI_MOUSE_BUTTON_1_DOWN | RI_MOUSE_BUTTON_2_DOWN | RI_MOUSE_BUTTON_3_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN;
+        const USHORT ups = static_cast<USHORT>((m.usButtonFlags >> 1) & kDowns); // (each button's UP bit is its DOWN bit << 1)
+        const USHORT owed = static_cast<USHORT>(ups & g_gameSawButtons);         // releases of presses the game saw
+        g_gameSawButtons = static_cast<USHORT>(g_gameSawButtons & ~owed);
+        m.usButtonFlags = static_cast<USHORT>(owed << 1);
+        m.usButtonData = 0;
+        m.lLastX = m.lLastY = 0;
+        m.ulRawButtons = 0;
+        InterlockedIncrement(&g_rawBlanked);
+    } else if (ri->header.dwType == RIM_TYPEKEYBOARD) {
+        RAWKEYBOARD& k = ri->data.keyboard;
+        const USHORT vk = k.VKey;
+        if (vk < 256 && (k.Flags & RI_KEY_BREAK) && g_gameSawKey[vk]) {
+            g_gameSawKey[vk] = 0; // (a key the game holds down: its release is the game's)
+            return;
+        }
+        if ((k.Flags & RI_KEY_BREAK) && (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LSHIFT || vk == VK_RSHIFT) && g_log)
+            g_log("Live view: a release of the modifier 0x%02x was kept from the game (it never saw that key go down)", vk);
+        k.VKey = 0xff, k.MakeCode = 0, k.Flags = RI_KEY_BREAK, k.Message = WM_KEYUP, k.ExtraInformation = 0; // (no key)
+        InterlockedIncrement(&g_rawBlanked);
+    }
+}
+void NoteRaw(const RAWINPUT* ri) { // what the game is told while the view is not up
+    if (ri->header.dwType == RIM_TYPEMOUSE) {
+        const USHORT f = ri->data.mouse.usButtonFlags;
+        constexpr USHORT kDowns = RI_MOUSE_BUTTON_1_DOWN | RI_MOUSE_BUTTON_2_DOWN | RI_MOUSE_BUTTON_3_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN;
+        g_gameSawButtons = static_cast<USHORT>((g_gameSawButtons | (f & kDowns)) & ~((f >> 1) & kDowns));
+    } else if (ri->header.dwType == RIM_TYPEKEYBOARD && ri->data.keyboard.VKey < 256) {
+        g_gameSawKey[ri->data.keyboard.VKey] = (ri->data.keyboard.Flags & RI_KEY_BREAK) ? 0 : 1;
+    }
+}
+void RawReadGuarded(LPVOID data, UINT got) {
+    __try {
+        auto* ri = static_cast<RAWINPUT*>(data);
+        if (got < sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD)) return;
+        if (ri->header.dwType == RIM_TYPEMOUSE && got < sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)) return;
+        const bool esc = ri->header.dwType == RIM_TYPEKEYBOARD && ri->data.keyboard.VKey == VK_ESCAPE;
+        const bool escDown = esc && !(ri->data.keyboard.Flags & RI_KEY_BREAK);
+        // (the view counts as up for a second after its last frame, 0.25 s until 2026-11-29: a frame that takes longer,
+        // the terrain building round a place the view was slid to, let a click through to the character)
+        const uint64_t gap = GetTickCount64() - g_liveTick;
+        if (g_on && g_blankInput && !g_leaving.load() && gap < 1000) BlankRaw(ri);
+        else {
+            // (dev: a mouse press the game is given within 5 s of the view's last frame, and why: "when i click in the
+            // prototype my character acts. like I hear myself shooting my wand or swinging pickaxe", the user, 2026-11-29)
+            constexpr USHORT kPress = RI_MOUSE_BUTTON_1_DOWN | RI_MOUSE_BUTTON_2_DOWN;
+            if (ri->header.dwType == RIM_TYPEMOUSE && (ri->data.mouse.usButtonFlags & kPress) && gap < 5000 && g_log)
+                g_log("Live view: A MOUSE PRESS 0x%x WAS GIVEN TO THE GAME %llu ms after the view's last frame (view %s, leaving %d, blanking %d)", ri->data.mouse.usButtonFlags, static_cast<unsigned long long>(gap), g_on ? "on" : "off", g_leaving.load() ? 1 : 0, g_blankInput ? 1 : 0);
+            NoteRaw(ri);
+        }
+        if (ri->header.dwType == RIM_TYPEMOUSE && g_log && GetTickCount64() < g_tpWatchUntil) {
+            constexpr USHORT kDownBits = RI_MOUSE_BUTTON_1_DOWN | RI_MOUSE_BUTTON_2_DOWN | RI_MOUSE_BUTTON_3_DOWN;
+            if (const USHORT f = ri->data.mouse.usButtonFlags; f) g_log("Live view: round a teleport hold the game was given mouse buttons 0x%x (%s; live view %s)", f, (f & kDownBits) ? "A PRESS" : "releases only", g_on ? "up" : "not up");
+        }
+        if (esc && g_log) {
+            static int s_last = -1; // (a held key repeats: each state once)
+            const bool kept = ri->data.keyboard.VKey != VK_ESCAPE;
+            const int state = (escDown ? 1 : 0) | (kept ? 2 : 0);
+            if (state != s_last || !escDown) g_log("Esc %s read by the game: %s (live view %s)", escDown ? "down" : "up", kept ? "KEPT from it by the live view" : "given to it", g_on ? "up" : "not up");
+            s_last = state;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_blankInput = false;
+    }
+}
+// A key given to the game as if pressed (Esc to close the World Map as the live view opens from it, the map's key
+// to open it again): a raw input message posted to the game's window with a handle of the mod's own, which the game
+// then asks RawRead about (as Quick Deposit's dev menu op does, dev/menu_ops.cpp).
+constexpr uintptr_t kOwnKeyBase = 0xE5E10000;
+constexpr uintptr_t kOwnKeyCount = 32;
+RAWKEYBOARD g_ownKeys[kOwnKeyCount] = {};
+volatile LONG g_ownKeyNext = 0;
+HANDLE g_keyboardDevice = nullptr;
+// The game's window: the one its raw mouse came to, else this process's largest visible top-level one (looked for
+// once a call at most, only as a key is posted: never per frame)
+BOOL CALLBACK GameWindowEnum(HWND hwnd, LPARAM out) {
+    DWORD pid = 0;
+    RECT rc{};
+    if (!GetWindowThreadProcessId(hwnd, &pid) || pid != GetCurrentProcessId() || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) || !GetClientRect(hwnd, &rc)) return TRUE;
+    auto* best = reinterpret_cast<std::pair<HWND, long>*>(out);
+    if (const long area = rc.right * rc.bottom; area > best->second) *best = {hwnd, area};
+    return TRUE;
+}
+bool PostGameKey(USHORT vk) {
+    HWND window = g_liveHwnd;
+    if (!window || !IsWindow(window)) {
+        std::pair<HWND, long> best{nullptr, 10000};
+        EnumWindows(&GameWindowEnum, reinterpret_cast<LPARAM>(&best));
+        window = best.first;
+    }
+    DWORD pid = 0;
+    if (!window || !GetWindowThreadProcessId(window, &pid) || pid != GetCurrentProcessId() || !g_rawHooked) return false;
+    if (!g_keyboardDevice) {
+        UINT count = 0;
+        if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) == 0 && count && count < 256) {
+            RAWINPUTDEVICELIST devices[256];
+            const UINT got = GetRawInputDeviceList(devices, &count, sizeof(RAWINPUTDEVICELIST));
+            for (UINT i = 0; got != static_cast<UINT>(-1) && i < got; ++i)
+                if (devices[i].dwType == RIM_TYPEKEYBOARD) {
+                    g_keyboardDevice = devices[i].hDevice;
+                    break;
+                }
+        }
+    }
+    for (int down = 1; down >= 0; --down) {
+        const LONG slot = InterlockedIncrement(&g_ownKeyNext) % static_cast<LONG>(kOwnKeyCount);
+        RAWKEYBOARD& k = g_ownKeys[slot];
+        k.MakeCode = static_cast<USHORT>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        k.Flags = static_cast<USHORT>(down ? RI_KEY_MAKE : RI_KEY_BREAK);
+        k.Reserved = 0, k.VKey = vk, k.Message = down ? WM_KEYDOWN : WM_KEYUP, k.ExtraInformation = 0;
+        PostMessageW(window, WM_INPUT, RIM_INPUT, static_cast<LPARAM>(kOwnKeyBase + slot));
+    }
+    if (g_log) g_log("Live view: gave the game the key %s (down and up) without the keyboard", vk == VK_ESCAPE ? "Esc" : vk == 'M' ? "M" : "?");
+    return true;
+}
+UINT WINAPI RawRead(HRAWINPUT handle, UINT command, LPVOID data, PUINT size, UINT headerSize) {
+    if (const uintptr_t h = reinterpret_cast<uintptr_t>(handle); h >= kOwnKeyBase && h < kOwnKeyBase + kOwnKeyCount) {
+        if (!size || headerSize != sizeof(RAWINPUTHEADER)) return static_cast<UINT>(-1);
+        const UINT need = command == RID_HEADER ? static_cast<UINT>(sizeof(RAWINPUTHEADER)) : static_cast<UINT>(sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD));
+        if (!data) {
+            *size = need;
+            return 0;
+        }
+        if (*size < need) return static_cast<UINT>(-1);
+        RAWINPUT raw{};
+        raw.header.dwType = RIM_TYPEKEYBOARD, raw.header.dwSize = sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD);
+        raw.header.hDevice = g_keyboardDevice, raw.header.wParam = RIM_INPUT;
+        raw.data.keyboard = g_ownKeys[h - kOwnKeyBase];
+        std::memcpy(data, &raw, need);
+        if (g_log && command == RID_INPUT) g_log("Live view: the game read the mod's own key %u %s", raw.data.keyboard.VKey, (raw.data.keyboard.Flags & RI_KEY_BREAK) ? "up" : "down");
+        return need;
+    }
+    const RawReadFn next = g_rawNext;
+    const UINT got = next ? next(handle, command, data, size, headerSize) : static_cast<UINT>(-1);
+    if (command == RID_INPUT && data && got != static_cast<UINT>(-1) && headerSize == sizeof(RAWINPUTHEADER)) RawReadGuarded(data, got);
+    return got;
+}
+bool PointRawImport(void** slot, void* to) {
+    DWORD old = 0;
+    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) return false;
+    *slot = to;
+    VirtualProtect(slot, sizeof(*slot), old, &old);
+    return true;
+}
+// The exe's import slot for GetRawInputData, by its name (whatever stands in it now is called on: Windows' own, or
+// another mod's that got there first). The slot and what stood in it outlive a hot reload (host->keep), so the next
+// copy of the mod takes over from this one and never calls into it.
+bool HookRawImport() {
+    if (g_rawHooked) return true;
+    const GreeneyeHost* host = greeneye::Host();
+    if (!host || !host->keep) return false;
+    g_rawKept = static_cast<RawImportKept*>(host->keep("unlock-map-markers.live-raw-import.v1", sizeof(RawImportKept)));
+    if (!g_rawKept) return false;
+    bool ok = false;
+    __try {
+        if (!g_rawKept->slot) {
+            auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+            auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(exe);
+            auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(exe + dos->e_lfanew);
+            const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+            for (auto* d = dir.VirtualAddress ? reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(exe + dir.VirtualAddress) : nullptr; d && d->Name && !g_rawKept->slot; ++d) {
+                if (_stricmp(reinterpret_cast<const char*>(exe + d->Name), "user32.dll") != 0 || !d->OriginalFirstThunk) continue;
+                auto* names = reinterpret_cast<IMAGE_THUNK_DATA64*>(exe + d->OriginalFirstThunk);
+                auto* slots = reinterpret_cast<void**>(exe + d->FirstThunk);
+                for (size_t i = 0; names[i].u1.AddressOfData; ++i) {
+                    if (names[i].u1.Ordinal & IMAGE_ORDINAL_FLAG64) continue;
+                    auto* byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(exe + names[i].u1.AddressOfData);
+                    if (std::strcmp(byName->Name, "GetRawInputData") != 0) continue;
+                    g_rawKept->slot = &slots[i];
+                    g_rawKept->next = slots[i];
+                    break;
+                }
+            }
+        }
+        // (what stands in the slot now is what is called on: Leave() puts the slot back as this copy goes, so it is
+        // never a retired copy of the mod; it may be another mod's that got there since, as Quick Deposit's dev op)
+        if (g_rawKept->slot && *g_rawKept->slot && *g_rawKept->slot != reinterpret_cast<void*>(&RawRead)) g_rawKept->next = *g_rawKept->slot;
+        if (g_rawKept->slot && g_rawKept->next) {
+            g_rawNext = reinterpret_cast<RawReadFn>(g_rawKept->next);
+            ok = PointRawImport(g_rawKept->slot, reinterpret_cast<void*>(&RawRead));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    g_rawHooked = ok;
+    // What the game holds down right now, taken from the keyboard and mouse themselves. The hook goes in as the view
+    // first comes up, AFTER the game has read the keys that brought it up (Ctrl + Shift + L): unknown to the list of
+    // keys the game saw go down, their releases inside the view were blanked like any other key, and the game went on
+    // believing Ctrl and Shift held. Esc was then Ctrl + Shift + Esc to it and did nothing, until those keys were
+    // pressed again outside the view ("Check the logs, I can't press escape" ... "now it is working" ... "can't hit
+    // escape again", the user, 2026-11-29: each time after a reload of the mod and the view opened by its key; the
+    // log showed every Esc given to the game).
+    if (ok) {
+        for (int vk = 8; vk < 256; ++vk) g_gameSawKey[vk] = (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0;
+        g_gameSawButtons = static_cast<USHORT>(((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? RI_MOUSE_BUTTON_1_DOWN : 0) | ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? RI_MOUSE_BUTTON_2_DOWN : 0) |
+                                               ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? RI_MOUSE_BUTTON_3_DOWN : 0));
+        if (g_log) {
+            char held[160] = "";
+            int n = 0;
+            for (int vk = 8; vk < 256 && n < 140; ++vk)
+                if (g_gameSawKey[vk]) n += std::snprintf(held + n, sizeof(held) - n, " 0x%02x", vk);
+            g_log("Live view: keys taken as held by the game as the hook goes in:%s", n ? held : " none");
+        }
+    }
+    if (g_log) g_log("Live view: the game's raw input read %s", ok ? "goes through the view" : "could not be reached (the game keeps its mouse and keys in the view)");
+    return ok;
+}
+// As this copy of the mod goes: the import back to what stood in it
+void UnhookRawImport() {
+    if (!g_rawHooked || !g_rawKept || !g_rawKept->slot || !g_rawKept->next) return;
+    __try {
+        PointRawImport(g_rawKept->slot, g_rawKept->next);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    g_rawHooked = false;
+}
+// The real rooms, lit: a grid of lights over the ground the view looks at, at head height under the cut. One light
+// reaches only the room it stands in (tried with Radiance's own on the player, 2026-11-27: "the player can't be the
+// source of the light", the user), so there is one every few metres, fixed to the world (the grid is the world's, the
+// view picks the lights round its middle). The lights themselves are Radiance's (the player-light mod of the same
+// author, when it is installed): asked for through a named block of shared memory it looks at, stamped each frame;
+// a second after the last stamp they go.
+constexpr int kFillMax = 128; // (as Radiance's kMaxFill)
+struct FillShare {
+    uint32_t magic; // 'GFL1'
+    uint32_t count;
+    uint64_t tick;
+    float red, green, blue, intensity, radius, pad;
+    double position[kFillMax][3];
+};
+FillShare* g_fill = nullptr;
+bool g_lights = true;
+// (400 / 30 m / 2.4 m, just under the level cut: at intensity 55, radius 18 and 1.8 m the rooms of a cut floor stayed
+// dim at an overcast dawn, mean brightness 38 of 255 against 11 with no lights; evidence\live-view-level-cut, 2026-11-27)
+// 5 m up and 1,200 since 2026-11-29 (2.4 m and 280 before: the same light on the floor under a light, by the square
+// of the height): from 2.4 m anything that stood up from the floor was a metre from a light and white, "fix the sand
+// piles being too bright" (the user; sand heaps 1.5 m high). From 5 m a heap's top gets twice the floor's light, not
+// seven times.
+// (700: at 1,200 by night and 2,600 by day the heaps and the floor round them were still white at 7:48; at 700 the
+// sand has its colour and grain, seen 8:00)
+float g_lightStep = 12.0f, g_lightIntensity = 700.0f, g_lightRadius = 30.0f, g_lightHeight = 5.0f;
+// The fill lights against the daylight. The game sets its exposure by the daylight outside: lights that fill a room at
+// night (280) add next to nothing at midday (floor brightness 23 of 255 with them, 18 without, 2026-11-29), where 3,000
+// reads right. g_dayLight: 0 at night, 1 at midday (the sun's height by the game's clock; the weather is not asked).
+// (3,000 until 2026-11-29: tuned while the lights reached the picture by their bounce only, see g_trueNear; with
+// them reaching it straight the same room was white at dawn)
+float g_dayLight = 0.0f, g_lightDay = 700.0f; // (as by night: with the lights reaching the picture straight, the day needs no more)
+double g_daySecSeen = -1.0;
+bool DaySeconds(uint8_t* client, double& sec) {
+    __try {
+        if (!client) return false;
+        uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
+        if (!daytime) return false;
+        constexpr int64_t kDay = 86400000000000LL;
+        const int64_t ns = *reinterpret_cast<int64_t*>(daytime + 0x48);
+        if (ns < 0 || ns > kDay * 2) return false;
+        sec = static_cast<double>(ns % kDay) / 1e9;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void DayLight(uint8_t* uiClient) {
+    double sec = 0.0;
+    if (!DaySeconds(GameClientOf(uiClient), sec) && !DaySeconds(uiClient, sec)) return;
+    g_daySecSeen = sec;
+    const float h = static_cast<float>(sec / 3600.0);
+    // The game's day runs longer than a sine from 5:30 to 18:30 gave it: its clock still says Day at 20:25, Dusk at
+    // 22:21, Night at 23:01, Dawn at 5:15 and Day by 7:33 (seen 2026-11-29), and its exposure follows. With the old
+    // curve the lights were back at their night strength by 18:30 under a day's exposure ("floors still seem dark
+    // sometimes", the user, at 20:15). Full from 7:00 to 21:00, rising from 5:00 and falling to 23:00.
+    const auto ramp = [](float v, float a, float b) { const float f = std::max(0.0f, std::min(1.0f, (v - a) / (b - a))); return f * f * (3.0f - 2.0f * f); };
+    const float goal = h < 12.0f ? ramp(h, 5.0f, 7.0f) : 1.0f - ramp(h, 21.0f, 23.0f);
+    g_dayLight += (goal - g_dayLight) * 0.05f;
+}
+// How far from the camera the fill lights still draw. The game drops an effect farther from the camera than its
+// resource's cullingDistanceMax (keen::VfxResource + 4, cullingDistanceMin at + 0; re/atlas/lights.md): the light-only
+// effect Radiance uses stopped some 64 m out, so from 60 m up only a patch right under the camera was lit and from
+// 96 m nothing ("nothing looks lit up from here", the user, 2026-11-29). While the view is on that effect's two
+// distances are raised; they go back as the view goes. The effect is looked up each time (a new world has a new
+// table), by its GUID in the effect system: client + 0x188 scene, + 0x98 renderer, + 0x950 manager, + 8 system.
+float g_reachWas[2] = {0.0f, 0.0f}, g_reachSeen[2] = {-1.0f, -1.0f};
+bool g_reachSet = false;
+int g_reachState = 0; // (dev: 0 not tried, 1 no effect system, 2 effect not in the table, 3 found, 4 could not write)
+bool g_lightInflate = false; // (dev op "live inflate 0|1"; off since the true near, g_trueNear, mends the cause: lit from 40 m, 110 m and 200 m, straight down and tilted, with the radius as it is, seen 2026-11-29)
+uint8_t g_reachRecord[0xC0] = {}, g_reachEntry[0xC0] = {};
+int g_reachEntries = 0, g_reachParamCount = 0, g_reachMarked = 0;
+uint8_t g_reachParams[24 * 12] = {};
+float g_reachP4 = 0.0f, g_reachP36 = 0.0f, g_reachP4Was = -1.0f, g_reachP36Was = -1.0f; // (dev op "live p4 <v>", "live p36 <v>")
+float* ReachOfLight(uint8_t* client) {
+    static const uint8_t kLight[16] = {0xd6, 0xa0, 0x6e, 0x82, 0x81, 0x21, 0xea, 0x4f, 0x8a, 0xba, 0x34, 0x91, 0xcd, 0x40, 0xc3, 0x9d};
+    __try {
+        uint8_t* scene = client ? *reinterpret_cast<uint8_t**>(client + 0x188) : nullptr;
+        uint8_t* renderer = scene && g_sceneRenderer ? *reinterpret_cast<uint8_t**>(scene + g_sceneRenderer) : nullptr;
+        uint8_t* manager = renderer ? *reinterpret_cast<uint8_t**>(renderer + 0x950) : nullptr;
+        uint8_t* system = manager ? *reinterpret_cast<uint8_t**>(manager + 8) : nullptr;
+        if (!system) return nullptr;
+        const uint64_t capacity = *reinterpret_cast<uint64_t*>(system + 0x1be8);
+        const uint64_t* bitmap = *reinterpret_cast<uint64_t**>(system + 0x1be0);
+        const uint8_t* keys = *reinterpret_cast<uint8_t**>(system + 0x1c00);
+        const uint32_t* values = *reinterpret_cast<uint32_t**>(system + 0x1c18);
+        uint8_t* records = *reinterpret_cast<uint8_t**>(system + 0x1c38);
+        if (!capacity || capacity > 65536 || !bitmap || !keys || !values || !records) return nullptr;
+        g_reachState = 2;
+        for (uint64_t slot = 0; slot < capacity; ++slot) {
+            if (!(bitmap[slot / 64] >> (slot % 64) & 1) || std::memcmp(keys + slot * 16, kLight, 16) != 0) continue;
+            const uint32_t index = values[slot];
+            if (index >= 65536) return nullptr;
+            float* resource = *reinterpret_cast<float**>(records + static_cast<size_t>(index) * 0xC0 + 0x10);
+            if (!resource) return nullptr;
+            const float a = resource[0], b = resource[1];
+            if (!(a >= 0.0f && b >= a && b < 100000.0f)) return nullptr;
+            std::memcpy(g_reachRecord, records + static_cast<size_t>(index) * 0xC0, 0xC0); // (dev: the effect's record, for the log)
+            { // (dev: the effect's parameter list: resource + 108 {offset from the field, count}, 12 bytes each: name hash, type, {offset, size})
+                const uint8_t* res = reinterpret_cast<const uint8_t*>(resource);
+                const int32_t off = *reinterpret_cast<const int32_t*>(res + 108);
+                const uint32_t n = *reinterpret_cast<const uint32_t*>(res + 112);
+                g_reachParamCount = static_cast<int>(std::min<uint32_t>(n, 24));
+                if (off) std::memcpy(g_reachParams, res + 108 + off, static_cast<size_t>(g_reachParamCount) * 12);
+            }
+            { // (dev: the first running effect of this kind: manager + 0x50 entries of 0xC0, + 0x58 their count, the effect's index at + 0x70)
+                const uint8_t* entries = *reinterpret_cast<uint8_t**>(manager + 0x50);
+                const uint64_t count = *reinterpret_cast<uint64_t*>(manager + 0x58);
+                g_reachEntries = 0;
+                for (uint64_t e = 0; entries && e < count && e < 4096; ++e)
+                    if (*reinterpret_cast<const uint32_t*>(entries + e * 0xC0 + 0x70) == index) {
+                        if (!g_reachEntries) std::memcpy(g_reachEntry, entries + e * 0xC0, 0xC0);
+                        ++g_reachEntries;
+                        // (try: the effect's own parameters 4 and 36 bytes into its block, 50 and 25 as shipped)
+                        float* at4 = const_cast<float*>(reinterpret_cast<const float*>(entries + e * 0xC0 + 0x74 + 4));
+                        float* at36 = const_cast<float*>(reinterpret_cast<const float*>(entries + e * 0xC0 + 0x74 + 36));
+                        bool wrote = false;
+                        if (g_reachP4 > 0.0f && *at4 != g_reachP4) *at4 = g_reachP4, wrote = true;
+                        if (g_reachP36 > 0.0f && *at36 != g_reachP36) *at36 = g_reachP36, wrote = true;
+                        // (as the game's own Vfx_SetParameters, exe + 0x1a4f00, marks a changed effect: a bit by its
+                        // running index, entry + 0xb8, in the set at manager + 0x80 + 0x68, counted at + 0x80 + 0x80)
+                        if (wrote && manager[0x828]) {
+                            const uint32_t run = *reinterpret_cast<const uint32_t*>(entries + e * 0xC0 + 0xb8);
+                            uint64_t* bits = *reinterpret_cast<uint64_t**>(manager + 0x80 + 0x68);
+                            if (run && bits) {
+                                uint64_t& word = bits[(run & 0xffff) >> 6];
+                                const uint64_t with = word | (1ull << (run & 0x3f));
+                                if (with != word) word = with, ++*reinterpret_cast<int*>(manager + 0x80 + 0x80);
+                                ++g_reachMarked;
+                            }
+                        }
+                    }
+            }
+            g_reachState = 3;
+            return resource;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return nullptr;
+}
+bool ReachWrite(float* resource, float a, float b) {
+    DWORD old = 0;
+    const bool unlocked = VirtualProtect(resource, 8, PAGE_READWRITE, &old) != 0;
+    bool ok = false;
+    __try {
+        resource[0] = a, resource[1] = b;
+        ok = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (unlocked) VirtualProtect(resource, 8, old, &old);
+    return ok;
+}
+void LightReach(uint8_t* uiClient, bool raise) {
+    constexpr float kMin = 900.0f, kMax = 1000.0f;
+    if (raise) {
+        static uint64_t s_tried = 0;
+        if (GetTickCount64() - s_tried < (g_reachP4 > 0.0f || g_reachP36 > 0.0f ? 0u : 1000u)) return; // (once a second: a new world's table)
+        s_tried = GetTickCount64();
+    } else if (!g_reachSet) {
+        return;
+    }
+    g_reachState = 1;
+    float* resource = ReachOfLight(GameClientOf(uiClient));
+    if (!resource) resource = ReachOfLight(uiClient);
+    if (!resource) {
+        if (!raise) g_reachSet = false;
+        return;
+    }
+    if (raise) {
+        if (resource[1] == kMax) return;
+        g_reachSeen[0] = g_reachWas[0] = resource[0], g_reachSeen[1] = g_reachWas[1] = resource[1];
+        if (ReachWrite(resource, kMin, kMax)) g_reachSet = true;
+        else g_reachState = 4;
+        if (g_log) g_log("Live view: the fill lights' effect drew from %.0f to %.0f m of the camera; %s", g_reachWas[0], g_reachWas[1], g_reachSet ? "raised to 1000 m while the view is on" : "could not be raised");
+    } else {
+        if (resource[1] == kMax && g_reachWas[1] > 0.0f) ReachWrite(resource, g_reachWas[0], g_reachWas[1]);
+        g_reachSet = false;
+    }
+}
+// The player's view's render features (keen::RenderFeature: bit 1 Shadows, 7 Gi, 9 Ssao, 13 ContactShadows2 in the
+// view state's own word: client + 0x188 scene, + 0xa0 state, + 0x10 the word; Town Portals reads the same word).
+// g_featClear: the bits the view goes without while it is on ("is it better to turn off shadows?", "turn off whatever
+// is making it dark", the user, 2026-11-29); they come back as the view goes.
+uint32_t g_featClear = 0, g_featTaken = 0, g_featSeen = 0;
+uint32_t* FeatureWord(uint8_t* client) {
+    __try {
+        uint8_t* scene = client ? *reinterpret_cast<uint8_t**>(client + 0x188) : nullptr;
+        uint8_t* state = scene ? *reinterpret_cast<uint8_t**>(scene + 0xa0) : nullptr;
+        if (!state) return nullptr;
+        uint32_t* word = reinterpret_cast<uint32_t*>(state + 0x10);
+        // (the world's view: culling, shadows, effects, fog, bloom, distance fields and the brick renderer's kin)
+        if (((*word | g_featTaken) & 0x7ff) != 0x7ff) return nullptr;
+        g_viewState.store(state);
+        return word;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+void Features(uint8_t* uiClient, bool on) {
+    if (!on) g_viewState.store(nullptr);
+    if (!on && !g_featTaken) return;
+    uint32_t* word = FeatureWord(GameClientOf(uiClient));
+    if (!word) word = FeatureWord(uiClient);
+    if (!word) {
+        if (!on) g_featTaken = 0;
+        return;
+    }
+    __try {
+        g_featSeen = *word;
+        const uint32_t want = on ? g_featClear : 0;
+        if (const uint32_t back = g_featTaken & ~want) *word |= back, g_featTaken &= ~back;
+        if (const uint32_t take = want & *word) *word &= ~take, g_featTaken |= take;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// The game's culling by size on screen. Its culling pass (exe + 0xadf00, keen::GpuCulling2ShaderParameters) is told a
+// "pixelSizeCullingBias" of 2.0, a constant in the code (mov dword [rbp + 0x25cc], 0x40000000 at exe + 0xaece2): what
+// is smaller than that on screen is not drawn. g_sizeBias: the value the view runs with (dev op "live pixbias <v>",
+// under 0: the game's own); the game's own 2.0 goes back as the view goes.
+float g_sizeBias = -1.0f;
+int g_sizeState = 0; // (dev: 0 not tried, 1 the code is not as known, 2 patched, 3 could not write)
+bool g_sizeSet = false;
+void SizeBias(bool on) {
+    static const uint8_t kSite[] = {0xc7, 0x85, 0xcc, 0x25, 0x00, 0x00};
+    uint8_t* site = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) + 0xaece2;
+    const float want = on && g_sizeBias >= 0.0f ? g_sizeBias : 2.0f;
+    if (!g_sizeSet && want == 2.0f) return;
+    __try {
+        if (std::memcmp(site, kSite, sizeof(kSite)) != 0) {
+            g_sizeState = 1;
+            return;
+        }
+        float now;
+        std::memcpy(&now, site + 6, sizeof(now));
+        if (now == want) return;
+        if (!g_sizeSet && now != 2.0f) { // (another mod's, or another build's: left alone)
+            g_sizeState = 1;
+            return;
+        }
+        DWORD old = 0;
+        if (!VirtualProtect(site + 6, 4, PAGE_EXECUTE_READWRITE, &old)) {
+            g_sizeState = 3;
+            return;
+        }
+        std::memcpy(site + 6, &want, sizeof(want));
+        VirtualProtect(site + 6, 4, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 10);
+        g_sizeSet = want != 2.0f;
+        g_sizeState = 2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_sizeState = 3;
+    }
+}
+// The cut's lean (see g_leanGX): the plane through the floor at the view's middle that best follows the walking cells
+// (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
+// pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
+bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient) {
+    static float s_liftGoal = 0.0f;
+    static uint64_t s_last = 0;
+    const uint64_t nowTick = GetTickCount64();
+    const float dt = std::min(0.1f, static_cast<float>(nowTick - s_last) * 0.001f);
+    s_last = nowTick;
+    static float s_goalX = 0.0f, s_goalZ = 0.0f;
+    static uint64_t s_tick = 0;
+    // (with the cut by rooms: level, over the highest room cut in view; the rooms' own cuts do the rest)
+    if (float high = 0.0f; g_cutMode == 1 && room_cut::Active() && room_cut::HighNear(ax, az, std::max(80.0f, g_dist), high)) {
+        const float k2 = std::min(1.0f, dt * 5.0f), lift = std::max(0.0f, high + 1.0f - h0 - g_cutHeight);
+        AcquireSRWLockExclusive(&g_leanLock);
+        g_leanGX += (0.0f - g_leanGX) * k2, g_leanGZ += (0.0f - g_leanGZ) * k2, g_leanLift += (lift - g_leanLift) * k2;
+        g_leanAX = ax, g_leanAZ = az;
+        ReleaseSRWLockExclusive(&g_leanLock);
+        return;
+    }
+    const bool use = g_leanOn && g_cutMode == 1 && halls::g_rows && inDungeon;
+    if (!use) s_goalX = s_goalZ = s_liftGoal = 0.0f;
+    else if (const uint64_t tick = GetTickCount64(); tick - s_tick > 150) {
+        s_tick = tick;
+        const float reach = std::max(30.0f, std::min(160.0f, g_dist * 0.6f)), soft = reach * 0.6f;
+        const int z0 = static_cast<int>(std::floor(az - reach)), z1 = static_cast<int>(std::floor(az + reach));
+        const int x0 = static_cast<int>(std::floor(ax - reach)), x1 = static_cast<int>(std::floor(ax + reach));
+        const int stride = reach > 80.0f ? 3 : 2;
+        float gx = 0.0f, gz = 0.0f;
+        for (int round = 0; round < 4; ++round) {
+            double sxx = 0.0, sxz = 0.0, szz = 0.0, sxh = 0.0, szh = 0.0;
+            int count = 0;
+            for (int zc = z0; zc <= z1; zc += stride) {
+                if (zc < static_cast<int>(halls::g_z0) || zc >= static_cast<int>(halls::g_z0 + halls::g_rows)) continue;
+                const uint32_t r = static_cast<uint32_t>(zc) - halls::g_z0;
+                const float dz = static_cast<float>(zc) + 0.5f - az;
+                for (uint32_t i = halls::g_rowStart[r]; i < halls::g_rowStart[r + 1]; ++i) {
+                    const halls::Run& run = halls::g_runs[i];
+                    const int a = std::max(x0, static_cast<int>(run.x0)), b = std::min(x1, static_cast<int>(run.x0 + run.length) - 1);
+                    if (a > b) continue;
+                    const float h = static_cast<float>(run.Y()) - h0;
+                    if (std::fabs(h) > 5.0f + g_leanMax * reach * 1.5f) continue;
+                    for (int xc = a + (stride - (a % stride + stride) % stride) % stride; xc <= b; xc += stride) {
+                        const float dx = static_cast<float>(xc) + 0.5f - ax;
+                        const float d2 = dx * dx + dz * dz;
+                        if (d2 > reach * reach) continue;
+                        // (within 5 m of the plane, and 8 cm more a metre out: with 5 m everywhere the floors a
+                        // stair's length away never counted and the plane stayed level from far out; tried on the
+                        // Springlands hall's cells, tools/resources/lean_sim.py: 21% -> 30% of the floor in view shown
+                        // from 400 m over 1003 184 8915, 29% -> 38% from 150 m)
+                        if (std::fabs(h - gx * dx - gz * dz) > 5.0f + 0.08f * std::sqrt(d2)) continue;
+                        const double w = 1.0 / (1.0 + d2 / (soft * soft));
+                        sxx += w * dx * dx, sxz += w * dx * dz, szz += w * dz * dz, sxh += w * dx * h, szh += w * dz * h;
+                        ++count;
+                    }
+                }
+            }
+            // (a little weight on "level": a room's own floor alone gives no lean, and a thin corridor none across it)
+            const double ridge = 25.0 * (count + 1);
+            sxx += ridge, szz += ridge;
+            const double det = sxx * szz - sxz * sxz;
+            if (count < 12 || !(det > 1e-6)) { gx = gz = 0.0f; break; }
+            gx = static_cast<float>((sxh * szz - szh * sxz) / det), gz = static_cast<float>((szh * sxx - sxh * sxz) / det);
+            if (const float g = std::sqrt(gx * gx + gz * gz); g > g_leanMax) gx *= g_leanMax / g, gz *= g_leanMax / g;
+        }
+        s_goalX = gx, s_goalZ = gz;
+        // the lift: how far the floors near the view's middle stand over the plane (nine in ten of them cleared)
+        float lift = 0.0f;
+        if (g_leanLiftMax > 0.0f) {
+            const float nearBy = std::max(25.0f, std::min(reach, g_dist * 0.45f));
+            int bins[16] = {}, all = 0; // (half metres over the plane, to 8 m)
+            for (int zc = static_cast<int>(std::floor(az - nearBy)); zc <= static_cast<int>(std::floor(az + nearBy)); zc += stride) {
+                if (zc < static_cast<int>(halls::g_z0) || zc >= static_cast<int>(halls::g_z0 + halls::g_rows)) continue;
+                const uint32_t r = static_cast<uint32_t>(zc) - halls::g_z0;
+                const float dz = static_cast<float>(zc) + 0.5f - az;
+                for (uint32_t i = halls::g_rowStart[r]; i < halls::g_rowStart[r + 1]; ++i) {
+                    const halls::Run& run = halls::g_runs[i];
+                    const int a = std::max(static_cast<int>(std::floor(ax - nearBy)), static_cast<int>(run.x0)), b = std::min(static_cast<int>(std::floor(ax + nearBy)), static_cast<int>(run.x0 + run.length) - 1);
+                    if (a > b) continue;
+                    const float h = static_cast<float>(run.Y()) - h0;
+                    for (int xc = a; xc <= b; xc += stride) {
+                        const float dx = static_cast<float>(xc) + 0.5f - ax;
+                        if (dx * dx + dz * dz > nearBy * nearBy) continue;
+                        const float over = h - gx * dx - gz * dz;
+                        if (over < -3.0f || over > 8.0f) continue; // (another storey)
+                        ++all;
+                        if (over > 0.75f) ++bins[std::min(15, static_cast<int>(over * 2.0f))];
+                    }
+                }
+            }
+            int over = 0;
+            for (int b = 15; b >= 0 && all > 0; --b) {
+                over += bins[b];
+                if (over * 10 > all) { lift = static_cast<float>(b + 1) * 0.5f; break; } // (more than a tenth of the floor stands this high)
+            }
+            lift = std::min(lift, g_leanLiftMax);
+            // not past the ceiling over the place looked at: rays up from 1.2 m over its floor, at the middle and 3 m
+            // to each side; the lowest but one counts (one may start inside a pillar)
+            if (lift > 0.0f && gameClient) {
+                float clear[5];
+                int n = 0;
+                static const float kOff[5][2] = {{0.0f, 0.0f}, {3.0f, 0.0f}, {-3.0f, 0.0f}, {0.0f, 3.0f}, {0.0f, -3.0f}};
+                for (const auto& o : kOff) {
+                    const float base = h0 + gx * o[0] + gz * o[1];
+                    const float a[3] = {ax + o[0], base + 1.2f, az + o[1]}, b[3] = {ax + o[0], base + g_cutHeight + lift + 1.5f, az + o[1]};
+                    float met[3];
+                    clear[n++] = LiveRay(gameClient, a, b, met) ? met[1] - base : 1e6f;
+                }
+                std::sort(clear, clear + n);
+                const float ceiling = std::min(clear[1], clear[0] < 1.6f ? clear[1] : clear[0]); // (a ray that met something at once began in it)
+                if (ceiling < 1e5f) lift = std::max(0.0f, std::min(lift, ceiling - 0.6f - g_cutHeight));
+            }
+        }
+        s_liftGoal = lift;
+    }
+    const float k = std::min(1.0f, dt * 5.0f);
+    AcquireSRWLockExclusive(&g_leanLock);
+    g_leanGX += (s_goalX - g_leanGX) * k, g_leanGZ += (s_goalZ - g_leanGZ) * k;
+    g_leanLift += (s_liftGoal - g_leanLift) * k;
+    if (std::fabs(s_liftGoal - g_leanLift) < 0.02f) g_leanLift = s_liftGoal;
+    if (!use && std::fabs(g_leanGX) + std::fabs(g_leanGZ) < 1e-4f) g_leanGX = g_leanGZ = 0.0f;
+    g_leanAX = ax, g_leanAZ = az;
+    ReleaseSRWLockExclusive(&g_leanLock);
+}
+// The floor a fill light would stand over: the dungeon scan's walking cells (halls.bin: runs of 1 m cells with the
+// height you stand at) within `reach` of the spot, between `bottom` and `top`; the one nearest the height looked at.
+// "there are these ghost orbs out there, not in any rooms, can we get rid of them?" (the user, 2026-11-29): the grid
+// was blind, and a light out in the fog beside the building shows as a soft ball of lit fog.
+// (px, pz: the place of the floor found, the spot itself if there is floor at it: a light at the grid's own spot
+// beside a room's edge still stood out in the fog, two balls left from 160 m, seen 2026-11-29)
+bool FillFloor(double x, double z, double reach, float top, float bottom, float level, float& y, double* px = nullptr, double* pz = nullptr) {
+    if (!halls::g_rows) return false;
+    bool any = false, atSpot = false;
+    float best = 0.0f;
+    double bx = x, bz = z;
+    for (int a = -1; a <= 1; ++a)
+        for (int b = -1; b <= 1; ++b) {
+            const int zc = static_cast<int>(std::floor(z + b * reach)), xc = static_cast<int>(std::floor(x + a * reach));
+            if (zc < static_cast<int>(halls::g_z0) || zc >= static_cast<int>(halls::g_z0 + halls::g_rows) || xc < 0) continue;
+            const uint32_t r = static_cast<uint32_t>(zc) - halls::g_z0;
+            for (uint32_t i = halls::g_rowStart[r]; i < halls::g_rowStart[r + 1]; ++i) {
+                const halls::Run& run = halls::g_runs[i];
+                if (xc < run.x0 || xc >= run.x0 + run.length) continue;
+                const float h = static_cast<float>(run.Y());
+                if (h > top || h < bottom) continue;
+                const bool here = a == 0 && b == 0;
+                if (!any || (here && !atSpot) || (here == atSpot && std::fabs(h - level) < std::fabs(best - level))) {
+                    if (any && atSpot && !here) continue;
+                    best = h, any = true, atSpot = here, bx = xc + 0.5, bz = zc + 0.5;
+                }
+            }
+        }
+    y = best;
+    if (px) *px = atSpot ? x : bx;
+    if (pz) *pz = atSpot ? z : bz;
+    return any;
+}
+bool g_fillInDungeon = false; // your character is in a dungeon (DrawInner)
+int g_fillByFloor = 1, g_fillSkipped = 0; // (dev op "live byfloor 0|1"; dev: lights left out last frame)
+void FillLights(bool on, float fx, float feetY, float fz) {
+    if (!g_fill) {
+        if (!on) return;
+        static uint64_t s_tried = 0;
+        if (GetTickCount64() - s_tried < 2000) return;
+        s_tried = GetTickCount64();
+        HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(FillShare), L"Local\\GreeneyeFillLights.v2");
+        if (h) g_fill = static_cast<FillShare*>(MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, sizeof(FillShare)));
+        if (!g_fill) return;
+    }
+    if (!on || !g_lights) {
+        g_fill->count = 0;
+        g_fill->tick = GetTickCount64();
+        return;
+    }
+    // The lights stand on a lattice fixed to the world, 12 m apart, and nothing about one changes with the zoom: its
+    // place, height, reach and strength are the same from 20 m and from 200 m. Until 2026-11-29 the spacing, height,
+    // reach and strength all grew with the view's distance, so every step of the wheel moved every light and changed
+    // its strength ("light flicking when zooming", the user's recording, evidence\live-view-level-cut\zoom-flicker).
+    // What the zoom changes is how far out lights are placed: rings of lattice cells round the view's middle, nearest
+    // first, to what the view shows or to the 128 Radiance takes.
+    const int n = 11; // (the blind grid outside dungeons: 11 x 11)
+    const float wide = 1.0f;
+    const double step = g_lightStep, cx = std::round(fx / step) * step, cz = std::round(fz / step) * step;
+    uint32_t count = 0;
+    // In a dungeon a light stands only where there is floor within its own cell, over that floor; elsewhere the whole
+    // grid.
+    const float top = feetY + 3.5f, bottom = feetY - 4.5f;
+    // (in a dungeon with no floor under the grid at all, the view slid off the building, there are no lights: the
+    // whole grid then stood in the fog as rows of balls, seen 2026-11-29)
+    bool byFloor = g_fillByFloor && g_fillInDungeon;
+    float floorY = 0.0f;
+    if (g_fillByFloor && !byFloor)
+        for (int i = 0; i < n && !byFloor; ++i)
+            for (int j = 0; j < n && !byFloor; ++j) byFloor = FillFloor(cx + (i - n / 2) * step, cz + (j - n / 2) * step, step / 3.0, top, bottom, feetY, floorY);
+    g_fillSkipped = 0;
+    const int rings = byFloor ? std::max(5, std::min(16, static_cast<int>(std::ceil((g_dist * 0.9f + 30.0f) / step)))) : n / 2;
+    for (int ring = 0; ring <= rings && count < kFillMax; ++ring)
+        for (int i = -ring; i <= ring && count < kFillMax; ++i)
+            for (int j = -ring; j <= ring && count < kFillMax; ++j) {
+                if (std::max(std::abs(i), std::abs(j)) != ring) continue;
+                float standY = feetY;
+                double standX = cx + i * step, standZ = cz + j * step;
+                // (the floor looked for is the one the cut shows there: it leans, LeanAt)
+                const float ln = g_cutMode == 1 ? LeanAt(standX, standZ) : 0.0f;
+                // (not the nearest floor under it where the storey has none: tried 2026-11-29 for the sunken hall east of the
+                // Springlands hall's end room, dark from 350 m; the lights went to a floor 30 m under the end room
+                // instead, a lit square in the fog, and the 128 were used up before the rooms looked at)
+                if (byFloor && !FillFloor(standX, standZ, step / 3.0, top + ln, bottom + ln, feetY + ln, standY, &standX, &standZ)) {
+                    ++g_fillSkipped;
+                    continue;
+                }
+                g_fill->position[count][0] = standX;
+                g_fill->position[count][1] = (byFloor ? standY : feetY) + g_lightHeight;
+                g_fill->position[count][2] = standZ;
+                ++count;
+            }
+    g_fill->red = 255.0f, g_fill->green = 244.0f, g_fill->blue = 225.0f;
+    // (farther out the daylight round the building takes more of the picture and the game exposes for it: the lights
+    // grow with the square of the distance past 40 m)
+    // (to four times, at 80 m, since the lights no longer go at 75 m from the camera: at nine times from 200 m the
+    // lit fog whited the whole picture out, the user's screenshot, 2026-11-29)
+    // No more with distance: that growth made up, unknowingly, for the game fading the lights out from 50 m to 75 m of
+    // the camera (LightReach); with the fade gone it whited the picture out (tilted from 70 m, seen 2026-11-29).
+    const float farther = wide;
+    g_fill->intensity = (g_lightIntensity + (std::max(g_lightIntensity, g_lightDay) - g_lightIntensity) * g_dayLight) * farther * farther, g_fill->radius = g_lightRadius * wide;
+    // Under the level cut a light reaches the picture only while the camera itself is inside the light's radius. The
+    // game looks its lights up by a pixel's distance, worked out from the depth picture, and the level cut's depth
+    // says "right at the camera" for every pixel (ClipLevel): so only lights whose sphere holds the camera are found.
+    // Measured 2026-11-29 on one floor at one time of day (brightness of 255): 118 and 123 from 14 m and 15 m, 38 and
+    // 42 from 16 m and 17 m (radius 30, lights 2.4 m up: the nearest is 30 m off at about 16 m); from 25 m 42 with
+    // radius 30, 138 with radius 60, 135 with the slanted cut, whose depth is true ("figure this out, find out what
+    // is causing it", the user's three screenshots, 14 m bright and 17 m dark). So the radius takes in the camera:
+    // the view's distance and the grid's far corner.
+    // ... up to 130 m of radius (the view some 50 m off): lights that reach farther shine through so much fog that
+    // from 110 m the fog round the building was bright and the building black, and from 200 m the picture white (seen
+    // 2026-11-29, also at a sixth of the strength). Past that the floor has the lights' bounce only, as before this.
+    // The mend at the root is the distance the game reads from the level cut's depth (telling it another near
+    // distance, "live lnear 1", changed nothing in this).
+    if (const float need = g_dist + static_cast<float>(step) * (n / 2) * 1.42f + 10.0f; g_cutMode == 1 && g_lightInflate && need <= 130.0f) g_fill->radius = std::max(g_fill->radius, need);
+    // From how far the lights are seen: Radiance sets the light effect's own fade distance (50 m as shipped, gone at
+    // 75 m) to this. Without it nothing in a room was lit from 85 m up ("nothing looks lit up from here", the user,
+    // 2026-11-29; found with the effect's parameter list and the game's Vfx_SetParameters, re/atlas/lights.md).
+    g_fill->pad = 2000.0f;
+    g_fill->magic = 0x314c4647u;
+    g_fill->count = count;
+    g_fill->tick = GetTickCount64();
+}
+// The cut the view comes up with, until End (or a dev op) picks one: level over the floor shown when the renderer's
+// projection is hooked and the voxel shading was fixed at this game's start (map_shader.inl), else the slanted cutaway.
+void PickCut() {
+    if (!g_cutAuto) return;
+    if (g_renderProjNext && map_shader::BrickRaysFixed()) g_cutMode = 1, g_cut = 0.0f;
+    else g_cutMode = 2, g_cutStyle = 1, g_cut = g_cutKept > 0.0f ? g_cutKept : 6.0f;
+}
+extern int g_pickState, g_tpAsked, g_reachState;
+extern uint32_t g_featClear, g_featTaken, g_featSeen;
+extern float g_sizeBias;
+extern int g_sizeState;
+extern uint8_t g_reachRecord[0xC0], g_reachEntry[0xC0];
+extern int g_reachEntries, g_reachParamCount, g_reachMarked;
+extern uint8_t g_reachParams[24 * 12];
+extern float g_reachP4, g_reachP36, g_reachP4Was, g_reachP36Was;
+extern bool g_lightInflate;
+extern int g_fillByFloor, g_fillSkipped;
+extern float g_pickAt[3], g_reachSeen[2];
+// From the dungeon map's [3D] button: the World Map is closed (Esc, given to the game) and, as the play screen is back,
+// the view comes up on the storey the map showed (floors counted as the map counts them, from 0). And back: the view's
+// [2D] button puts the view away and gives the game its map key.
+uint64_t g_fromMapUntil = 0; // the view is to come up once the play screen is back, before this tick
+int g_floorWant = -1;        // the storey to show as it does
+bool g_showMapAfter = false; // (dev: the last [2D] press reached the game)
+bool OpenFromMap(int floorNumber) {
+    if (!HookCamera() || !HookRawImport()) return false;
+    if (!PostGameKey(VK_ESCAPE)) return false;
+    g_fromMapUntil = GetTickCount64() + 3000, g_floorWant = floorNumber;
+    if (g_log) g_log("Live view: opening from the dungeon map on floor %d", floorNumber + 1);
+    return true;
+}
+// See inside: the level cut, the slanted cut, none
+void NextCut() {
+    g_cutAuto = false;
+    // level over the floor shown -> the slanted cutaway (the view's middle always clear) -> no cut -> level
+    if (g_cutMode == 1) g_cutMode = 2, g_cutStyle = 1;
+    else if (g_cutMode == 2) g_cutMode = 0, g_cutStyle = 1;
+    else g_cutMode = g_renderProjNext && map_shader::BrickRaysFixed() ? 1 : 2, g_cutStyle = 1;
+    g_cut = g_cutMode == 2 ? (g_cutKept > 0.0f ? g_cutKept : 6.0f) : 0.0f;
+}
+    // Undo and redo of the view ("ctrl z and ctrl y should undo / redo view changes", the user, 2026-11-29): the map's
+    // own undo / redo keys ([Keys] FilterUndo, FilterRedo: Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z, on a controller RS + Left /
+    // Right). A view is where it looks, from how far, turned and tilted how, on which floor. One is kept each time
+    // the view has changed and then stood still for 0.4 s with no mouse button down (a drag, a zoom, a floor step
+    // with its slide: one step back each), 64 at most; undo goes back through them, redo forward again, and a new
+    // change after an undo drops what redo held.
+void History(bool keys) {
+    {
+        struct ViewState {
+            float panX, panZ, dist, yaw, tilt;
+            int floor;
+        };
+        static ViewState s_settled{}, s_seen{};
+        static std::vector<ViewState> s_undo, s_redo;
+        static uint64_t s_changed = 0;
+        static bool s_undoWas = false, s_redoWas = false;
+        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift};
+        const auto same = [](const ViewState& a, const ViewState& b) {
+            return std::fabs(a.panX - b.panX) + std::fabs(a.panZ - b.panZ) < 0.5f && std::fabs(a.dist - b.dist) < 0.5f && std::fabs(a.yaw - b.yaw) < 0.01f &&
+                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor;
+        };
+        const auto apply = [&](const ViewState& v) {
+            g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
+            g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
+            if (g_floorShift != v.floor) g_floorShift = v.floor, g_floorKeep = true;
+            g_floorFollow = false;
+            g_floorAnchorOn = true, g_floorAnchorX = v.panX, g_floorAnchorZ = v.panZ; // (the place looked at is the one put back)
+            s_settled = s_seen = v;
+            g_menu = false;
+        };
+        const uint64_t tick = GetTickCount64();
+        if (g_historyReset) g_historyReset = false, s_settled = s_seen = live, s_undo.clear(), s_redo.clear();
+        if (!same(live, s_seen)) s_seen = live, s_changed = tick;
+        else if (!same(live, s_settled) && tick - s_changed > 400 && !g_curLeft && !g_curRight) {
+            s_undo.push_back(s_settled);
+            if (s_undo.size() > 64) s_undo.erase(s_undo.begin());
+            s_redo.clear();
+            s_settled = live;
+        }
+        // (dev ops "live undo" / "live redo": one press each, for tests without the keyboard)
+        const bool undoDown = (keys && BindingDown(g_keys.undo)) || g_devUndo.exchange(false), redoDown = (keys && BindingDown(g_keys.redo)) || g_devRedo.exchange(false);
+        if (undoDown && !s_undoWas) {
+            if (!same(live, s_settled)) { // (a change still under way: back to where it began)
+                s_redo.push_back(live);
+                apply(ViewState(s_settled));
+            } else if (!s_undo.empty()) {
+                s_redo.push_back(s_settled);
+                const ViewState back = s_undo.back();
+                s_undo.pop_back();
+                apply(back);
+            }
+        } else if (redoDown && !s_redoWas && !s_redo.empty()) {
+            s_undo.push_back(s_settled);
+            const ViewState on = s_redo.back();
+            s_redo.pop_back();
+            apply(on);
+        }
+        s_undoWas = undoDown, s_redoWas = redoDown;
+        g_historyDepth[0] = static_cast<int>(s_undo.size()), g_historyDepth[1] = static_cast<int>(s_redo.size());
+    }
+}
+// The keys ([Keys] LiveView...: Ctrl + Shift + L on / off; Page Up / Page Down nearer / farther; the arrow keys slide
+// the view, Home back to you, End the cut; each with its controller chord)
+void Keys() {
+    // (the view asked for from the dungeon map comes up whether or not the game is in front)
+    bool fromMap = false;
+    if (g_fromMapUntil) {
+        if (GetTickCount64() > g_fromMapUntil || g_on) g_fromMapUntil = 0;
+        else fromMap = true, g_fromMapUntil = 0;
+    }
+    const bool focus = inp::GameHasFocus() && !GameTextInputActive();
+    if (!focus && !fromMap) {
+        if (g_on) History(false); // (the view's history is kept with the game behind another window too; no keys then)
+        return;
+    }
+    static bool s_was = false;
+    if (focus && g_on && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) g_liveEsc = true; // (Esc leaves, however the press arrives)
+    const bool toggle = focus && BindingDown(g_keys.liveView);
+    if ((toggle && !s_was) || fromMap) {
+        g_on = !g_on && HookCamera();
+        if (g_on) HookRawImport();
+        if (g_on) g_openPending = true, g_historyReset = true;
+        g_panX = g_panZ = 0.0f;
+        ResetMouse();
+        if (g_log) g_log("Live view %s (%.0f m up)", g_on ? "on" : "off", g_dist);
+    }
+    s_was = toggle;
+    if (!g_on || !focus) return;
+    static std::chrono::steady_clock::time_point s_last{};
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(0.1f, std::chrono::duration<float>(now - s_last).count());
+    s_last = now;
+    const float turn = (BindingDown(g_keys.liveZoomOut) ? 1.0f : 0.0f) - (BindingDown(g_keys.liveZoomIn) ? 1.0f : 0.0f);
+    if (turn != 0.0f) g_distGoal = std::max(12.0f, std::min(g_distMax, g_distGoal * std::exp(turn * 1.1f * dt))), g_distChosen = true;
+    // the arrow keys slide the view over the ground (up the screen is away from the camera), Home brings it back
+    History(true);
+    // the floor keys (Ctrl + Up / Down as they ship: the arrows alone slide the view, so not while a floor key is held)
+    const bool floorUp = BindingDown(g_keys.floorUp), floorDown = BindingDown(g_keys.floorDown);
+    static bool s_floorUp = false, s_floorDown = false;
+    if (floorUp && !s_floorUp) ++g_floorStepReq;
+    if (floorDown && !s_floorDown) --g_floorStepReq;
+    s_floorUp = floorUp, s_floorDown = floorDown;
+    const bool floorKey = floorUp || floorDown;
+    // (a key binding holds only with exactly its own modifiers: with Shift down "W" was no longer W, and the fast key
+    // stopped the slide it was to speed up ("pressing and holding shift stops movement", the user, 2026-11-29). While
+    // the fast key is held, its own modifiers do not count against the slide keys.)
+    const bool fastHeld = BindingDown(g_keys.liveFast);
+    bool fastShift = false, fastCtrl = false, fastAlt = false;
+    for (int i = 0; i < g_keys.liveFast.keyCount; ++i) fastShift |= g_keys.liveFast.keys[i].shift, fastCtrl |= g_keys.liveFast.keys[i].ctrl, fastAlt |= g_keys.liveFast.keys[i].alt;
+    const auto slideDown = [&](const inp::Binding& b) {
+        return inp::KeysHeld(b, [&](int vk) {
+                   if (fastHeld && ((vk == VK_SHIFT && fastShift) || (vk == VK_CONTROL && fastCtrl) || (vk == VK_MENU && fastAlt))) return false;
+                   return static_cast<bool>(KeyIsDown(vk));
+               }) ||
+               (b.padCount && inp::PadHeld(b, inp::ReadPad()));
+    };
+    const float fwd = floorKey ? 0.0f : (slideDown(g_keys.liveUp) ? 1.0f : 0.0f) - (slideDown(g_keys.liveDown) ? 1.0f : 0.0f);
+    const float side = floorKey ? 0.0f : (slideDown(g_keys.liveRight) ? 1.0f : 0.0f) - (slideDown(g_keys.liveLeft) ? 1.0f : 0.0f);
+    const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
+    if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
+    // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
+    if (BindingDown(g_keys.liveHome)) g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    // End: what stands between the camera and you cut away, or not
+    static bool s_end = false;
+    const bool end = BindingDown(g_keys.liveInside);
+    if (end && !s_end) NextCut();
+    s_end = end;
+    // the left stick slides the view too
+    {
+        const float sx = static_cast<float>(g_liveStickX) / 32767.0f, sy = static_cast<float>(g_liveStickY) / 32767.0f;
+        if (std::fabs(sx) > 0.22f || std::fabs(sy) > 0.22f) Pan(sy * g_dist * 0.9f * fast * dt, sx * g_dist * 0.9f * fast * dt), g_glide = false;
+    }
+}
+// The pointer's work, each drawn frame (also without the game in front: the dev op feeds the same counters). mh, mv:
+// metres of ground a root unit across and up the screen, at the view's middle.
+// Embervale Teleport from the view ("let's also make it so the Embervale Teleport works with the prototype", the user,
+// 2026-11-29): the teleport key ([Keys] LiveViewTeleport, Shift + left mouse as Embervale Teleport ships) held a
+// second on a spot the pointer's ground marker stands on asks Embervale Teleport, through its MapTeleportRequestAt
+// export, to take you there at that height (it lands on the floor found 3 m under to 4 m over it, as from a dungeon
+// map). A ring fills round the pointer meanwhile; letting go, or moving off the spot, calls it off. While the key is
+// down the view is not dragged and no menu opens.
+int g_uiOver = 0;            // the view's own button the pointer is on (DrawInner's floor row)
+unsigned g_legendKinds = 0;  // what DrawTraps drew (its legend's rows)
+bool g_tpHold = false;       // the teleport key is down (Mouse: no drag)
+uint64_t g_tpStart = 0;      // the hold's start (0: none)
+bool g_tpSpent = false;      // this press has fired or was called off: the key has to come up first
+float g_tpX = 0.0f, g_tpY = 0.0f;
+int g_tpAsked = 0;           // (dev: how the last ask went: copies that took it, -1 no Embervale Teleport)
+double g_tpTarget[3] = {}; // where the hold in progress goes: taken as it starts
+bool g_tpPin = false;      // ... a pin (Embervale Teleport lands beside it, as from the map), else a spot of ground
+char g_tpName[128] = "", g_tpPlace[160] = ""; // the pin's name and the dungeon's, for Embervale Teleport's notices
+bool g_tpLeaving = false;   // a teleport was taken: the view goes once the key and the mouse are let go
+uint64_t g_tpLeaveTick = 0; // ... and have been for a moment
+int AskTeleport(double x, double y, double z, bool pin) {
+    using Export = int (*)(double, double, double);
+    using ExportPin = int (*)(double, double, double, int);
+    using ExportLive = int (*)(double, double, double, int, const char*, const char*);
+    int took = -1;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE) return -1;
+    MODULEENTRY32W module{};
+    module.dwSize = sizeof(module);
+    if (Module32FirstW(snapshot, &module)) do {
+            // (a hot reload leaves old copies loaded; only the running one acts on its request)
+            auto fn = reinterpret_cast<Export>(GetProcAddress(module.hModule, "MapTeleportRequestAt"));
+            auto fnPin = reinterpret_cast<ExportPin>(GetProcAddress(module.hModule, "MapTeleportRequestPin"));
+            auto fnLive = reinterpret_cast<ExportLive>(GetProcAddress(module.hModule, "MapTeleportRequestLive"));
+            if (!fnLive && (pin ? !fnPin : !fn)) continue;
+            if (took < 0) took = 0;
+            if ((fnLive ? fnLive(x, y, z, pin ? 1 : 0, g_tpName, g_tpPlace) : pin ? fnPin(x, y, z, 1) : fn(x, y, z)) == 1) ++took;
+        } while (Module32NextW(snapshot, &module));
+    CloseHandle(snapshot);
+    return took;
+}
+void Mouse(const float* viewport, float mh, float mv) {
+    static std::chrono::steady_clock::time_point s_last{};
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(0.1f, std::chrono::duration<float>(now - s_last).count());
+    s_last = now;
+    // (the raw mouse counts are window pixels; the pointer lives in root units)
+    float perPixel = 1.0f;
+    if (RECT rc{}; g_liveHwnd && GetClientRect(g_liveHwnd, &rc) && rc.right > 100) perPixel = viewport[2] / static_cast<float>(rc.right);
+    const float dx = perPixel * static_cast<float>(InterlockedExchange(&g_liveDx, 0)), dy = perPixel * static_cast<float>(InterlockedExchange(&g_liveDy, 0));
+    const long wheel = InterlockedExchange(&g_liveWheel, 0);
+    // (a button the view holds that is no longer down: its release never came, as when the window lost the mouse
+    // mid-drag; left held, the pointer stayed hidden and every move turned the view, "game may have locked up", the
+    // user, 2026-11-27. The buttons' own state is asked while the game is in front.)
+    if (inp::GameHasFocus()) {
+        if ((g_liveButtons & 1) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) InterlockedAnd(&g_liveButtons, ~1L);
+        if ((g_liveButtons & 2) && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) InterlockedAnd(&g_liveButtons, ~2L), ++g_rightCleared;
+    }
+    const LONG buttons = g_liveButtons;
+    const bool left = (buttons & 1) != 0, right = (buttons & 2) != 0;
+    const long downs = InterlockedExchange(&g_liveLeftDowns, 0);
+    if (g_curX < 0.0f) g_curX = viewport[0] + viewport[2] * 0.5f, g_curY = viewport[1] + viewport[3] * 0.5f;
+    if (left && !g_curLeft) g_downX = g_curX, g_downY = g_curY, g_curDragged = false;
+    if (g_tpHold) g_curDragged = true; // (no click comes of it)
+    if (left && g_curLeft && !right && !g_tpHold) {
+        // the ground under the pointer stays under it: the view moves the other way
+        if (dx != 0.0f || dy != 0.0f) {
+            Pan(dy * mv, -dx * mh);
+            g_glide = false;
+            if (std::fabs(g_curX + dx - g_downX) + std::fabs(g_curY + dy - g_downY) > 6.0f) g_curDragged = true;
+        }
+    }
+    if (right) {
+        // a right drag turns the view and tilts it (down as the mouse goes down, to straight overhead)
+        g_yaw -= dx * 0.0045f; // (the other way since 2026-11-29: "Invert the horizontal axis", the user: dragging right now turns the picture with the hand)
+        g_tilt = std::max(g_tiltMin, std::min(1.553f, g_tilt + dy * 0.0045f));
+        g_menu = false; // (the menu was for a spot of the picture as it stood)
+    } else if (g_curRight && g_tilt > 1.40f) {
+        g_tilt = 1.553f; // (let go within some 9 degrees of overhead: overhead it is, where the drawn floor fits)
+    }
+    if (const float ry = static_cast<float>(g_liveStickRY) / 32767.0f; std::fabs(ry) > 0.22f)
+        g_tilt = std::max(0.35f, std::min(1.553f, g_tilt - ry * 1.4f * dt));
+    if (!right) {
+        g_curX = std::max(viewport[0] + 4.0f, std::min(viewport[0] + viewport[2] - 4.0f, g_curX + dx));
+        g_curY = std::max(viewport[1] + 4.0f, std::min(viewport[1] + viewport[3] - 4.0f, g_curY + dy));
+    }
+    if (wheel != 0) g_menu = false;
+    // (with the floor key held, Ctrl as set: a notch up is a floor up, a notch down a floor down, and no zoom)
+    static long s_floorWheel = 0;
+    if (wheel != 0 && BindingDown(g_keys.liveFloorWheel)) {
+        s_floorWheel += wheel;
+        for (; s_floorWheel >= 120; s_floorWheel -= 120) ++g_floorStepReq;
+        for (; s_floorWheel <= -120; s_floorWheel += 120) --g_floorStepReq;
+    } else if (wheel != 0) {
+        s_floorWheel = 0;
+        g_distGoal = std::max(12.0f, std::min(g_distMax, g_distGoal * std::exp(-static_cast<float>(wheel) / 120.0f * 0.18f))), g_distChosen = true;
+    }
+    g_dist += (g_distGoal - g_dist) * std::min(1.0f, dt * 9.0f);
+    if (g_glide) {
+        const float gx = g_glideX - g_panX, gz = g_glideZ - g_panZ;
+        if (std::fabs(gx) + std::fabs(gz) < 0.15f) g_panX = g_glideX, g_panZ = g_glideZ, g_glide = false;
+        else g_panX += gx * std::min(1.0f, dt * 7.0f), g_panZ += gz * std::min(1.0f, dt * 7.0f);
+    }
+    (void)downs;
+    g_curLeft = left, g_curRight = right;
+}
+// Your waypoint (the UI state's slot, kWaypointSlotOffset: 32.32 fixed point at +0x10 / +0x18 / +0x20, x and z both 0
+// when none is set)
+bool Waypoint(float& x, float& y, float& z) {
+    auto* g = static_cast<uint8_t*>(GetUiG());
+    __try {
+        uint8_t* ui = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
+        if (!ui || !*reinterpret_cast<void**>(ui)) return false;
+        const uint8_t* wp = ui + kWaypointSlotOffset;
+        const int64_t rx = *reinterpret_cast<const int64_t*>(wp + 0x10), ry = *reinterpret_cast<const int64_t*>(wp + 0x18), rz = *reinterpret_cast<const int64_t*>(wp + 0x20);
+        if (rx == 0 && rz == 0) return false;
+        x = static_cast<float>(static_cast<double>(rx) / 4294967296.0), y = static_cast<float>(static_cast<double>(ry) / 4294967296.0);
+        z = static_cast<float>(static_cast<double>(rz) / 4294967296.0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The game's own waypoint (kCmdWaypoint: position at +8, +0x10, +0x18 as 32.32 fixed point, set / clear at +0x20) and ping
+// (kCmdPing: the position alone) commands, as its map's marker menu sends them (decomp dispatch 085c7f0)
+void SendSpot(uint8_t* client, uint8_t code, float x, float y, float z, bool enable) {
+    uint8_t* gameClient = GameClientOf(client);
+    if (!g_sendCommand || !gameClient) return;
+    alignas(8) uint8_t command[0x410]{};
+    command[0] = code;
+    const int64_t pos[3] = {static_cast<int64_t>(static_cast<double>(x) * 4294967296.0), static_cast<int64_t>(static_cast<double>(y) * 4294967296.0),
+                            static_cast<int64_t>(static_cast<double>(z) * 4294967296.0)};
+    std::memcpy(command + 8, pos, sizeof(pos));
+    if (code == kCmdWaypoint) command[0x20] = enable ? 1 : 0;
+    g_sendCommand(gameClient, command);
+    if (g_log) g_log("Live view: %s at %.0f %.0f %.0f", code == kCmdPing ? "ping" : enable ? "waypoint set" : "waypoint cleared", x, y, z);
+}
+const char* LiveChestName(size_t c) { return umm_lang::T(IsWoodChest(c) ? umm_lang::Str::WoodChest : IsGoldChest(c) ? umm_lang::Str::GoldChest : umm_lang::Str::SilverChest); }
+void LogCamera() {
+    g_cutLog = 3;
+    if (g_log)
+        g_log("Live view: raw input read %s, %ld events handed to the game blank", g_rawHooked ? "hooked" : "not hooked", g_rawBlanked);
+    if (g_log)
+        g_log("Live view: hook handed %ld messages: raw input %ld (mouse %ld, keys %ld); peeked without removing %ld (raw input among them %ld); hook %s", g_lvCalls, g_lvInput,
+              g_lvMouse, g_lvKeys, g_lvNoRemove, g_lvInputNoRemove, g_mapKeyWheelHook ? "installed" : "NOT installed");
+    if (g_log)
+        g_log("Live view: mouse buttons held %ld (1 left, 2 right), the system's own: left %d right %d, game in front %d; turn %.1f deg tilt %.1f deg; right presses seen %d, let go by the frame check %d; pointer %.0f %.0f",
+              g_liveButtons, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0, (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 1 : 0, inp::GameHasFocus() ? 1 : 0, g_yaw * 57.2958f,
+              g_tilt * 57.2958f, g_rightSeen, g_rightCleared, g_curX, g_curY);
+    if (g_log) g_log("Live view: level cut frames %d, not laid %d, day %.0f s light %.2f, mode %d style %d, height %.1f over %.1f", g_levelDone, g_levelNo, g_daySecSeen, g_dayLight, g_cutMode, g_cutStyle, g_cutHeight, g_feetY);
+    g_levelLog = 3;
+    if (g_log) g_log("Live view: voxel detail focus moved %d times (hook %s, %s); terrain mesher focus was %.1f %.1f %.1f (moved %d)", g_focusDone, g_brickFocusNext ? "in" : "not in", g_focusMove ? "on" : "off", g_mesherSeen[0], g_mesherSeen[1], g_mesherSeen[2], g_mesherMove);
+    for (int i = 0; i < 4; ++i)
+        if (g_log) g_log("Live view: culling sub-view (seen %d, try %d): least size %g, exclusion %g %g %g (on %d), inclusion %g %g %g (on %d), frustum %d, flags %d %d %d %d %d", g_cullSeen, g_cullTry, g_cullLog[i][0], g_cullLog[i][1], g_cullLog[i][2], g_cullLog[i][3], g_cullFlags[i][0], g_cullLog[i][4], g_cullLog[i][5], g_cullLog[i][6], g_cullFlags[i][1], g_cullFlags[i][2], g_cullFlags[i][3], g_cullFlags[i][4], g_cullFlags[i][5], g_cullFlags[i][6], g_cullFlags[i][7]);
+    if (g_log) g_log("Live view: terrain mesher focus given %.1f %.1f %.1f, replaced %d times (%s)", g_mesherGiven[0], g_mesherGiven[1], g_mesherGiven[2], g_mesherDone, g_mesherFocus ? "on" : "off");
+    if (g_log) g_log("Live view: terrain mesher's third argument: position %.1f %.1f %.1f, then %g %g; pulled in %d times (to %.0f m, switch %d)", g_mesherParam[0], g_mesherParam[1], g_mesherParam[2], g_mesherParam[3], g_mesherParam[4], g_mesherParamDone, g_mesherReach, g_mesherFocus);
+    if (g_log) g_log("Live view: terrain mesher's block as floats: %g %g %g %g %g %g %g %g %g %g (as whole numbers: %u %u %u %u)", g_mesherRaw[0], g_mesherRaw[1], g_mesherRaw[2], g_mesherRaw[3], g_mesherRaw[4], g_mesherRaw[5], g_mesherRaw[6], g_mesherRaw[7], g_mesherRaw[8], g_mesherRaw[9], *reinterpret_cast<uint32_t*>(&g_mesherRaw[6]), *reinterpret_cast<uint32_t*>(&g_mesherRaw[7]), *reinterpret_cast<uint32_t*>(&g_mesherRaw[8]), *reinterpret_cast<uint32_t*>(&g_mesherRaw[9]));
+    {
+        const float x = g_dbgAt[0], y = g_dbgAt[1], z = g_dbgAt[2];
+        {
+            const int d = g_dbgFloor[0], part = g_dbgFloor[1], level = g_dbgFloor[2];
+            char line[300];
+            int n = std::snprintf(line, sizeof(line), "Live view: floors: at %.0f %.0f %.0f dungeon %d part %d level %d, parts %d, split %d, total %d; levels a part:", x, y, z, d, part, level, d >= 0 ? halls::FloorCount(d) : 0, d >= 0 && halls::SplitParts(d) ? 1 : 0, d >= 0 ? halls::LevelTotal(d, part) : 0);
+            for (int f = 0; d >= 0 && f < halls::FloorCount(d) && f < 12 && n < 280; ++f) n += std::snprintf(line + n, sizeof(line) - n, " %d", halls::LevelCount(d, f));
+            if (g_log) g_log("%s", line);
+        }
+    }
+    {
+        // (dev: the doors, switches and traps within 14 m of the view's middle, with their heights)
+        char line[700];
+        int n = std::snprintf(line, sizeof(line), "Live view: marks near the middle %.0f %.0f (view at %.1f):", g_dbgAt[0] + g_panX, g_dbgAt[2] + g_panZ, g_dbgAt[1] + g_panY);
+        for (size_t i = 0; i < halls::g_traps.size() && n < 640; ++i) {
+            const halls::Trap& tr = halls::g_traps[i];
+            if (std::fabs(tr.x - (g_dbgAt[0] + g_panX)) > 14.0f || std::fabs(tr.z - (g_dbgAt[2] + g_panZ)) > 14.0f || std::fabs(tr.y - (g_dbgAt[1] + g_panY)) > 30.0f) continue;
+            n += std::snprintf(line + n, sizeof(line) - n, " [kind %d flag %d at %.0f %.1f %.0f live %d", tr.kind, tr.pad[0], tr.x, tr.y, tr.z, i < halls::g_trapLive.size() ? halls::g_trapLive[i] : -1);
+            if (i < halls::g_trapDbg.size()) n += std::snprintf(line + n, sizeof(line) - n, " verb %08x logic %d has %d", halls::g_trapDbg[i].verb, halls::g_trapDbg[i].logic, halls::g_trapDbg[i].has);
+            n += std::snprintf(line + n, sizeof(line) - n, "]");
+        }
+        if (g_log) g_log("%s", line);
+    }
+    if (g_log) g_log("Live view: view history: %d to undo, %d to redo", g_historyDepth[0], g_historyDepth[1]);
+    if (g_log) g_log("Live view: fill lights by floor %d: %u standing, %d left out", g_fillByFloor, g_fill ? g_fill->count : 0u, g_fillSkipped);
+    if (g_log) g_log("Live view: true near %d: asked %.3f, given %.3f / %.3f, the client's was %.3f", g_trueNear, g_trueNearWant.load(), g_trueNearGiven[0].load(), g_trueNearGiven[1].load(), g_nearSeen);
+    if (g_log) g_log("Live view: culling camera pulled in %d times (to %.0f m)", g_lodDone, g_lodDist);
+    {
+        char line[900];
+        int n = 0;
+        for (int o = 0; o < 0xC0 && n < 860; o += 4) {
+            uint32_t u;
+            float f;
+            std::memcpy(&u, g_reachRecord + o, 4), std::memcpy(&f, g_reachRecord + o, 4);
+            if (u == 0) continue;
+            n += (std::fabs(f) > 0.001f && std::fabs(f) < 1e7f) ? std::snprintf(line + n, sizeof(line) - n, " +%02x %g", o, f) : std::snprintf(line + n, sizeof(line) - n, " +%02x %08x", o, u);
+        }
+        line[n] = 0;
+        if (g_log) g_log("Live view: light effect record:%s", line);
+        n = 0;
+        for (int o = 0; o < 0xC0 && n < 860; o += 4) {
+            uint32_t u;
+            float f;
+            std::memcpy(&u, g_reachEntry + o, 4), std::memcpy(&f, g_reachEntry + o, 4);
+            if (u == 0) continue;
+            n += (std::fabs(f) > 0.001f && std::fabs(f) < 1e7f) ? std::snprintf(line + n, sizeof(line) - n, " +%02x %g", o, f) : std::snprintf(line + n, sizeof(line) - n, " +%02x %08x", o, u);
+        }
+        line[n] = 0;
+        if (g_log) g_log("Live view: light effects running %d, the first:%s", g_reachEntries, line);
+        n = 0;
+        for (int i = 0; i < g_reachParamCount && n < 860; ++i) {
+            uint32_t h, ty;
+            uint16_t o, s;
+            std::memcpy(&h, g_reachParams + i * 12, 4), std::memcpy(&ty, g_reachParams + i * 12 + 4, 4), std::memcpy(&o, g_reachParams + i * 12 + 8, 2), std::memcpy(&s, g_reachParams + i * 12 + 10, 2);
+            n += std::snprintf(line + n, sizeof(line) - n, " [%08x type %08x at %u size %u]", h, ty, o, s);
+        }
+        line[n] = 0;
+        if (g_log) g_log("Live view: light effect parameters:%s; marked changed %d times", line, g_reachMarked);
+    }
+    if (g_log) g_log("Live view: size culling bias asked %.2f, state %d (2 patched)", g_sizeBias, g_sizeState);
+    if (g_log) g_log("Live view: view features 0x%08x as last seen, asked off 0x%x, taken 0x%x", g_featSeen, g_featClear, g_featTaken);
+    if (g_log) g_log("Live view: pointer's ground: state %d (5 met), at %.1f %.1f %.1f; last teleport ask %d; lights' reach state %d (3 found), was %.0f to %.0f m", g_pickState, g_pickAt[0], g_pickAt[1], g_pickAt[2], g_tpAsked, g_reachState, g_reachSeen[0], g_reachSeen[1]);
+    if (g_log) {
+        const float* v = g_viewNow;
+        g_log("Live view: out pos %.2f %.2f %.2f  quat %g %g %g %g | %g %g  turn %g  view right %g %g %g up %g %g %g fwd %g %g %g shift %g %g %g  feet %g dist %g", g_outPos[0], g_outPos[1], g_outPos[2],
+              g_outQuat[0], g_outQuat[1], g_outQuat[2], g_outQuat[3], g_outQuat[4], g_outQuat[5], g_turn, v[0], v[4], v[8], v[1], v[5], v[9], v[2], v[6], v[10], v[12], v[13], v[14], g_feetY, g_dist);
+    }
+    __try {
+        if (uint8_t* c = g_camera; c && g_log) {
+            float f[8];
+            std::memcpy(f, c + 0x20b0, sizeof(f));
+            g_log("Live view: camera %p  +0x20b0: %g %g %g %g %g %g %g %g  cursor %.0f %.0f  near seen %g writes %d cut %g  proj %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", c, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], g_curX, g_curY, g_nearSeen, g_nearWrites, g_cut, g_projSeen[0], g_projSeen[1], g_projSeen[2], g_projSeen[3], g_projSeen[4], g_projSeen[5], g_projSeen[6], g_projSeen[7], g_projSeen[8], g_projSeen[9], g_projSeen[10], g_projSeen[11], g_projSeen[12], g_projSeen[13], g_projSeen[14], g_projSeen[15]);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// What the pointer is on: the game's own voxel ray (exe TerrainRay(out, terrain, from, to, options {realm, 0, stop at
+// unloaded cells, 1}): out + 0 the place met, +0x12 all cells on the way were loaded, +0x13 something was met; Auto
+// Loot's ring and Embervale Teleport's landing use it straight down), cast along the pointer's line from where it
+// passes the cut. "the green cursor height indicator needs more work ... the first image it would be higher on a
+// ledge and the second would be much lower" (the user, 2026-11-29): the marker lay on one flat height for the whole
+// floor. Two tries from the mod's own data came first and went: the walking scan (whole metres, nothing off the
+// paths) and the 3D map's detail (one surface a column: over a pit it holds the stair above, not the lava 10 m under).
+using TerrainRayFn = void* (*)(void* out, void* terrain, const float* from, const float* to, const uint8_t* options);
+TerrainRayFn g_terrainRay = nullptr;
+bool g_terrainRayTried = false;
+int g_pickState = 0; // (dev: 0 not asked, 1 no ray function, 2 no terrain, 3 cells not loaded, 4 nothing met, 5 met)
+float g_pickAt[3] = {};
+// Native terrain owner: game client -> client world (+0x480af0) -> ECS world (+8) -> terrain (+0xe17e38, with its realm
+// table at +0x1bf8 and their count at +0x1c00), as Auto Loot's window.cpp TerrainWorld.
+void* LiveTerrain(uint8_t* gameClient) {
+    __try {
+        uint8_t* world = gameClient ? *reinterpret_cast<uint8_t**>(gameClient + 0x480af0) : nullptr;
+        uint8_t* ecs = world ? *reinterpret_cast<uint8_t**>(world + 8) : nullptr;
+        uint8_t* terrain = ecs ? *reinterpret_cast<uint8_t**>(ecs + 0xe17e38) : nullptr;
+        if (!terrain || !*reinterpret_cast<void**>(terrain + 0x1bf8)) return nullptr;
+        const uint64_t count = *reinterpret_cast<uint64_t*>(terrain + 0x1c00);
+        return count > 0 && count <= 256 ? terrain : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met) {
+    if (!g_terrainRayTried) {
+        g_terrainRayTried = true;
+        g_terrainRay = reinterpret_cast<TerrainRayFn>(
+            FindUnique("48 8B C4 48 89 50 10 55 53 57 41 54 48 8D A8 58 FF FF FF 48 81 EC 88 01 00 00 41 0F 28 08 48 8B F9"));
+        if (g_log) g_log("Live view: the game's voxel ray %s", g_terrainRay ? "found" : "not found (the ground marker lies at the floor's height)");
+    }
+    g_pickState = 1;
+    if (!g_terrainRay) return false;
+    void* terrain = LiveTerrain(gameClient);
+    g_pickState = 2;
+    if (!terrain) return false;
+    alignas(16) float from[4] = {a[0], a[1], a[2], 0.0f};
+    alignas(16) float to[4] = {b[0], b[1], b[2], 0.0f};
+    alignas(16) uint8_t hit[64] = {};
+    const uint8_t options[4] = {0, 0, 0, 1}; // (the overworld's realm)
+    __try {
+        g_terrainRay(hit, terrain, from, to, options);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_terrainRay = nullptr;
+        return false;
+    }
+    g_pickState = hit[0x12] ? 4 : 3;
+    if (!hit[0x13]) return false;
+    std::memcpy(met, hit, 3 * sizeof(float));
+    if (!std::isfinite(met[0] + met[1] + met[2])) return false;
+    g_pickState = 5, g_pickAt[0] = met[0], g_pickAt[1] = met[1], g_pickAt[2] = met[2];
+    return true;
+}
+void DrawInner(uint8_t* client, void* w) {
+    auto* root = static_cast<uint8_t*>(GetUiG());
+    uint8_t* window = root ? *reinterpret_cast<uint8_t**>(root + 0x10) : nullptr;
+    if (!window) return;
+    float view[16], proj[16], viewport[4];
+    std::memcpy(view, client + 0x1d20, sizeof(view));
+    std::memcpy(proj, client + 0x1d60, sizeof(proj));
+    std::memcpy(viewport, window + 0x18, sizeof(viewport));
+    if (viewport[2] < 1.0f || viewport[3] < 1.0f) return;
+    std::memcpy(g_projSeen, proj, sizeof(g_projSeen));
+    if (std::isfinite(view[2]) && std::isfinite(view[10]) && std::isfinite(view[0]) && std::isfinite(view[8])) {
+        g_lookX = view[2], g_lookZ = view[10]; // (for Pan: the way the camera looks, and the screen's right, on the ground)
+        const float sign = proj[0] < 0.0f ? -1.0f : 1.0f, rl = std::sqrt(view[0] * view[0] + view[8] * view[8]);
+        if (rl > 0.05f) g_rightX = sign * view[0] / rl, g_rightZ = sign * view[8] / rl;
+    }
+    const auto toScreen = [&](float x, float y, float z, float& sx, float& sy) {
+        const float depth = x * view[2] + y * view[6] + z * view[10] + view[14];
+        if (!std::isfinite(depth) || depth <= 0.5f) return false;
+        const float inv = 1.0f / depth;
+        const float vx = inv * (x * view[0] + y * view[4] + z * view[8] + view[12]);
+        const float vy = inv * (x * view[1] + y * view[5] + z * view[9] + view[13]);
+        sx = ((vy * proj[4] + vx * proj[0] + proj[8] + proj[12]) * 0.5f + 0.5f) * viewport[2] + viewport[0];
+        sy = (0.5f - (vy * proj[5] + vx * proj[1] + proj[9] + proj[13]) * 0.5f) * viewport[3] + viewport[1];
+        return std::isfinite(sx) && std::isfinite(sy) && sx > viewport[0] + 20.0f && sx < viewport[0] + viewport[2] - 20.0f &&
+               sy > viewport[1] + 20.0f && sy < viewport[1] + viewport[3] - 20.0f;
+    };
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
+    if (!GetHudPlayerWorldPos(client, px, pz)) return;
+    LocalPlayerY(client, py);
+    // (for the level cut: the view as drawn and your feet)
+    if (std::isfinite(view[4] + view[5] + view[6] + view[12] + view[13] + view[14]) && py > 1.0f) {
+        g_feetY = py;
+        std::memcpy(g_viewNow, view, sizeof(g_viewNow));
+        g_viewOk = true;
+    }
+    // The floor shown: yours, or the one the floor keys stepped to. Floors are counted as the dungeon map and the
+    // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
+    // height under its middle (or the nearest of its floor within some 24 m).
+    {
+        const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
+        room_cut::g_wantedNow = false;
+        room_cut::g_midX.store(px + g_panX), room_cut::g_midZ.store(pz + g_panZ), room_cut::g_midReach.store(std::max(150.0f, g_dist * 1.2f));
+        int part = -1, level = 0;
+        if (dHere >= 0) halls::PlaceLevel(dHere, px, py, pz, part, level);
+        const int total = dHere >= 0 ? halls::LevelTotal(dHere, part) : 0;
+        g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
+        if (total > 1) {
+            const int mine = halls::LevelsBelow(dHere, part) + level;
+            if (g_floorWant >= 0) g_floorShift = g_floorWant - mine, g_floorWant = -1, g_floorFollow = false; // (opened from the map: its storey)
+            // The floor shown follows the place looked at. A dungeon's floors lie side by side as much as over each
+            // other: slid 150 m along a Hollow Hall from floor 4, the view was over floor 9's rooms, whose floor is
+            // 2.5 m higher, with the cut still 2.6 m over floor 4's: those rooms sliced at the ankle, a doorway showing
+            // as a sill, and no door mark, the door standing over the band looked at ("the door in front of me isn't
+            // represented as a locked door", the user, 2026-11-29, at 788 190 8917). While the view is slid by hand
+            // (not after a floor step, undo or F, which chose a floor), when the floor shown has nothing within what
+            // the view shows round its middle and another has, that one shows: the one nearest in height.
+            const auto storey = [&](int number) -> const halls::DetailLevel* {
+                int sp = std::max(0, part), sl = number;
+                if (!halls::SplitParts(dHere)) {
+                    sp = 0;
+                    for (int n = std::max(1, halls::LevelCount(dHere, sp)); sl >= n && sp + 1 < std::max(1, halls::FloorCount(dHere)); n = std::max(1, halls::LevelCount(dHere, sp)))
+                        sl -= n, ++sp;
+                }
+                const auto* levels = halls::DetailLevels(dHere, sp);
+                return levels && sl >= 0 && sl < static_cast<int>(levels->size()) && (*levels)[static_cast<size_t>(sl)].w > 0 ? &(*levels)[static_cast<size_t>(sl)] : nullptr;
+            };
+            if (room_cut::g_want && room_cut::g_ready) { // (the cut by rooms: the floors and the one shown)
+                std::vector<const halls::DetailLevel*> all;
+                for (int number = 0; number < total; ++number) all.push_back(storey(number));
+                room_cut::Want(dHere, std::max(0, std::min(total - 1, mine + g_floorShift)), all);
+            }
+            // A floor step (the floor keys, Ctrl + wheel, the row's - and +) goes to the next floor that way which has
+            // rooms at the place looked at, within what the view shows, and the view stays where it is; with none
+            // that way nothing happens. A dungeon's floors lie side by side as much as over each other: stepping
+            // through all of them by number, each with a slide to its own rooms, took the view 300 m and 400 m this
+            // way and that ("ctrl scroll wheel up and down jumps all over the map when changing floors", the user,
+            // 2026-11-29; before that "changing floors move the focus to a whole new location"). Floors elsewhere are
+            // reached by the beacon list, F on a pin, or sliding the view there.
+            static uint64_t s_canTick = 0;
+            const bool canDue = GetTickCount64() - s_canTick > 200;
+            if (g_floorStepReq != 0 || canDue) {
+                const int dir = g_floorStepReq > 0 ? 1 : -1;
+                const float sx0 = px + (g_glide ? g_glideX : g_panX), sz0 = pz + (g_glide ? g_glideZ : g_panZ), reach = std::max(24.0f, g_dist * 0.45f);
+                const auto here = [&](int number) {
+                    const halls::DetailLevel* lv = storey(number);
+                    if (!lv) return false;
+                    const float fcx = (sx0 - static_cast<float>(lv->x0)) * 0.5f, fcz = (sz0 - static_cast<float>(lv->z0)) * 0.5f;
+                    const int cx = static_cast<int>(std::floor(fcx)), cz = static_cast<int>(std::floor(fcz)), r = static_cast<int>(reach * 0.5f) + 1;
+                    for (int iz = std::max(0, cz - r); iz < std::min(lv->h, cz + r + 1); ++iz)
+                        for (int ix = std::max(0, cx - r); ix < std::min(lv->w, cx + r + 1); ++ix) {
+                            if (lv->span[(static_cast<size_t>(iz) * lv->w + ix) * 2] == 0xffffu) continue;
+                            const float dx = static_cast<float>(ix) + 0.5f - fcx, dz = static_cast<float>(iz) + 0.5f - fcz;
+                            if ((dx * dx + dz * dz) * 4.0f <= reach * reach) return true;
+                        }
+                    return false;
+                };
+                int at = std::max(0, std::min(total - 1, mine + g_floorShift));
+                if (canDue) { // (the row's - and +: lit only when there is a floor that way at this place)
+                    s_canTick = GetTickCount64();
+                    g_floorCan[0] = g_floorCan[1] = false;
+                    for (int n = at - 1; n >= 0 && !g_floorCan[0]; --n) g_floorCan[0] = here(n);
+                    for (int n = at + 1; n < total && !g_floorCan[1]; ++n) g_floorCan[1] = here(n);
+                }
+                for (int steps = std::abs(g_floorStepReq); steps > 0; --steps) {
+                    int next = at + dir;
+                    while (next >= 0 && next < total && !here(next)) next += dir;
+                    if (next < 0 || next >= total) break;
+                    at = next;
+                }
+                if (at != std::max(0, std::min(total - 1, mine + g_floorShift))) {
+                    g_floorShift = at - mine, g_floorSlid = at; // (no slide: it has rooms here)
+                    if (!g_floorAnchorOn) g_floorAnchorOn = true, g_floorAnchorX = sx0 - px, g_floorAnchorZ = sz0 - pz;
+                }
+                if (g_floorStepReq != 0) g_floorStepReq = 0, g_floorFollow = false, g_followOn = false, s_canTick = 0;
+            }
+            if (g_floorFollow && !g_glide) {
+                static uint64_t s_followTick = 0;
+                if (const uint64_t tick = GetTickCount64(); tick - s_followTick > 120) {
+                    s_followTick = tick;
+                    const float cx0 = px + g_panX, cz0 = pz + g_panZ, reach = std::max(24.0f, g_dist * 0.45f), lookY = py + g_panY;
+                    // Of every floor's cells within 8 m of the view's middle, the one that goes on from where the
+                    // view is: least |its height - the view's| + a quarter of its distance. Its floor shows and its
+                    // height is the view's. With none that near (over a gap, a wall, the rock between rooms) nothing
+                    // changes. ("pressing W from here to move forward drops me down a floor when it shouldn't", the
+                    // user, 2026-11-29: the rule before this asked only whether the floor shown had anything within
+                    // 24 m, took the floor nearest in height when not, flipped 4 -> 9 -> 4 -> 9 along one corridor, and
+                    // then set the view to the commonest height of 24 m round it or, with nothing there, to the
+                    // floor's lowest point.)
+                    int pick = -1;
+                    float pickCost = 1e30f, pickY = 0.0f;
+                    for (int number = 0; number < total; ++number) {
+                        const halls::DetailLevel* lv = storey(number);
+                        if (!lv) continue;
+                        const float fcx = (cx0 - static_cast<float>(lv->x0)) * 0.5f, fcz = (cz0 - static_cast<float>(lv->z0)) * 0.5f;
+                        const int cx = static_cast<int>(std::floor(fcx)), cz = static_cast<int>(std::floor(fcz));
+                        for (int iz = std::max(0, cz - 4); iz < std::min(lv->h, cz + 5); ++iz)
+                            for (int ix = std::max(0, cx - 4); ix < std::min(lv->w, cx + 5); ++ix) {
+                                const uint16_t low = lv->span[(static_cast<size_t>(iz) * lv->w + ix) * 2];
+                                if (low == 0xffffu) continue;
+                                const float dx = static_cast<float>(ix) + 0.5f - fcx, dz = static_cast<float>(iz) + 0.5f - fcz, dist = std::sqrt(dx * dx + dz * dz) * 2.0f;
+                                if (dist > 8.0f) continue;
+                                const float cost = std::fabs(static_cast<float>(low) - lookY) + dist * 0.25f;
+                                if (cost < pickCost) pickCost = cost, pick = number, pickY = static_cast<float>(low);
+                            }
+                    }
+                    (void)reach;
+                    if (pick >= 0) {
+                        const int showing = std::max(0, std::min(total - 1, mine + g_floorShift));
+                        if (pick != showing && g_log) g_log("Live view: the view is over floor %d now (was showing %d), at %.0f m", pick + 1, showing + 1, pickY);
+                        g_floorShift = pick - mine, g_floorSlid = pick; // (no slide: the view is where the hand put it)
+                        g_followY = pickY, g_followOn = true;
+                    }
+                }
+            }
+            if (!g_floorFollow) g_followOn = false;
+            const int shown = std::max(0, std::min(total - 1, mine + g_floorShift));
+            g_floorShift = shown - mine;
+            g_floorShown = shown, g_floorCount = total;
+            float goal = 0.0f;
+            // (your own floor too, once the view is slid off you: a floor is not level. 150 m along the hall floor 4
+            // has climbed 2.5 m, and with the cut still 2.6 m over your feet its corridor was sliced 10 cm over its
+            // floor: no walls, a doorway as a sill, its door mark over the band looked at; the user's screenshot at
+            // 788 190 8917, 2026-11-29.)
+            if (shown != mine || std::fabs(g_panX) + std::fabs(g_panZ) > 12.0f) {
+                // the storey's part and its level in it
+                int p = std::max(0, part), l = shown;
+                if (!halls::SplitParts(dHere)) {
+                    p = 0;
+                    for (int n = std::max(1, halls::LevelCount(dHere, p)); l >= n && p + 1 < std::max(1, halls::FloorCount(dHere)); n = std::max(1, halls::LevelCount(dHere, p)))
+                        l -= n, ++p;
+                }
+
+                // The storey's walking height round the view's middle: the lowest height of each of its cells within
+                // 24 m, and of those the commonest (a storey's highest point, its wall tops, put the lights and the cut
+                // over the rooms and left their floors black: seen on floor 2 of the Springlands spire, 2026-11-27).
+                float y = 0.0f;
+                bool found = false;
+                const float cx0 = px + g_panX, cz0 = pz + g_panZ;
+                if (const auto* levels = halls::DetailLevels(dHere, p); levels && l >= 0 && l < static_cast<int>(levels->size()) && (*levels)[static_cast<size_t>(l)].w > 0) {
+                    const halls::DetailLevel& lv = (*levels)[static_cast<size_t>(l)];
+                    const int cx = static_cast<int>(std::floor((cx0 - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((cz0 - static_cast<float>(lv.z0)) * 0.5f));
+                    // (first within 6 m of the middle: a floor that climbs along a corridor is taken where the view is,
+                    // not at the height most of the 24 m round it has: the corridor's upper end stayed sliced at the
+                    // ankle, 2026-11-29; with nothing that near, within 24 m)
+                    const int base = static_cast<int>(lv.lo) - 2;
+                    for (const int r : {3, 12}) {
+                        int counts[64] = {}, best = 0;
+                        for (int iz = std::max(0, cz - r); iz < std::min(lv.h, cz + r + 1); ++iz)
+                            for (int ix = std::max(0, cx - r); ix < std::min(lv.w, cx + r + 1); ++ix) {
+                                const uint16_t low = lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2];
+                                if (low == 0xffffu) continue;
+                                const int k = static_cast<int>(low) - base;
+                                if (k >= 0 && k < 64 && ++counts[k] > best) best = counts[k], y = static_cast<float>(low), found = true;
+                            }
+                        if (found) break;
+                    }
+                    // A step to another floor keeps the view where it was. Only if that floor has nothing in what the
+                    // view shows round that place does the view slide, to the nearest of its rooms; and the place is
+                    // remembered: the next step, or the step back, goes by the same place, not by where the last slide
+                    // left the view. ("Yes, slide to rooms", then "changing floors move the focus to a whole new
+                    // location", the user, 2026-11-29: each step slid on from the last slide's end, with rooms 30 m off
+                    // counting as none.) Sliding the view by hand, C and F take a new place.
+                    if (g_floorSlid != shown && g_floorKeep) g_floorSlid = shown, g_floorKeep = false; // (put back by undo / redo: as it was)
+                    if (shown != mine && g_floorSlid != shown) {
+                        g_floorSlid = shown;
+                        if (!g_floorAnchorOn) g_floorAnchorOn = true, g_floorAnchorX = g_glide ? g_glideX : g_panX, g_floorAnchorZ = g_glide ? g_glideZ : g_panZ;
+                        const float ax = px + g_floorAnchorX, az = pz + g_floorAnchorZ;
+                        const float acx = (ax - static_cast<float>(lv.x0)) * 0.5f, acz = (az - static_cast<float>(lv.z0)) * 0.5f;
+                        float bestD = 1e30f;
+                        int bx = -1, bz = -1;
+                        for (int iz = 0; iz < lv.h; ++iz)
+                            for (int ix = 0; ix < lv.w; ++ix) {
+                                if (lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2] == 0xffffu) continue;
+                                const float dx = static_cast<float>(ix) + 0.5f - acx, dz = static_cast<float>(iz) + 0.5f - acz, dd = dx * dx + dz * dz;
+                                if (dd < bestD) bestD = dd, bx = ix, bz = iz;
+                            }
+                        float tx = g_floorAnchorX, tz = g_floorAnchorZ; // (rooms in view round the place: the place itself)
+                        const float reach = std::max(24.0f, g_dist * 0.45f);
+                        if (bx >= 0 && std::sqrt(bestD) * 2.0f > reach) {
+                            double sx = 0.0, sz = 0.0;
+                            int cells = 0;
+                            for (int iz = std::max(0, bz - 10); iz < std::min(lv.h, bz + 11); ++iz)
+                                for (int ix = std::max(0, bx - 10); ix < std::min(lv.w, bx + 11); ++ix)
+                                    if (lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2] != 0xffffu) sx += ix, sz += iz, ++cells;
+                            tx = static_cast<float>(lv.x0) + (static_cast<float>(sx / cells) + 0.5f) * 2.0f - px, tz = static_cast<float>(lv.z0) + (static_cast<float>(sz / cells) + 0.5f) * 2.0f - pz;
+                            if (g_log) g_log("Live view: floor %d has no rooms within %.0f m of the place looked at (nearest %.0f m): sliding to %.0f %.0f", shown + 1, reach, std::sqrt(bestD) * 2.0f, tx + px, tz + pz);
+                        }
+                        if (std::fabs(tx - g_panX) + std::fabs(tz - g_panZ) > 1.0f) g_glide = true, g_glideX = tx, g_glideZ = tz;
+                    }
+                    if (!found) y = lv.lo, found = lv.hi > lv.lo; // (none of its cells near the view: its own lowest)
+                }
+                goal = found ? y - py : g_panYGoal; // (nothing known of that storey: the view stays where it is)
+                if (g_followOn) goal = g_followY - py; // (slid by hand: the height of the floor found under the view)
+            }
+            g_panYGoal = goal;
+            if (shown == mine) {
+                // (back on your own floor: back to the place looked at, if a step slid the view off it)
+                if (g_floorSlid != -1 && g_floorAnchorOn && std::fabs(g_floorAnchorX - g_panX) + std::fabs(g_floorAnchorZ - g_panZ) > 1.0f) g_glide = true, g_glideX = g_floorAnchorX, g_glideZ = g_floorAnchorZ;
+                g_floorSlid = -1, g_floorKeep = false;
+            }
+        } else {
+            g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
+        }
+        g_panY += (g_panYGoal - g_panY) * 0.18f;
+        if (std::fabs(g_panYGoal - g_panY) < 0.02f) g_panY = g_panYGoal;
+    }
+    // Inside a vault or spire the view opens 40 m up: from 80 m the rooms are small and, exposed for the daylight all
+    // round, dark ("image 1 this is the default live view when I open it. Image 2 might be a better view in this case":
+    // 80 m against 39 m, the user, 2026-11-27).
+    if (g_openPending) {
+        g_openPending = false;
+        g_historyReset = true; // (the undo history starts at the view as it comes up, after the distance it opens with is set below)
+        PickCut();
+        // (only until the zoom has been set by hand: after that the view opens as it was left)
+        if (!g_distChosen && halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0 && g_distGoal > 45.0f) g_distGoal = 40.0f, g_dist = 40.0f;
+    }
+    // (no tilt limit: "Limiting tilt does not fix the problem", "that's like just making the map 2d so you don't have to
+    // deal with 3d problems", the user, 2026-11-27)
+    g_tiltMin = 0.35f;
+    if (!room_cut::g_wantedNow) room_cut::Set(nullptr);
+    g_feetY = py + g_panY; // (the level cut stands over the floor shown)
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client));
+    const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
+    // (what is in reach: round the view's middle, which the pan moves away from you)
+    const float fx = px + g_panX, fz = pz + g_panZ;
+    g_focusAt[0].store(static_cast<int64_t>(static_cast<double>(fx) * 4294967296.0));
+    g_focusAt[1].store(static_cast<int64_t>(static_cast<double>(viewY) * 4294967296.0));
+    g_focusAt[2].store(static_cast<int64_t>(static_cast<double>(fz) * 4294967296.0));
+    g_focusTick.store(GetTickCount64());
+    g_fillInDungeon = halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0;
+    DayLight(client);
+    SizeBias(true);
+    Features(client, true);
+    LightReach(client, true);
+    FillLights(true, fx, viewY, fz);
+    const auto inRange = [&](float x, float y, float z) { return std::fabs(x - fx) < g_range && std::fabs(z - fz) < g_range && std::fabs(y - py) < 90.0f; };
+    float sx = 0.0f, sy = 0.0f;
+    // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
+    // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the
+    // player can't be the source of the light": the user, 2026-11-27). With the view straight down and north up, a flat
+    // floor maps to the screen by one scale, so the mod's own drawn floor (the minimap's, halls::Draw) is laid over the
+    // dungeon where it stands.
+    // Turned, the floor turns with the view: drawn north up over the square round the turned screen, then turned about
+    // the view's middle as the minimap turns its own (MmTurnWindow). ("floor was good at first, but then shadows came
+    // back": it had gone with the first touch of a turn, the user, 2026-11-27.)
+    // ... and tilted: the floor is drawn flat and north up about the view's middle, then each of its corners is moved to
+    // where the camera shows that spot of the floor (the drawing's x, y stand for a spot east and north of the middle).
+    // So the drawn floor lies on the real one at any turn and tilt. ("get the lighting correct even with rotations",
+    // the user, 2026-11-27.)
+    if (g_plan && halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0 && std::fabs(proj[0]) > 0.01f) {
+        const float depth = fx * view[2] + py * view[6] + fz * view[10] + view[14];
+        if (depth > 5.0f) {
+            // (drawn at the scale the middle of the view has, over a square wide enough for the screen and then some)
+            const float ppm = std::max(1.0f, std::fabs(proj[0]) * viewport[2] * 0.5f / depth);
+            const float cx = viewport[0] + viewport[2] * 0.5f, cy = viewport[1] + viewport[3] * 0.5f;
+            const float half = std::min(160.0f * ppm, std::sqrt(viewport[2] * viewport[2] + viewport[3] * viewport[3]) * 0.75f);
+            MmTurnWindow turn;
+            turn.Begin(w, cx - half, cy - half, 2.0f * half, 2.0f * half);
+            halls::Draw(w, cx - half, cy - half, 2.0f * half, 2.0f * half, cx, cy, fx, py, fz, ppm, ppm);
+            turn.EndMapped(viewport[0], viewport[1], viewport[2], viewport[3], [&](float& x, float& y) {
+                const float wx = fx + (x - cx) / ppm, wz = fz - (y - cy) / ppm;
+                const float d = std::max(1.0f, wx * view[2] + py * view[6] + wz * view[10] + view[14]);
+                const float vx2 = (wx * view[0] + py * view[4] + wz * view[8] + view[12]) / d, vy2 = (wx * view[1] + py * view[5] + wz * view[9] + view[13]) / d;
+                x = ((vy2 * proj[4] + vx2 * proj[0] + proj[8] + proj[12]) * 0.5f + 0.5f) * viewport[2] + viewport[0];
+                y = (0.5f - (vy2 * proj[5] + vx2 * proj[1] + proj[9] + proj[13]) * 0.5f) * viewport[3] + viewport[1];
+            });
+        }
+    }
+    // the pointer: metres of ground a root unit at the view's middle (the tilt stretches the ground up the screen)
+    {
+        const float sinTilt = std::max(0.25f, std::fabs(view[6]));
+        const float mh = std::fabs(proj[0]) > 0.01f ? 2.0f * g_dist / (std::fabs(proj[0]) * viewport[2]) : 0.05f;
+        const float mv = std::fabs(proj[5]) > 0.01f ? 2.0f * g_dist / (std::fabs(proj[5]) * viewport[3]) / sinTilt : 0.05f;
+        Mouse(viewport, mh, mv);
+    }
+    // the pin nearest the pointer (its name is drawn at the end)
+    float hoverD = 26.0f * 26.0f, hoverX = 0.0f, hoverY = 0.0f, hoverW[3] = {};
+    bool hoverPin = false;
+    char hoverName[128] = "";
+    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz) {
+        const float d = (hx - g_curX) * (hx - g_curX) + (hy - g_curY) * (hy - g_curY);
+        if (d >= hoverD || !name || !name[0] || g_curRight) return;
+        hoverD = d, hoverX = hx, hoverY = hy;
+        hoverPin = true, hoverW[0] = wx, hoverW[1] = wy, hoverW[2] = wz;
+        std::snprintf(hoverName, sizeof(hoverName), "%s", name);
+    };
+    // the chests
+    const void* icons[3] = {GetIconRefForType(client, kGoldChestTypeHash), GetIconRefForType(client, kSilverChestTypeHash),
+                            GetIconRefForType(client, kWoodChestTypeHash)};
+    for (size_t c = 0; c < kTotalChestCount; ++c) {
+        const ChestSpawn& sp = kChestSpawns[c];
+        const float x = sp.px1 + sp.px0 / 65536.0f, y = sp.py1 + sp.py0 / 65536.0f, z = sp.pz1 + sp.pz0 / 65536.0f;
+        if (!inRange(x, y, z) || !ChestRowEnabled(c)) continue;
+        // (in a Hollow Hall: its own chests only. The halls lie through each other in the same rock, and the hall next
+        // door's end room showed 200 m west with its pins: "the top area is another hollow halls dungeon", the user,
+        // 2026-11-29)
+        if (halls::InCorner(px, pz) && halls::MinimapHidesChest(c, px, py, pz)) continue;
+        const bool cleared = IsChestCurrentlyCleared(c);
+        if (cleared && g_lootedChestMode == 0) continue;
+        if (!toScreen(x, y + 0.6f, z, sx, sy)) continue;
+        const bool wood = IsWoodChest(c);
+        const void* icon = wood ? icons[2] : IsGoldChest(c) ? icons[0] : icons[1];
+        if (!icon) continue;
+        const float size = 22.0f, half = size * 0.5f;
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 3.0f, sy - half - 3.0f, size + 6.0f, size + 6.0f, 0xff0a0e10u, cleared ? 0.4f : 0.7f);
+        DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, wood ? kWoodChestTint : IsGoldChest(c) ? 0xff3cc8ffu : 0xffd9d9d9u,
+                        cleared ? 0.55f : 1.0f);
+        if (cleared || g_chestLootStates[c].everLooted)
+            DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
+        hover(sx, sy, LiveChestName(c), x, y, z);
+    }
+    // the Map Key's resource rows that are on (ore, plants, bait, materials, creatures, notes): each deposit's icon
+    {
+        int shown = 0;
+        for (size_t i = 0; i < kOreDepositCount && shown < 400; ++i) {
+            const OreDeposit& dp = kOreDeposits[i];
+            if (dp.ore >= kOreCount || !g_oreEnabled[dp.ore] || dp.ore == kBeaconsFirst) continue;
+            // (as the minimap and the 3D map show them: no area rows, no creature rows that are off, the fog's pin
+            // mode, read notes and beaten bosses hidden or greyed with their check mark)
+            if (kOreAreaColors[dp.ore] != 0 || CreatureSpawnHidden(dp.ore)) continue;
+            const float x = static_cast<float>(dp.x) + 0.5f, y = static_cast<float>(dp.topY), z = static_cast<float>(dp.z) + 0.5f;
+            if (!inRange(x, y, z)) continue;
+            const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dp.x, dp.z);
+            if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
+            const bool checked = KnowledgeDone(i), done = checked && KnowledgeGrayed(i);
+            if (done && g_lootedChestMode == 0) continue;
+            const void* icon = DepositIcon(i);
+            if (!icon || !toScreen(x, y + 0.5f, z, sx, sy)) continue;
+            const float size = 20.0f, half = size * 0.5f;
+            const bool dim = unexplored || done;
+            DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, dim ? 0.35f : 0.55f);
+            DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, dim ? 0xFF8C9296u : 0xffffffffu, dim ? 0.55f : 1.0f);
+            if (checked) DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
+            hover(sx, sy, OreName(dp.ore), x, y, z);
+            ++shown;
+        }
+    }
+    // the game's own markers the filters show (places, your pins, graves, teleporters): each with its own icon
+    halls::Load(); // (the dungeons' list: read on first use)
+    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
+    const auto dungeonBeacon = [&](float x, float z) {
+        if (d < 0) return false;
+        const halls::Dungeon& g = halls::g_dungeons[d];
+        for (uint32_t i = 0; i < g.Beacons(); ++i) {
+            const halls::Beacon& b = halls::g_beacons[g.firstBeacon + i];
+            if (std::fabs(b.x - x) < 3.0f && std::fabs(b.z - z) < 3.0f) return true;
+        }
+        return false;
+    };
+    constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    int drawn = 0;
+    for (const size_t off : kArrays) {
+        uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
+        const uint64_t count = *reinterpret_cast<uint64_t*>(client + off + 8);
+        if (!base || count == 0 || count > 10000) continue;
+        for (uint64_t i = 0; i < count && drawn < 300; ++i) {
+            const uint8_t* m = base + i * 0xA0;
+            const uint32_t prefix = *reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u;
+            if (prefix == kChestMarkerUidPrefix || prefix == kModIconMarkerUidPrefix) continue;
+            const uint32_t type = *reinterpret_cast<const uint32_t*>(m + 0x30);
+            if (!type || type == 0xafce0c5fu) continue;
+            const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
+            float y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
+            const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
+            if (y < 1.0f) y = py; // (a marker with no height: at yours)
+            if (!inRange(x, y, z) || dungeonBeacon(x, z)) continue;
+            const void* icon = GetIconRefForType(client, type);
+            if (!icon || !toScreen(x, y + 0.8f, z, sx, sy)) continue;
+            const float size = 34.0f, half = size * 0.5f;
+            DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, 0.55f);
+            DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, 0xffffffffu, 1.0f);
+            ++drawn;
+        }
+    }
+    // you: a green ring where you stand (the character is a speck from up here)
+    if (toScreen(px, py + 1.0f, pz, sx, sy)) {
+        DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 17.0f, sy - 17.0f, 34.0f, 34.0f, 0xff08280fu, 0.9f);
+        DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 15.0f, sy - 15.0f, 30.0f, 30.0f, 0xff6ee646u, 1.0f);
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - 4.0f, sy - 4.0f, 8.0f, 8.0f, 0xff6ee646u, 1.0f);
+    }
+    // what this is, top middle
+    {
+        char line[420];
+        const auto key = [](const inp::Binding& b) { return b.keyCount && b.keys[0].vk ? inp::KeyToText(b.keys[0].vk) : std::string(); };
+        const std::string home = key(g_keys.liveHome), inside = key(g_keys.liveInside), focus = key(g_keys.liveFocus);
+        int n = std::snprintf(line, sizeof(line), "%s  %.0f m   %s", umm_lang::T(umm_lang::Str::LiveView), g_dist, umm_lang::T(umm_lang::Str::LiveHintMouse));
+        if (!home.empty() && n > 0 && n < static_cast<int>(sizeof(line)))
+            n += std::snprintf(line + n, sizeof(line) - n, "   %s: %s", home.c_str(), umm_lang::T(umm_lang::Str::LiveBackToYou));
+        if (!focus.empty() && n > 0 && n < static_cast<int>(sizeof(line)))
+            n += std::snprintf(line + n, sizeof(line) - n, "   %s: %s", focus.c_str(), umm_lang::T(umm_lang::Str::LiveFocus));
+        if (!inside.empty() && n > 0 && n < static_cast<int>(sizeof(line)))
+            std::snprintf(line + n, sizeof(line) - n, "   %s: %s %s", inside.c_str(), umm_lang::T(umm_lang::Str::LiveSeeInside),
+                          g_cutMode == 0 ? "0" : g_cutMode == 1 ? "1" : "2");
+        const float tw = umm_lang::TextWidth(line) * 1.3f + 40.0f, tx = viewport[0] + viewport[2] * 0.5f - tw * 0.5f, ty = viewport[1] + 84.0f;
+        DrawSolidRectAbs(w, tx, ty, tw, 30.0f, 0xff15191au, 0.82f);
+        DrawLabelAbs(tx, ty, tw, 30.0f, line, 0xffe8e4dcu, 0.98f, TextAlignH::Center, TextAlignV::Center);
+    }
+    // The floor row, as the 2D dungeon map has it ("improve the floor changer to be more like the 2d map", the user,
+    // 2026-11-29): [-] [Floor N / M] [+], clicked with the view's own pointer (the floor keys still step too), and
+    // [2D] before it, back to the World Map. g_uiOver: what the pointer is on (0 nothing, -1 / +1 a step, 2 [2D]),
+    // for the click further down.
+    g_uiOver = 0;
+    {
+        const bool floors = g_floorShown >= 0;
+        char text[64];
+        std::snprintf(text, sizeof(text), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), g_floorShown + 1, g_floorCount);
+        const float sb = 34.0f, gap = 6.0f, lw = floors ? umm_lang::TextWidth(text) * 1.6f + 24.0f : 0.0f, mw2 = 54.0f;
+        const float rowW = mw2 + (floors ? gap + sb + gap + lw + gap + sb : 0.0f);
+        const float rx = viewport[0] + viewport[2] * 0.5f - rowW * 0.5f, ry = viewport[1] + 114.0f;
+        const auto over = [&](float x, float bw) { return g_curX >= x && g_curX < x + bw && g_curY >= ry && g_curY < ry + sb; };
+        const auto button = [&](float x, float bw, const char* label, bool enabled, int action, bool active) {
+            const bool h = enabled && over(x, bw);
+            DrawKeyButtonAbs(w, x, ry, bw, sb, h, active);
+            DrawLabelAbs(x, ry, bw, sb, label, h ? key_style::kActiveText : key_style::kText, enabled ? (h ? 1.0f : 0.92f) : 0.35f, TextAlignH::Center, TextAlignV::Center);
+            if (over(x, bw)) g_uiOver = enabled ? action : 3; // (3: on the row, nothing to do)
+        };
+        button(rx, mw2, "2D", true, 2, false);
+        if (floors) {
+            float x = rx + mw2 + gap;
+            button(x, sb, "-", g_floorCan[0], -1, false);
+            x += sb + gap;
+            DrawKeyButtonAbs(w, x, ry, lw, sb, false, g_floorShift != 0);
+            DrawLabelAbs(x, ry, lw, sb, text, key_style::kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
+            if (over(x, lw)) g_uiOver = 3;
+            x += lw + gap;
+            button(x, sb, "+", g_floorCan[1], +1, false);
+        }
+    }
+    // The dungeon's Return Beacons as a list down the left: a click on one brings the view to it, on its floor ("Have
+    // a clickable list on the left for beacons, when clicked it focuses on those beacons", the user, 2026-11-29). Rows
+    // as the floor row's buttons, each with the beacon's numbered badge and its name as the pins have it; the one the
+    // view is at is lit. g_uiOver 100 + i: on row i.
+    if (d >= 0) {
+        const halls::Dungeon& g = halls::g_dungeons[d];
+        const float rowH = 32.0f, rowGap = 4.0f, lx = viewport[0] + 24.0f;
+        float ly = viewport[1] + 250.0f, lw = 0.0f;
+        char title[128];
+        for (uint32_t i = 0; i < g.Beacons(); ++i) {
+            std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), halls::ShownBeaconNumber(d, i));
+            lw = std::max(lw, umm_lang::TextWidth(title) * 1.3f + 58.0f);
+        }
+        for (uint32_t i = 0; i < g.Beacons() && ly + rowH < viewport[1] + viewport[3] - 220.0f; ++i, ly += rowH + rowGap) {
+            const halls::Beacon& b = halls::g_beacons[g.firstBeacon + i];
+            const bool h = g_curX >= lx && g_curX < lx + lw && g_curY >= ly && g_curY < ly + rowH;
+            const bool at = std::fabs(b.x - fx) + std::fabs(b.z - fz) < 8.0f && std::fabs(b.y - viewY) < 6.0f;
+            DrawKeyButtonAbs(w, lx, ly, lw, rowH, h, at);
+            constexpr float kBadge = 22.0f;
+            const float bx = lx + 8.0f, by = ly + (rowH - kBadge) * 0.5f;
+            DrawAssetRectAbs(w, kCirclePrimitive, bx - 2.0f, by - 2.0f, kBadge + 4.0f, kBadge + 4.0f, 0xff3cc8f8u, 0.95f);
+            DrawAssetRectAbs(w, kCirclePrimitive, bx, by, kBadge, kBadge, 0xff0a0e10u, 0.92f);
+            char num[8];
+            std::snprintf(num, sizeof(num), "%u", halls::ShownBeaconNumber(d, i));
+            DrawLabelAbs(bx, by, kBadge, kBadge, num, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+            std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), halls::ShownBeaconNumber(d, i));
+            DrawLabelAbs(bx + kBadge + 8.0f, ly, lw - kBadge - 20.0f, rowH, title, h ? key_style::kActiveText : key_style::kText, h ? 1.0f : 0.92f, TextAlignH::Left, TextAlignV::Center);
+            if (h) g_uiOver = 100 + static_cast<int>(i);
+        }
+    }
+    // the dungeon's return beacons: numbered badges, named
+    bool legendBeacons = false;
+    if (d >= 0) {
+        const halls::Dungeon& g = halls::g_dungeons[d];
+        for (uint32_t i = 0; i < g.Beacons(); ++i) {
+            const halls::Beacon& b = halls::g_beacons[g.firstBeacon + i];
+            if (!inRange(b.x, b.y, b.z) || !toScreen(b.x, b.y + 0.8f, b.z, sx, sy)) continue;
+            legendBeacons = true;
+            constexpr float kBadge = 28.0f;
+            DrawAssetRectAbs(w, kCirclePrimitive, sx - kBadge * 0.5f - 3.0f, sy - kBadge * 0.5f - 3.0f, kBadge + 6.0f, kBadge + 6.0f, 0xff3cc8f8u, 0.95f);
+            DrawAssetRectAbs(w, kCirclePrimitive, sx - kBadge * 0.5f, sy - kBadge * 0.5f, kBadge, kBadge, 0xff0a0e10u, 0.92f);
+            char num[8];
+            std::snprintf(num, sizeof(num), "%u", halls::ShownBeaconNumber(d, i));
+            DrawLabelAbs(sx - kBadge * 0.5f, sy - kBadge * 0.5f, kBadge, kBadge, num, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+            char title[128];
+            std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), halls::ShownBeaconNumber(d, i));
+            DrawLabelAbs(sx + kBadge * 0.5f + 9.0f, sy - 11.0f, 320.0f, 24.0f, title, 0xff000000u, 0.9f, TextAlignH::Left, TextAlignV::Center);
+            DrawLabelAbs(sx + kBadge * 0.5f + 8.0f, sy - 12.0f, 320.0f, 24.0f, title, 0xffffffffu, 1.0f, TextAlignH::Left, TextAlignV::Center);
+        }
+    }
+    // the spot of ground the pointer is on (at your height): the camera's place and the pointer's line from the two
+    // matrices, as toScreen reads them the other way
+    // The spot's height is the surface the pointer's line first meets under the cut, from the dungeon scan: a ledge
+    // stands higher than the room's floor, a sunken room lower ("the green cursor height indicator needs more work ...
+    // the first image it would be higher on a ledge and the second would be much lower", the user, 2026-11-29: the
+    // marker lay on one flat height for the whole floor). Off the scan (outdoors, a wall's cut top): the floor's height.
+    bool haveSpot = false;
+    float spotX = 0.0f, spotZ = 0.0f, spotY = viewY;
+    // The pointer on a wall's cut top: the ray starts in the cut and, inside stone there, meets it at once. That is the
+    // slice through a wall, not a place to stand ("when it goes yellow is it trying to put me on the next floor up?
+    // I'm not sure this make sense", the user, 2026-11-29: it read +2.6 m, the cut's own height, in amber like a
+    // ledge). Shown as what it is: a grey ring, no height, and no teleport starts there.
+    bool spotWall = false;
+    if (std::fabs(proj[0]) > 0.01f && std::fabs(proj[5]) > 0.01f) {
+        const float nx = (g_curX - viewport[0]) / viewport[2] * 2.0f - 1.0f, ny = 1.0f - (g_curY - viewport[1]) / viewport[3] * 2.0f;
+        const float vx = (nx - proj[8] - proj[12]) / proj[0], vy = (ny - proj[9] - proj[13]) / proj[5];
+        const float dirX = vx * view[0] + vy * view[1] + view[2], dirY = vx * view[4] + vy * view[5] + view[6], dirZ = vx * view[8] + vy * view[9] + view[10];
+        const float camX = -(view[0] * view[12] + view[1] * view[13] + view[2] * view[14]);
+        const float camY = -(view[4] * view[12] + view[5] * view[13] + view[6] * view[14]);
+        const float camZ = -(view[8] * view[12] + view[9] * view[13] + view[10] * view[14]);
+        if (std::fabs(dirY) > 0.02f) {
+            const float k = (viewY - camY) / dirY;
+            if (k > 0.0f && k < 2000.0f) haveSpot = true, spotX = camX + dirX * k, spotZ = camZ + dirZ * k;
+            if (haveSpot && dirY < -0.02f) {
+                // from where the line passes the cut (with no level cut: 6 m over the floor), 60 m on at most
+                const float top = viewY + (g_cutMode == 1 ? CutOver() : 6.0f);
+                const float len = std::sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+                const float k0 = std::max(0.0f, (top - camY) / dirY), k1 = k0 + 60.0f / len;
+                const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
+                float met[3];
+                if (LiveRay(GameClientOf(client), a, b, met)) spotX = met[0], spotY = met[1], spotZ = met[2], spotWall = g_cutMode == 1 && met[1] >= top - 0.1f;
+            }
+        }
+    }
+    if (g_uiOver) haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
+    // The storey's traps, doors, buttons and levers, as the dungeon map draws them with their live state ("buttons and
+    // levers don't show up on the prototype", the user, 2026-11-29): each at its own height, laid flat to the screen at
+    // the view's scale (as the 3D dungeon map lays them).
+    if (halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0) {
+        halls::UpdateTrapLive(px, py, pz);
+        halls::UpdateFireballs(px, py, pz);
+        float m0x = 0.0f, m0y = 0.0f, m1x = 0.0f, m1y = 0.0f, ppm = 20.0f;
+        if (toScreen(fx, viewY, fz, m0x, m0y) && toScreen(fx + g_rightX, viewY, fz + g_rightZ, m1x, m1y))
+            ppm = std::max(4.0f, std::sqrt((m1x - m0x) * (m1x - m0x) + (m1y - m0y) * (m1y - m0y)));
+        float trapY = viewY;
+        const float lo = viewY - 1.5f, hi = viewY + (g_cutMode == 1 ? CutOver() : 4.0f) + 0.5f;
+        halls::g_trapCellsOnGround = true; // (a spike plate's cells where they lie, turned and tilted with the floor)
+        g_legendKinds = halls::DrawTraps(w,
+                         [&](float x, float z, float& tsx, float& tsy) {
+                             if (!toScreen(x, trapY + 0.2f, z, tsx, tsy)) tsx = tsy = -1e6f;
+                         },
+                         ppm * std::max(0.35f, std::fabs(view[6])),
+                         [&](const halls::Trap& tr) {
+                             if (!halls::TrapOnLevel(tr, [&](float y) { return y >= lo && y <= hi; })) return false;
+                             trapY = tr.y;
+                             return true;
+                         },
+                         viewport[0], viewport[1], viewport[0] + viewport[2], viewport[1] + viewport[3]);
+        halls::g_trapCellsOnGround = false;
+        // ... and each names itself under the pointer, as the pins do ("the switches dont give hover text", the user,
+        // 2026-11-29): a switch by its kind, a door by its state, a barrier, a trap's launcher. (Not the spike plates
+        // and rails: floor, and the pointer's ground marker is wanted there.)
+        for (const halls::Trap& tr : halls::g_traps) {
+            if (tr.kind == 0 || tr.kind == 1 || tr.kind == 4 || tr.kind == 7 || tr.kind == 8) continue;
+            if (!halls::TrapOnLevel(tr, [&](float y) { return y >= lo && y <= hi; })) continue;
+            float tsx = 0.0f, tsy = 0.0f;
+            if (!toScreen(tr.x, tr.y + 0.2f, tr.z, tsx, tsy)) continue;
+            const uint8_t live = halls::g_trapLive.size() == halls::g_traps.size() ? halls::g_trapLive[&tr - halls::g_traps.data()] : 0;
+            using umm_lang::Str;
+            const Str s = tr.kind == 5 ? (live == 1 ? Str::LockedDoor : live == 3 ? Str::OpenDoor : Str::ClosedDoor)
+                        : tr.kind == 6 ? Str::MagicBarrier : tr.kind == 2 ? Str::FireTrap : tr.kind == 3 ? Str::ElectricTrap
+                        : tr.kind == 10 ? Str::PressurePlate : tr.kind == 11 ? Str::ButtonLever : Str::ShootSwitch;
+            hover(tsx, tsy, umm_lang::T(s), tr.x, tr.y, tr.z);
+        }
+    }
+    // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
+    // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
+    // switches; the beacons in view).
+    if (d >= 0) halls::DrawVaultLegend(w, viewport[0] + 24.0f, viewport[1] + viewport[3] - 40.0f, g_legendKinds, legendBeacons, false, false);
+    if (d < 0) g_legendKinds = 0;
+    // your waypoint, where it stands (the game's own, from the UI state: Waypoint())
+    float wpx = 0.0f, wpy = 0.0f, wpz = 0.0f;
+    const bool haveWp = Waypoint(wpx, wpy, wpz);
+    if (haveWp) {
+        if (wpy < 1.0f) wpy = py;
+        if (inRange(wpx, wpy, wpz) && toScreen(wpx, wpy + 1.0f, wpz, sx, sy)) {
+            if (const void* icon = GetIconRefForType(client, 0xeb250f27u)) DrawIconRectAbs(w, icon, sx - 20.0f, sy - 20.0f, 40.0f, 40.0f, 0xffffffffu, 1.0f);
+            else DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 14.0f, sy - 14.0f, 28.0f, 28.0f, 0xff3cc8f8u, 1.0f);
+        }
+    }
+    // A click that moved nothing opens the menu beside the pointer (Set / Clear Waypoint, Send Ping: the game's own
+    // commands, for the pin under the pointer or the ground it points at); a second click within 0.4 s off the menu
+    // glides the view there instead. A click on a row does it; any other click closes the menu.
+    {
+        static bool s_left = false;
+        const bool clicked = s_left && !g_curLeft && !g_curDragged;
+        s_left = g_curLeft;
+        const float mw = std::max(std::max(umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SetWaypoint)), umm_lang::TextWidth(umm_lang::T(umm_lang::Str::ClearWaypoint))),
+                                  umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SendPing))) * 1.3f + 36.0f;
+        constexpr float kRow = 32.0f;
+        const int rows = g_menu ? (haveWp ? 3 : 2) : 0;
+        int over = -1;
+        if (g_menu && g_curX >= g_menuX && g_curX < g_menuX + mw && g_curY >= g_menuY && g_curY < g_menuY + rows * kRow)
+            over = static_cast<int>((g_curY - g_menuY) / kRow);
+        if (clicked && g_uiOver) {
+            g_menu = false;
+            if (g_uiOver == -1 || g_uiOver == 1) g_floorStepReq += g_uiOver;
+            else if (g_uiOver >= 100 && d >= 0 && static_cast<uint32_t>(g_uiOver - 100) < halls::g_dungeons[d].Beacons()) {
+                // a row of the beacon list: the view to that beacon, on its floor (as the Focus key on its pin)
+                const halls::Beacon& b = halls::g_beacons[halls::g_dungeons[d].firstBeacon + static_cast<uint32_t>(g_uiOver - 100)];
+                g_glide = true, g_glideX = b.x - px, g_glideZ = b.z - pz;
+                g_floorAnchorOn = true, g_floorAnchorX = g_glideX, g_floorAnchorZ = g_glideZ;
+                int part = -1, level = 0;
+                halls::PlaceLevel(d, b.x, b.y, b.z, part, level);
+                if (halls::LevelTotal(d, part) > 1) g_floorWant = halls::LevelsBelow(d, part) + level, g_floorSlid = g_floorWant;
+                else g_floorFollow = false;
+                if (g_log) g_log("Live view: beacon list: to beacon %u at %.0f %.0f %.0f, floor %d", halls::ShownBeaconNumber(d, static_cast<uint32_t>(g_uiOver - 100)), b.x, b.y, b.z, g_floorWant + 1);
+            } else if (g_uiOver == 2) {
+                // back to the World Map: the view off, the game given its map key (M as the game ships)
+                g_showMapAfter = PostGameKey('M');
+                g_on = false, g_panX = g_panZ = 0.0f, g_floorShift = 0, ResetMouse();
+            }
+        } else if (clicked) {
+            const uint64_t tick = GetTickCount64();
+            if (g_menu && over >= 0) {
+                // rows: Set Waypoint, [Clear Waypoint], Send Ping
+                const int act = over == 0 ? 0 : (haveWp && over == 1) ? 1 : 2;
+                SendSpot(client, act == 2 ? kCmdPing : kCmdWaypoint, g_menuW[0], g_menuW[1], g_menuW[2], act == 0);
+                g_menu = false;
+            } else if (g_menu) {
+                g_menu = false;
+                if (tick - g_lastClickTick < 400 && haveSpot) {
+                    g_glide = true;
+                    g_glideX = std::max(-kPanMax, std::min(kPanMax, spotX - px));
+                    g_glideZ = std::max(-kPanMax, std::min(kPanMax, spotZ - pz));
+                }
+            } else if (hoverPin || haveSpot) {
+                g_menu = true;
+                g_menuX = std::min(g_curX + 22.0f, viewport[0] + viewport[2] - mw - 8.0f), g_menuY = std::min(g_curY + 22.0f, viewport[1] + viewport[3] - 3.0f * kRow - 8.0f);
+                if (hoverPin) g_menuW[0] = hoverW[0], g_menuW[1] = hoverW[1], g_menuW[2] = hoverW[2];
+                else g_menuW[0] = spotX, g_menuW[1] = spotY, g_menuW[2] = spotZ;
+                g_lastClickTick = tick;
+            }
+        }
+        if (g_menu) {
+            // (the spot the menu is for, marked while it is open)
+            if (toScreen(g_menuW[0], g_menuW[1] + 0.5f, g_menuW[2], sx, sy)) DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 13.0f, sy - 13.0f, 26.0f, 26.0f, 0xff3cc8f8u, 1.0f);
+            const umm_lang::Str text[3] = {umm_lang::Str::SetWaypoint, haveWp ? umm_lang::Str::ClearWaypoint : umm_lang::Str::SendPing, umm_lang::Str::SendPing};
+            DrawSolidRectAbs(w, g_menuX - 2.0f, g_menuY - 2.0f, mw + 4.0f, (haveWp ? 3 : 2) * kRow + 4.0f, 0xff0a0e10u, 0.92f);
+            for (int r = 0; r < (haveWp ? 3 : 2); ++r) {
+                DrawSolidRectAbs(w, g_menuX, g_menuY + r * kRow, mw, kRow - 2.0f, r == over ? 0xff4a5a60u : 0xff1c2224u, 0.96f);
+                DrawLabelAbs(g_menuX + 14.0f, g_menuY + r * kRow, mw - 20.0f, kRow - 2.0f, umm_lang::T(text[r]), 0xffffffffu, 1.0f, TextAlignH::Left, TextAlignV::Center);
+            }
+        }
+    }
+    if (!g_curRight) {
+        // the name under the pointer
+        if (hoverName[0]) {
+            const float tw = umm_lang::TextWidth(hoverName) * 1.3f + 24.0f;
+            DrawSolidRectAbs(w, hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, 0xff15191au, 0.9f);
+            DrawLabelAbs(hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, hoverName, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+        }
+        // where it points (not over the open menu)
+        if (haveSpot && !g_menu) {
+            char spot[96];
+            if (!spotWall && std::fabs(spotY - viewY) >= 0.3f) std::snprintf(spot, sizeof(spot), "X %.0f   Y %.0f   Z %.0f     %+.1f m", spotX, spotY, spotZ, spotY - viewY);
+            else std::snprintf(spot, sizeof(spot), "X %.0f   Y %.0f   Z %.0f", spotX, spotY, spotZ);
+            const float tw = umm_lang::TextWidth(spot) * 1.3f + 24.0f;
+            DrawSolidRectAbs(w, g_curX + 18.0f, g_curY + 20.0f, tw, 24.0f, 0xff15191au, 0.75f);
+            DrawLabelAbs(g_curX + 18.0f, g_curY + 20.0f, tw, 24.0f, spot, 0xffe8e4dcu, 0.98f, TextAlignH::Center, TextAlignV::Center);
+        }
+        // The ground under the pointer, marked as the 3D map marks it ("a good marker to indicate where the ground is by
+        // where the cursor is. This helps when targeting for a teleport", the user, 2026-11-27): a ring lying on the
+        // floor shown (flattened as the tilt flattens the floor) and a short post standing on it, so the spot reads as
+        // a place on the ground and not on a wall beside it.
+        if (haveSpot) {
+            const float flat = std::max(0.3f, std::fabs(view[6]));
+            float gx0 = 0.0f, gy0 = 0.0f, gx1 = 0.0f, gy1 = 0.0f, tx2 = 0.0f, ty2 = 0.0f;
+            if (toScreen(spotX, spotY, spotZ, gx0, gy0) && toScreen(spotX + g_rightX, spotY, spotZ + g_rightZ, gx1, gy1)) {
+                const float rr = std::max(9.0f, std::min(60.0f, std::fabs(gx1 - gx0) + std::fabs(gy1 - gy0))); // a metre across the screen: the ring's radius
+                DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr - 1.5f, gy0 - rr * flat - 1.5f, 2.0f * rr + 3.0f, 2.0f * rr * flat + 3.0f, 0xff000000u, 0.7f);
+                // Its height has to show ("did you fix the green height indicator yet? It looks the same to me", the user,
+                // 2026-11-29: the ring lies on the true surface now, but a point on the pointer's own line is under
+                // the pointer whatever its height, so nothing looked different). So, off the floor's own height: the
+                // ring takes a colour (amber higher, blue lower), a dotted line stands from it to the floor's level
+                // straight over or under it, a pale ring lies at that level, and the plate says by how much.
+                const float dh = spotY - viewY;
+                const bool off = !spotWall && std::fabs(dh) >= 0.3f;
+                const uint32_t ringColor = spotWall ? 0xff8c9296u : !off ? 0xff6ee646u : dh > 0.0f ? 0xff3cc8f8u : 0xffffb060u;
+                DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr, gy0 - rr * flat, 2.0f * rr, 2.0f * rr * flat, ringColor, 0.95f);
+                if (off) {
+                    float lx = 0.0f, ly = 0.0f, lx1 = 0.0f, ly1 = 0.0f;
+                    if (toScreen(spotX, viewY, spotZ, lx, ly)) {
+                        const float len = std::sqrt((lx - gx0) * (lx - gx0) + (ly - gy0) * (ly - gy0));
+                        const int n = std::max(2, std::min(60, static_cast<int>(len / 9.0f)));
+                        for (int i = 0; i <= n; ++i) {
+                            const float f = static_cast<float>(i) / static_cast<float>(n);
+                            DrawSolidRectAbs(w, gx0 + (lx - gx0) * f - 2.5f, gy0 + (ly - gy0) * f - 2.5f, 5.0f, 5.0f, 0xff000000u, 0.6f);
+                            DrawSolidRectAbs(w, gx0 + (lx - gx0) * f - 1.5f, gy0 + (ly - gy0) * f - 1.5f, 3.0f, 3.0f, ringColor, 0.95f);
+                        }
+                        float lr = rr;
+                        if (toScreen(spotX + g_rightX, viewY, spotZ + g_rightZ, lx1, ly1)) lr = std::max(9.0f, std::min(60.0f, std::fabs(lx1 - lx) + std::fabs(ly1 - ly)));
+                        DrawAssetRectAbs(w, kCircleOutlinePrimitive, lx - lr, ly - lr * flat, 2.0f * lr, 2.0f * lr * flat, 0xffe8e4dcu, 0.6f);
+                    }
+                } else if (!spotWall && toScreen(spotX, spotY + 2.0f, spotZ, tx2, ty2)) {
+                    for (int i = 1; i <= 6; ++i) {
+                        const float f = static_cast<float>(i) / 6.0f;
+                        DrawSolidRectAbs(w, gx0 + (tx2 - gx0) * f - 1.5f, gy0 + (ty2 - gy0) * f - 1.5f, 3.0f, 3.0f, 0xff6ee646u, 0.9f);
+                    }
+                }
+            }
+        }
+        // the teleport hold
+        {
+            // The Focus key ([Keys] LiveViewFocus, F or LT + right stick): the view glides to the pin under the pointer,
+            // else to the spot the pointer's marker stands on, and shows that place's floor. Once a press.
+            {
+                static bool s_focusWas = false;
+                const bool down = BindingDown(g_keys.liveFocus);
+                if (down && !s_focusWas && (hoverPin || haveSpot)) {
+                    const float tx = hoverPin ? hoverW[0] : spotX, ty = hoverPin ? hoverW[1] : spotY, tz = hoverPin ? hoverW[2] : spotZ;
+                    g_glide = true, g_glideX = tx - px, g_glideZ = tz - pz;
+                    g_floorAnchorOn = true, g_floorAnchorX = g_glideX, g_floorAnchorZ = g_glideZ; // (the place looked at from now)
+                    int number = -1;
+                    if (const int dAt = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1; dAt >= 0) {
+                        int part = -1, level = 0;
+                        halls::PlaceLevel(dAt, tx, ty, tz, part, level);
+                        if (halls::LevelTotal(dAt, part) > 1) number = halls::LevelsBelow(dAt, part) + level;
+                    }
+                    // (the floor: as opened from the map on a storey; no slide to "that floor's rooms" on top of it)
+                    if (number >= 0) g_floorWant = number, g_floorSlid = number;
+                    g_menu = false;
+                    if (g_log) g_log("Live view: focus on %s at %.1f %.1f %.1f, floor %d", hoverPin ? "the pin" : "the spot", tx, ty, tz, number + 1);
+                }
+                s_focusWas = down;
+            }
+            const bool key = BindingDown(g_keys.liveTeleport);
+            const uint64_t now = GetTickCount64();
+            const bool onGround = haveSpot && g_pickState == 5 && !spotWall;
+            if (!key) g_tpStart = 0, g_tpSpent = false;
+            g_tpHold = key;
+            if (key && !g_tpSpent) {
+                g_menu = false;
+                if (!g_tpStart) {
+                    // Where it goes is taken now, as the hold starts: the pin under the pointer (as the map's hold on
+                    // a pin: beside it, at its height), else the ground the marker stands on. ("I hover over this
+                    // wooden chest and shift click to teleport and it took me to the floor below", the user,
+                    // 2026-11-29: the chest stood at 3519, 1025, 1968 and the ask, read a second later as the hold
+                    // ran out, went to 3508, 1023, 1964.)
+                    if (hoverPin || onGround) {
+                        g_tpStart = now, g_tpX = g_curX, g_tpY = g_curY, g_tpPin = hoverPin;
+                        g_tpWatchUntil = now + 6000;
+                        std::snprintf(g_tpName, sizeof(g_tpName), "%s", hoverPin ? hoverName : "");
+                        std::snprintf(g_tpPlace, sizeof(g_tpPlace), "%s", d >= 0 ? DungeonTitle(client, d).c_str() : "");
+                        g_tpTarget[0] = hoverPin ? hoverW[0] : spotX, g_tpTarget[1] = hoverPin ? hoverW[1] : spotY, g_tpTarget[2] = hoverPin ? hoverW[2] : spotZ;
+                        if (g_log) g_log("Live view: teleport hold begins on %s %.1f %.1f %.1f (pointer %.0f %.0f, ground %.1f %.1f %.1f state %d, floor %.1f, pan %.1f %.1f)", g_tpPin ? "the pin at" : "the ground at", g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_curX, g_curY, spotX, spotY, spotZ, g_pickState, viewY, g_panX, g_panZ);
+                    } else {
+                        g_tpSpent = true; // (nothing under the pointer to go to)
+                    }
+                } else if (std::fabs(g_curX - g_tpX) + std::fabs(g_curY - g_tpY) > 16.0f) {
+                    g_tpStart = 0, g_tpSpent = true;
+                } else if (now - g_tpStart >= 1000) {
+                    g_tpAsked = AskTeleport(g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_tpPin);
+                    if (g_log) g_log("Live view: teleport asked to %.1f %.1f %.1f (%s; the ground under the pointer now %.1f %.1f %.1f, pointer %.0f %.0f): %s", g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_tpPin ? "pin" : "spot", spotX, spotY, spotZ, g_curX, g_curY, g_tpAsked > 0 ? "taken by Embervale Teleport" : g_tpAsked == 0 ? "not taken (busy or paused)" : "no Embervale Teleport with that export loaded");
+                    g_tpStart = 0, g_tpSpent = true;
+                    // ("when a teleport is started, leave the map view", the user, 2026-11-29: the view goes off, the
+                    // game's own camera is back for the trip and the arrival)
+                    // ... but not while the mouse button is still down: the view going in the same frame as the ask let
+                    // the game have the held click ("I did a wand fire when doing the teleport", the user, 2026-11-29;
+                    // Embervale Teleport then refused: "native travel action not taken (character busy)"). The view,
+                    // and with it the hold on the game's mouse and keys, stays until the key and the button are let go.
+                    if (g_tpAsked > 0) g_tpLeaving = true, g_tpLeaveTick = 0;
+                }
+            }
+            if (g_tpLeaving) {
+                const bool held = key || g_curLeft || (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+                if (held) g_tpLeaveTick = 0;
+                else if (!g_tpLeaveTick) g_tpLeaveTick = now;
+                else if (now - g_tpLeaveTick > 150) g_tpLeaving = false, g_on = false, g_panX = g_panZ = 0.0f, g_floorShift = 0, g_tpHold = false, ResetMouse();
+            }
+            // the hold's ring, as Embervale Teleport draws it on the map ("the teleport on the 3d map feels different
+            // than the 2d map", the user, 2026-11-29): 96 dots on a 24 px circle from the top, gold as the second runs
+            if (g_tpStart || g_tpLeaving) {
+                const float f = g_tpLeaving ? 1.0f : std::min(1.0f, static_cast<float>(now - g_tpStart) / 1000.0f);
+                for (int i = 0; i < 96; ++i) {
+                    const float angle = static_cast<float>(i) * 6.28318530718f / 96.0f - 1.57079632679f;
+                    const bool lit = static_cast<float>(i) / 96.0f < f;
+                    DrawSolidRectAbs(w, g_curX + 24.0f * std::cos(angle) - 2.0f, g_curY + 24.0f * std::sin(angle) - 2.0f, 4.0f, 4.0f, lit ? 0xff40dfffu : 0xff303030u, lit ? 1.0f : 0.82f);
+                }
+            }
+        }
+        // the pointer itself: a ring with a dot (a closed hand's worth of fill while the view is dragged)
+        DrawAssetRectAbs(w, kCircleOutlinePrimitive, g_curX - 11.0f, g_curY - 11.0f, 22.0f, 22.0f, 0xff000000u, 0.85f);
+        DrawAssetRectAbs(w, kCircleOutlinePrimitive, g_curX - 9.0f, g_curY - 9.0f, 18.0f, 18.0f, 0xffffffffu, 1.0f);
+        DrawAssetRectAbs(w, kCirclePrimitive, g_curX - 3.0f, g_curY - 3.0f, 6.0f, 6.0f, g_curLeft ? 0xff3cc8f8u : 0xffffffffu, 1.0f);
+    }
+}
+bool SafeDrawInner(uint8_t* client, void* w) {
+    __try {
+        DrawInner(client, w);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Its own HUD layer while playing (as chest_glow::DrawMarkers)
+void Draw(uint8_t* client) {
+    if (!client || client[0x1cd8] != 1) {
+        if (g_on) ResetMouse();
+        if (client) SetClientNear(GameClientOf(client), false);
+        SetBar(false);
+        SetBright(false);
+        g_on = false; // (a menu or the map opened: the game's own camera back)
+        g_panX = g_panZ = 0.0f;
+        return;
+    }
+    UiState(); // (kept for the calls that come outside a UI frame)
+    if (UiDrawPassNow()) Keys();
+    if (!g_on) g_tpLeaving = false;
+    if (g_liveEsc) { // Esc: the view off
+        g_liveEsc = false;
+        if (g_on) ResetMouse(), g_panX = g_panZ = 0.0f;
+        g_on = false;
+    }
+    g_client = client;
+    SetClientNear(GameClientOf(client), g_on); // (the game client: the UI client sits 0x1f0 into it)
+    SetBar(g_on);
+    SetBright(g_on);
+    if (!g_on) FillLights(false, 0.0f, 0.0f, 0.0f), LightReach(client, false), Features(client, false), SizeBias(false);
+    if (!g_on) return;
+    g_liveTick = GetTickCount64();
+    static const UiText kLayerName = MakeUiText("liveViewLayer");
+    alignas(16) uint8_t layer[0x400]{};
+    g_beginLayer(layer, &kLayerName, 1, 2, -1, 0);
+    Widget anchor{};
+    g_namedWidget(anchor.raw, &kLayerName);
+    g_opaque(anchor.raw);
+    if (UiDrawPass(anchor.raw) && !SafeDrawInner(client, anchor.raw)) g_on = false;
+    g_endWidget(anchor.raw);
+    g_endLayer(layer);
+}
+} // namespace live_view
+#endif
+
 void DrawHudMinimapOverlay() {
     uint8_t* client = GetUiClient();
     if (!client) {
@@ -17295,6 +21630,9 @@ void DrawHudMinimapOverlay() {
     {
         UMM_PERF(PerfGlowDraw);
         chest_glow::DrawMarkers(client); // GG's chests on screen, through walls
+#ifdef UMM_DEV_BRIDGE
+        live_view::Draw(client); // dev: the map's pins over the world (the live-view mockup)
+#endif
     }
 
     // Screen state check:
@@ -17305,7 +21643,13 @@ void DrawHudMinimapOverlay() {
         g_worldMapWasOpen = false;
         g_screenBeforeMap = screen;
     }
-    if (screen == 0 || screen == 2 || MapScreen(screen) || (!g_minimapVisible && !g_minimapInfoBar && !g_minimapSettingsOpen)) {
+    // (no minimap under the live view either: it shows round your character while the view looks elsewhere, over
+    // part of the picture; "should the 3d map have the minimap? I'm thinking probably not", the user, 2026-11-29)
+    bool liveUp = false;
+#ifdef UMM_DEV_BRIDGE
+    liveUp = live_view::g_on;
+#endif
+    if (screen == 0 || screen == 2 || MapScreen(screen) || liveUp || (!g_minimapVisible && !g_minimapInfoBar && !g_minimapSettingsOpen)) {
         g_minimapDraggingMove = false;
         g_minimapDraggingResize = false;
         g_minimapSettingsOpen = false;
@@ -17383,7 +21727,7 @@ void RefreshMapMarkers() {
 
 void RestoreGameMarkerArrays(uint8_t* client) {
     __try {
-        constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t at : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + at);
             uint64_t& count = *reinterpret_cast<uint64_t*>(client + at + 8);
@@ -17412,7 +21756,7 @@ void RestoreGameZoomSteps() {
                 auto* steps = reinterpret_cast<float*>(mapView + 0x40);
                 for (int i = 0; i < 4; ++i) steps[i] = kMapZoomSteps[kOverworldFirstStep + i];
                 mapView[0x54] = 4;
-                if (uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x258)) *idx = std::min<uint64_t>(*idx, 3);
+                if (uint64_t* idx = *reinterpret_cast<uint64_t**>(mapView + 0x230)) *idx = std::min<uint64_t>(*idx, 3);
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
@@ -17613,7 +21957,7 @@ bool IsBlankedMore(const uint8_t* m) {
 void BlankSameIdMarkers(uint8_t* client, const uint8_t* pin, uint32_t id) {
     g_blankedMoreCount = 0;
     if (!client || !id) return;
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4 && g_blankedMoreCount < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -17868,7 +22212,7 @@ void PickQuestPinUnderCursor() {
     if (!client || !mapState || !g_mapCursorIn || !LevelMapView(mapState, zoom, ox, oy, worldH)) return;
     constexpr float kHalf = 60.0f; // (a hovered "!" is drawn about twice its size: its whole diamond)
     float best = kHalf * kHalf;
-    constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -17912,8 +22256,41 @@ const FrameIcon* GameEnlargedIcon() {
     return best;
 }
 
-// A clicked marker's menu: up to 16 entries of 0x48 bytes (count at +0x480), the action in each one's first byte. The
-// game puts Remove Marker (action 0x4b) on the mod's Gold / Silver Chest pins too (they sit in the marker arrays like a
+// A clicked marker's menu: up to 16 entries of g_menuEntrySize bytes (0x48 up to 11-04, 0x50 since the 2026-12-01 patch;
+// count at +16 x that), the action in each one's first byte. Menu actions moved +3 in that patch (no-input 0x5b -> 0x5e,
+// Remove Marker 0x4b -> 0x4e): both are read from the game (makeEntry, ReadMenuRemoveAction). Menu state (set at
+// install; Remove Marker 0 = not known, nothing is dropped):
+size_t g_menuEntrySize = 0x50, g_menuEntryCount = 0x500;
+uint8_t g_menuNoAction = 0x5e, g_menuRemoveMarker = 0;
+// Remove Marker's action, read from the builder's own entry for it: the builder gets the marker's record and only
+// offers Remove Marker when it has one and its byte +0x19 is set ("test rax, rax; je; cmp [rax+19h], r8; je"); the
+// next action it loads is Remove Marker. Both builds checked: 11-04 "mov dl, 4Bh; call makeEntry", 12-01 makeEntry
+// inlined, "mov cl, 4Eh; ... mov word [rbp+x], 14Eh" (the first two entries load 0x4f/0x53 there, the same way).
+uint8_t ReadMenuRemoveAction(const uint8_t* builder) {
+    uint8_t code[0x400]{};
+    if (!builder) return 0;
+    ReadCode(builder, code, sizeof(code));
+    for (size_t i = 0; i + 12 < sizeof(code); ++i) {
+        // test rax, rax; je short; [REX] cmp byte [rax+19h], r8; je short
+        if (!(code[i] == 0x48 && code[i + 1] == 0x85 && code[i + 2] == 0xC0 && code[i + 3] == 0x74)) continue;
+        size_t k = i + 5;
+        if (code[k] == 0x40 || code[k] == 0x41 || code[k] == 0x44) ++k;
+        if (!(code[k] == 0x38 && (code[k + 1] & 0xC7) == 0x40 && code[k + 2] == 0x19 && code[k + 3] == 0x74)) continue;
+        for (size_t a = k + 5; a + 26 < sizeof(code) && a < k + 0x80; ++a) {
+            const uint8_t action = code[a + 1];
+            if (code[a] == 0xB2 && code[a + 2] == 0xE8) return action; // mov dl, X; call makeEntry
+            if (code[a] != 0xB1) continue;                             // mov cl, X; ... X written to the entry
+            for (size_t b = a + 2; b + 6 <= a + 26; ++b) {
+                if (code[b] == 0xC6 && code[b + 1] == 0x45 && code[b + 3] == action) return action;
+                if (code[b] == 0x66 && code[b + 1] == 0xC7 && code[b + 2] == 0x45 && code[b + 4] == action && code[b + 5] == 0x01)
+                    return action;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+// The game puts Remove Marker on the mod's Gold / Silver Chest pins too (they sit in the marker arrays like a
 // custom pin), and a chest pin isn't the player's to remove (2026-11-12): taken off them
 using MarkerMenuBuildFn = void (*)(void* entries, void* mapState, void* marker);
 MarkerMenuBuildFn g_origMarkerMenuBuild = nullptr;
@@ -17921,11 +22298,11 @@ void DropChestRemove(uint8_t* entries, const uint8_t* marker) {
     __try {
         const uint32_t prefix = marker ? *reinterpret_cast<const uint32_t*>(marker) & 0xFFFF0000u : 0u;
         if (!entries || !marker || (prefix != kChestMarkerUidPrefix && prefix != kModIconMarkerUidPrefix)) return;
-        uint8_t& count = entries[0x480];
+        uint8_t& count = entries[g_menuEntryCount];
         for (uint8_t i = 0; i < count && count <= 16;) {
-            if (entries[static_cast<size_t>(i) * 0x48] == 0x4b) {
-                std::memmove(entries + static_cast<size_t>(i) * 0x48, entries + static_cast<size_t>(i + 1) * 0x48,
-                             static_cast<size_t>(count - i - 1) * 0x48);
+            if (entries[static_cast<size_t>(i) * g_menuEntrySize] == g_menuRemoveMarker) {
+                std::memmove(entries + static_cast<size_t>(i) * g_menuEntrySize, entries + static_cast<size_t>(i + 1) * g_menuEntrySize,
+                             static_cast<size_t>(count - i - 1) * g_menuEntrySize);
                 --count;
             } else {
                 ++i;
@@ -17936,7 +22313,7 @@ void DropChestRemove(uint8_t* entries, const uint8_t* marker) {
 }
 // "Dungeon Map" in a dungeon's own pin's menu (the user, 2026-11-25: "open the dungeon map by clicking the respective
 // dungeon / temple / etc icon"): the entry is Hollow Halls Progression's way of adding its beacons (re/atlas
-// ui-framework.md "Marker menu: adding a mod entry"): built by the game's b24190 with action 0x5b (no input, ignored by
+// ui-framework.md "Marker menu: adding a mod entry"): built by the game's makeEntry with its no-input action (0x5b, 0x5e since 2026-12-01; ignored by
 // the map's handlers) and a label of its own; the menu window's entry draw b7b500 says when it's picked, and the window
 // d4a730 closes the menu on it.
 using MenuEntryMakeFn = uint8_t* (*)(uint8_t* out, uint8_t action, uint8_t enabled);
@@ -17965,6 +22342,9 @@ uint64_t Fnv64Signed(const char* s, size_t n) {
 // Spire's own pin within 150 m of its middle; another site's (the Fort Kelvin catacombs, a cave by a beacon, Cinder's
 // Cradle's islands) any place over its floors, 20 m round them and 40 m up or down. The smallest site wins (a cave in a
 // bigger one's box).
+int DungeonOfMarker(const uint8_t* m);
+// A marker is the entrance of the dungeon whose map is up (GameIconTarget)
+bool ShownDungeonEntrance(const uint8_t* m) { return halls::MapActive() && m && DungeonOfMarker(m) == halls::g_mapDungeon; }
 int DungeonOfMarker(const uint8_t* m) {
     if (!m || !halls::Load()) return -1;
     const uint32_t prefix = *reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u;
@@ -17991,6 +22371,12 @@ int DungeonOfMarker(const uint8_t* m) {
         bool hit;
         if (d < static_cast<int>(halls::kHallCount)) {
             hit = std::hypot(x - g.entX, z - g.entZ) <= 40.0f;
+            // The Hollow Halls' own pin is the way into its hall, whatever else is mapped round the entrance. Since
+            // the Fallen Crypts got cave maps of their own (2026-11-25) the crypt, the smaller site, won the pin: the
+            // map opened the crypt, one floor and no Return Beacons ("what happened to the hollow halls. there are
+            // no more floors showing or return beacons", the user, 2026-11-29; the Springlands hall's pin opened
+            // grassland_dungeon_03_fallenCrypt_01). The crypt's own map still shows while you stand in it.
+            if (hit && orig == 0x4ece72ccu) return d; // (the game's Hollow Halls marker type: the Map Key's row)
         } else if (d < static_cast<int>(halls::kOtherFirst)) {
             const bool vault = d < static_cast<int>(halls::kHallCount + halls::kVaultCount);
             hit = (vault ? orig == 0x549e3dbau : (orig == 0xa17072beu || orig == 0x98b2d65du)) &&
@@ -18009,25 +22395,44 @@ void AddDungeonMapEntry(uint8_t* entries, const uint8_t* marker) {
     g_dungeonEntry = nullptr;
     g_dungeonEntryList = nullptr;
     g_dungeonEntryPicked = false;
-    if (!entries || !marker || !g_menuMakeEntry || !g_menuAddEntry || !g_dungeonMaps || entries[0x480] >= 16) return;
+    if (!entries || !marker || !g_menuMakeEntry || !g_menuAddEntry || !g_dungeonMaps || entries[g_menuEntryCount] >= 16) return;
     const int d = DungeonOfMarker(marker);
     if (d < 0 || (halls::MapActive() && halls::g_mapDungeon == d)) return;
     const int n = std::snprintf(g_dungeonEntryLabel, sizeof(g_dungeonEntryLabel), "%s", umm_lang::T(umm_lang::Str::DungeonMap));
     if (n <= 0 || n >= static_cast<int>(sizeof(g_dungeonEntryLabel))) return;
-    alignas(16) uint8_t entry[0x48]{};
-    g_menuMakeEntry(entry, 0x5b, 1);
+    alignas(16) uint8_t entry[0x80]{};
+    g_menuMakeEntry(entry, g_menuNoAction, 1);
     *reinterpret_cast<const char**>(entry + 0x20) = g_dungeonEntryLabel;
     *reinterpret_cast<uint64_t*>(entry + 0x28) = static_cast<uint64_t>(n);
     *reinterpret_cast<uint64_t*>(entry + 0x30) = Fnv64Signed(g_dungeonEntryLabel, static_cast<size_t>(n));
-    entry[0x1b] = 1;
-    const uint8_t index = entries[0x480];
+    // the label counts as set: +0x1b up to 11-04; since 12-01 the label is optional, its has-value byte at +0x38
+    // (the game's button draws the action's own name when it's 0)
+    if (g_menuEntrySize >= 0x50) entry[0x38] = 1;
+    else entry[0x1b] = 1;
+    const uint8_t index = entries[g_menuEntryCount];
     g_menuAddEntry(entries, entry);
-    // first in the menu (the user, 2026-11-25), the game's entries moved down one
-    alignas(16) uint8_t added[0x48];
-    std::memcpy(added, entries + static_cast<size_t>(index) * 0x48, 0x48);
-    std::memmove(entries + 0x48, entries, static_cast<size_t>(index) * 0x48);
-    std::memcpy(entries, added, 0x48);
-    g_dungeonEntry = entries;
+    // Under the game's entries, above Hollow Halls Progression's Return Beacons (the user, 2026-12-02; it was first
+    // since 2026-11-25). A beacon entry is one whose label text lies in that mod's own image (its label array);
+    // that mod finds its clicked entry by its label, so moving them down one keeps their clicks.
+    size_t at = index;
+    for (size_t i = 0; i < index; ++i) {
+        const char* label = *reinterpret_cast<const char* const*>(entries + i * g_menuEntrySize + 0x20);
+        HMODULE owner = nullptr;
+        wchar_t path[MAX_PATH]{};
+        if (label && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                        reinterpret_cast<LPCWSTR>(label), &owner) &&
+            GetModuleFileNameW(owner, path, MAX_PATH) && wcsstr(path, L"hollow-halls")) {
+            at = i;
+            break;
+        }
+    }
+    if (at < index) {
+        alignas(16) uint8_t added[0x80];
+        std::memcpy(added, entries + static_cast<size_t>(index) * g_menuEntrySize, g_menuEntrySize);
+        std::memmove(entries + (at + 1) * g_menuEntrySize, entries + at * g_menuEntrySize, (index - at) * g_menuEntrySize);
+        std::memcpy(entries + at * g_menuEntrySize, added, g_menuEntrySize);
+    }
+    g_dungeonEntry = entries + at * g_menuEntrySize;
     g_dungeonEntryList = entries;
     g_dungeonEntryDungeon = d;
     if ((marker == g_hoveredGameMarker || marker == g_titleAsked) && GetTickCount64() - g_hoverTitleTick < 3000ULL && g_hoverTitleText[0])
@@ -18076,7 +22481,8 @@ void MenuWindowHook(uint8_t* window) {
 // The list's add: the call in the menu builder to a function starting as kHead (it has a byte-identical twin elsewhere,
 // so not found by its bytes alone: Hollow Halls Progression's way)
 MenuEntryAddFn FindMenuAddEntry(const uint8_t* build) {
-    static const uint8_t kHead[] = {0x48, 0x83, 0xEC, 0x28, 0x0F, 0xB6, 0x81, 0x80, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0xC1};
+    // "sub rsp, 28h; movzx eax, byte [rcx+count]": the count's place gives the list's layout (16 entries of count/16 bytes)
+    static const uint8_t kHead[] = {0x48, 0x83, 0xEC, 0x28, 0x0F, 0xB6, 0x81};
     const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     const uint8_t* end = image + nt->OptionalHeader.SizeOfImage;
@@ -18085,8 +22491,14 @@ MenuEntryAddFn FindMenuAddEntry(const uint8_t* build) {
         int32_t rel = 0;
         std::memcpy(&rel, build + i + 1, 4);
         const uint8_t* target = build + i + 5 + rel;
-        if (target < image || target + sizeof(kHead) > end) continue;
-        if (std::memcmp(target, kHead, sizeof(kHead)) == 0) return reinterpret_cast<MenuEntryAddFn>(const_cast<uint8_t*>(target));
+        if (target < image || target + sizeof(kHead) + 4 > end) continue;
+        if (std::memcmp(target, kHead, sizeof(kHead)) != 0) continue;
+        uint32_t count = 0;
+        std::memcpy(&count, target + sizeof(kHead), 4);
+        if (count % 16 || count / 16 < 0x40 || count / 16 > 0x80) continue;
+        g_menuEntryCount = count;
+        g_menuEntrySize = count / 16;
+        return reinterpret_cast<MenuEntryAddFn>(const_cast<uint8_t*>(target));
     }
     return nullptr;
 }
@@ -18537,6 +22949,23 @@ bool IsCustomPinMarker(const uint8_t* m) {
     }
     return false;
 }
+bool ReadMarkerPlace(const uint8_t* m, float& x, float& y, float& z) {
+    __try {
+        x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
+        y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
+        z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+bool IsPlayerGraveMarker(const uint8_t* m) {
+    __try {
+        return *reinterpret_cast<const uint32_t*>(m + 0x30) == 0x1ad8f96eu || GetMarkerOrigTypeHash(m) == 0x1ad8f96eu;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
 void DrawWorldMapMarkerIconWithOverrides(void* mapState, uint8_t* m, uint8_t* drawParams);
 void DrawPinOverDungeonPicture(void* mapState, uint8_t* m, uint8_t* drawParams) {
     uint8_t* uiCtx = nullptr;
@@ -18570,6 +22999,15 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) return; // the locator on top
     if (lease && g_worldMapModded && m) NoteCursorIcon(static_cast<uint8_t*>(mapState), m, drawParams);
     if (lease && g_worldMapModded && m && halls::MapActive() && !halls::spin::g_on && IsCustomPinMarker(m)) {
+        DrawPinOverDungeonPicture(mapState, m, drawParams);
+        return;
+    }
+    // Your grave in a dungeon: the game's own pin, under the dungeon's picture as every game marker is, so its name
+    // showed on hover and no pin ("my 2d map here does not show my dead body, the pin hover name is there but not the
+    // pin", the user, 2026-11-26). Lifted over the picture as your own pins are, on the floor it lies on.
+    if (lease && g_worldMapModded && m && halls::MapActive() && !halls::spin::g_on && IsPlayerGraveMarker(m)) {
+        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        if (ReadMarkerPlace(m, gx, gy, gz) && gy > 1.0f && !halls::GraveOnShownFloor(gx, gy, gz)) return;
         DrawPinOverDungeonPicture(mapState, m, drawParams);
         return;
     }
@@ -18695,8 +23133,8 @@ bool HoveredMarkerFilteredOut(const void* m) {
     if (orig == 0u || orig == 0xafce0c5fu || *reinterpret_cast<const uint32_t*>(mm + 0x30) == 0xafce0c5fu) return false;
     uint8_t* client = GetUiClient();
     if (!client) return false;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     return count && !IsFilterEnabled(entries, count, NormalizeFilterTypeHash(orig));
 }
 
@@ -19011,7 +23449,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         if (sscanf_s(value, "%f,%f", &qx, &qz) == 2) g_questAt[0] = qx, g_questAt[1] = qz, g_questAtPending = true;
     } else if (std::strcmp(action, "rumors") == 0 && client) {
         // dev: the markers shown as a quest / rumor "?" (type afce0c5f), their whole 0xA0 bytes as u32 words
-        constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         int shown = 0;
         for (size_t a = 0; a < 4 && shown < 12; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
@@ -19033,7 +23471,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         }
     } else if (std::strcmp(action, "spires") == 0 && client) {
         // dev: every spire marker (and its twin) in the log: where, the type drawn, the flags the Alt + click lookup reads
-        constexpr size_t kArrayOffsets[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -19103,6 +23541,86 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         } else if (sscanf_s(value, "%f %f %f", &yaw, &pitch, &scale) == 3) {
             halls::spin::g_cam.yaw = yaw * 0.0174533f, halls::spin::g_cam.pitch = pitch * 0.0174533f, halls::spin::g_cam.scale = scale;
         }
+    } else if (std::strcmp(action, "census") == 0) {
+        halls::FloorCensusForDev(std::atoi(value)); // dev: on how many floors each chest, beacon, pad and trap of a dungeon shows
+    } else if (std::strcmp(action, "floorat") == 0) {
+        // dev: "x y z": the floor the minimap and the map would show for someone standing there, in the log
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (sscanf_s(value, "%f %f %f", &x, &y, &z) == 3) {
+            int miniFloor = -1, miniCount = 0, d = -1, number = -1, total = 0;
+            const bool mini = halls::MinimapFloor(x, y, z, miniFloor, miniCount);
+            halls::MapFloorAtForDev(x, y, z, d, number, total);
+            if (g_log) g_log("Dev: floorat %.1f %.1f %.1f: minimap %d floor %d of %d; map dungeon %d floor %d of %d", x, y, z, mini ? 1 : 0, miniFloor, miniCount, d, number, total);
+        }
+    } else if (std::strcmp(action, "fps") == 0) {
+        // dev: the frames the game rendered since this was last asked, in the log
+        static uint64_t s_frames = 0, s_tick = 0;
+        const uint64_t frames = g_devFrames.load(), now = GetTickCount64();
+        if (g_log && s_tick && now > s_tick)
+            g_log("Dev: fps %.1f (%llu frames in %llu ms) %s", (frames - s_frames) * 1000.0 / (now - s_tick), frames - s_frames, now - s_tick, value);
+        s_frames = frames, s_tick = now;
+    } else if (std::strcmp(action, "spincam") == 0) {
+        // dev: the spin view's camera whole: "yaw pitch scale x z" (degrees, degrees, px a metre, the spot at its middle)
+        float yaw = 0.0f, pitch = 0.0f, scale = 0.0f, tx = 0.0f, tz = 0.0f;
+        if (sscanf_s(value, "%f %f %f %f %f", &yaw, &pitch, &scale, &tx, &tz) == 5) {
+            auto& c = halls::spin::g_cam;
+            c.yaw = yaw * 0.0174533f, c.pitch = pitch * 0.0174533f, c.scale = scale, c.tx = tx, c.tz = tz;
+        }
+    } else if (std::strcmp(action, "cwscan") == 0 && client) {
+        // dev: the client world's fields from +0x3d00 to +0x4000: where a pointer to this client stands, and what a
+        // pointer 0x18 after it leads to (the explored map's header), for a game build that moved them (2026-12-03)
+        if (uint8_t* cw = GetClientWorld(client)) {
+            g_log("Dev: cwscan client %p (game client %p) world %p", client, client - 0x1f0, cw);
+            for (int at = 0x3d00; at < 0x4000; at += 8) {
+                uint8_t* v = nullptr;
+                SIZE_T got = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), cw + at, &v, sizeof(v), &got) || (v != client && v != client - 0x1f0)) continue;
+                for (const int next : {0x18, 0x10, 0x20, 0x28, 0x58}) {
+                    uint8_t* fow = nullptr;
+                    uint64_t w[6] = {};
+                    if (ReadProcessMemory(GetCurrentProcess(), cw + at + next, &fow, sizeof(fow), &got) && fow && ReadProcessMemory(GetCurrentProcess(), fow, w, sizeof(w), &got))
+                        g_log("Dev: cwscan +0x%x = %s; +0x%x -> %p: %016llx %016llx %016llx %016llx %016llx %016llx", at, v == client ? "client" : "game client", next, fow, w[0], w[1], w[2], w[3], w[4], w[5]);
+                    else g_log("Dev: cwscan +0x%x = %s; +0x%x holds %p", at, v == client ? "client" : "game client", next, fow);
+                }
+            }
+        }
+    } else if (std::strcmp(action, "viewdump") == 0) {
+        // dev: the game's camera as it is now, for captures taken for a photo skin (evidence\real-look-map-mockup): the
+        // client's view and projection matrices (client + 0x1d20 / + 0x1d60, as GG's rings read them), the UI viewport,
+        // and where you stand. One log line, tagged with the value given.
+        if (uint8_t* client = GetUiClient()) {
+            float view[16]{}, proj[16]{}, viewport[4]{};
+            std::memcpy(view, client + 0x1d20, sizeof(view));
+            std::memcpy(proj, client + 0x1d60, sizeof(proj));
+            auto* root = static_cast<uint8_t*>(GetUiG());
+            if (uint8_t* window = root ? *reinterpret_cast<uint8_t**>(root + 0x10) : nullptr) std::memcpy(viewport, window + 0x18, sizeof(viewport));
+            float px = 0.0f, py = 0.0f, pz = 0.0f;
+            GetHudPlayerWorldPos(client, px, pz);
+            LocalPlayerY(client, py);
+            char line[900];
+            int len = std::snprintf(line, sizeof(line), "Dev: viewdump %s player %.3f %.3f %.3f viewport %.1f %.1f %.1f %.1f view", value, px, py, pz, viewport[0],
+                                    viewport[1], viewport[2], viewport[3]);
+            for (int i = 0; i < 16; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", view[i]);
+            len += std::snprintf(line + len, sizeof(line) - len, " proj");
+            for (int i = 0; i < 16; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", proj[i]);
+            if (g_log) g_log("%s", line);
+        }
+    } else if (std::strcmp(action, "spinskin") == 0) {
+        // dev: the 3D view's photo skin from a file ("off": none)
+        const bool ok = halls::spin::SetSkin(std::strcmp(value, "off") == 0 ? "" : value);
+        if (g_log) g_log("Dev: spin skin %s: %s", value, ok ? "set" : "not read");
+    } else if (std::strcmp(action, "spinreserve") == 0) {
+        halls::spin::g_devNoReserve = std::atoi(value) == 0; // dev: the batches' room kept ahead (1) or grown as they fill (0)
+    } else if (std::strcmp(action, "spinthreads") == 0) {
+        halls::spin::g_devWorkers = std::atoi(value); // dev: the threads that work out the spin view's triangles (0: as it picks)
+    } else if (std::strcmp(action, "spinauto") == 0) {
+        // dev: the spin view turning (and moving) by itself: "seconds degrees-a-second [metres-a-second]"
+        float seconds = 0.0f, turn = 0.0f, move = 0.0f;
+        if (sscanf_s(value, "%f %f %f", &seconds, &turn, &move) >= 2) {
+            halls::spin::g_devAutoTurn = turn, halls::spin::g_devAutoMove = move;
+            halls::spin::g_devAutoTick = GetTickCount64();
+            halls::spin::g_devAutoUntil = GetTickCount64() + static_cast<uint64_t>(seconds * 1000.0f);
+        }
     } else if (std::strcmp(action, "spinplayer") == 0) {
         g_devSpinPlayerOn = sscanf_s(value, "%f %f %f", &g_devSpinPlayer[0], &g_devSpinPlayer[1], &g_devSpinPlayer[2]) == 3;
     } else if (std::strcmp(action, "maplevel") == 0) {
@@ -19124,7 +23642,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         // dev: "x z": the game's pins within 60 m and the dungeon each opens (DungeonOfMarker), in the log
         float qx = 0.0f, qz = 0.0f;
         if (sscanf_s(value, "%f %f", &qx, &qz) == 2) {
-            constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+            constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
             for (const size_t off : kArrays) {
                 uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
                 const uint64_t count = *reinterpret_cast<uint64_t*>(client + off + 8);
@@ -19157,7 +23675,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             // (as the player's own removal, so Shared Pins records it: taken off as the mod's own, the pin was known as
             // alive and put back a moment later)
             alignas(8) uint8_t command[0x430]{};
-            command[0] = 0x43;
+            command[0] = kCmdCustomPin;
             *reinterpret_cast<uint32_t*>(command + 0x20) = id;
             command[0x28] = 0;
             shared_pins::Dispatch(gameClient, command);
@@ -19172,7 +23690,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             pin.type = type, pin.colour = static_cast<uint8_t>(colour), pin.name = used > 0 ? value + used : "";
             uint8_t* gameClient = GameClientOf(client);
             alignas(8) uint8_t command[0x430]{};
-            command[0] = 0x43;
+            command[0] = kCmdCustomPin;
             *reinterpret_cast<int64_t*>(command + 0x08) = shared_pins::ToFixed(pin.x);
             *reinterpret_cast<int64_t*>(command + 0x10) = shared_pins::ToFixed(pin.y);
             *reinterpret_cast<int64_t*>(command + 0x18) = shared_pins::ToFixed(pin.z);
@@ -19193,7 +23711,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         if (sscanf_s(value, "%f %f %f %x", &x, &y, &z, &type) == 4 &&
             shared_pins::FindRecord(shared_pins::Registry(gameClient), x, y, z, type, &id)) {
             alignas(8) uint8_t command[0x430]{};
-            command[0] = 0x43;
+            command[0] = kCmdCustomPin;
             *reinterpret_cast<uint32_t*>(command + 0x20) = id;
             shared_pins::Dispatch(gameClient, command);
         }
@@ -19231,6 +23749,101 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             return TRUE;
         }, reinterpret_cast<LPARAM>(&f));
         g_devCursorHwnd = f.hwnd;
+    } else if (std::strcmp(action, "live") == 0) {
+        // dev: the live view "on" / "off" (the camera far up over you, the map's pins drawn over the world), or its height in m
+        if (std::strncmp(value, "floor ", 6) == 0) live_view::g_floorStepReq += std::atoi(value + 6); // "floor 1" / "floor -1": as the floor keys
+        else if (std::strcmp(value, "on") == 0) {
+            live_view::ResetMouse(), live_view::g_on = live_view::HookCamera();
+            live_view::g_openPending = live_view::g_on;
+            if (live_view::g_on) live_view::HookRawImport();
+        }
+        else if (std::strcmp(value, "off") == 0) live_view::g_on = false, live_view::ResetMouse();
+        else if (std::strncmp(value, "pan ", 4) == 0) { // "pan <forward m> <right m>" (slides the view), "pan 0 0" stays
+            float f = 0.0f, r = 0.0f;
+            if (std::sscanf(value + 4, "%f %f", &f, &r) == 2) live_view::Pan(f, r);
+            live_view::g_panLog = 4;
+            if (g_log) g_log("Live view: pan op '%s' -> %.1f %.1f", value, live_view::g_panX, live_view::g_panZ);
+        } else if (std::strcmp(value, "home") == 0) live_view::g_glide = true, live_view::g_glideX = live_view::g_glideZ = 0.0f, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
+        else if (std::strncmp(value, "mouse ", 6) == 0) { // "mouse <dx> <dy> <buttons: 1 left, 2 right> <wheel>": as the raw mouse
+            long dx = 0, dy = 0, b = 0, wh = 0;
+            if (std::sscanf(value + 6, "%ld %ld %ld %ld", &dx, &dy, &b, &wh) >= 3) {
+                InterlockedExchangeAdd(&g_liveDx, dx), InterlockedExchangeAdd(&g_liveDy, dy), InterlockedExchangeAdd(&g_liveWheel, wh);
+                InterlockedExchange(&g_liveButtons, b & 3);
+            }
+        } else if (std::strncmp(value, "cut ", 4) == 0) { // "cut <m>": what is nearer the camera than that short of you is not drawn; 0 off
+            live_view::g_cutAuto = false;
+            live_view::g_cut = live_view::g_cutKept = std::max(0.0f, std::min(60.0f, static_cast<float>(std::atof(value + 4))));
+            live_view::g_cutMode = live_view::g_cut > 0.0f ? 2 : 0;
+        } else if (std::strncmp(value, "lights ", 7) == 0) { // "lights <intensity> [radius] [step] [height]"; 0: none
+            float a = 0.0f, b = live_view::g_lightRadius, c = live_view::g_lightStep, d = live_view::g_lightHeight;
+            std::sscanf(value + 7, "%f %f %f %f", &a, &b, &c, &d);
+            live_view::g_lights = a > 0.0f;
+            if (a > 0.0f) live_view::g_lightIntensity = a;
+            live_view::g_lightRadius = std::max(2.0f, std::min(120.0f, b)), live_view::g_lightStep = std::max(4.0f, std::min(40.0f, c));
+            live_view::g_lightHeight = std::max(0.2f, std::min(20.0f, d));
+        } else if (std::strncmp(value, "blank ", 6) == 0) {
+            live_view::g_blankInput = std::atoi(value + 6) != 0;
+        } else if (std::strcmp(value, "keylog") == 0) { // the W A S D events noted so far to the log, and noting on (again)
+            const LONG seen = g_liveKeyLogCount, n = seen < 64 ? seen : 64;
+            if (g_log) g_log("Live view: key log, %ld events (kind 1 raw press, 2 raw release, 3 WM_KEYDOWN, 4 WM_KEYUP; out 1 = kept from the game)", n);
+            for (LONG i = 0; i < n && g_log; ++i)
+                g_log("  %c (%02x) kind %u out %u  view age %llu ms  t %llu", static_cast<char>(g_liveKeyLog[i].vk >= 0x20 && g_liveKeyLog[i].vk < 0x7f ? g_liveKeyLog[i].vk : '?'), g_liveKeyLog[i].vk, g_liveKeyLog[i].kind, g_liveKeyLog[i].out,
+                      g_liveKeyLog[i].viewAge > 100000000ull ? 99999999ull : g_liveKeyLog[i].viewAge, g_liveKeyLog[i].tick % 1000000ull);
+            InterlockedExchange(&g_liveKeyLogCount, 0);
+            InterlockedExchange(&g_liveKeyLogOn, 1);
+        } else if (std::strcmp(value, "inside") == 0) live_view::NextCut(); // as the See inside key
+        else if (std::strncmp(value, "barfix ", 7) == 0) { // dev: the action bar's option set outright (0 always, 1 when needed, 2 never)
+            live_view::g_barKept = -1;
+            live_view::BarFix(std::atoi(value + 7));
+        } else if (std::strncmp(value, "tilt ", 5) == 0) live_view::g_tilt = std::max(0.35f, std::min(1.553f, static_cast<float>(std::atof(value + 5)) * 0.0174533f)); // degrees down
+        else if (std::strncmp(value, "yaw ", 4) == 0) live_view::g_yaw = static_cast<float>(std::atof(value + 4)) * 0.0174533f;
+        else if (std::strncmp(value, "north ", 6) == 0) live_view::g_northUp = std::atoi(value + 6) != 0;
+        else if (std::strncmp(value, "plansign ", 9) == 0) live_view::g_planTurnSign = std::atof(value + 9) < 0.0 ? -1.0f : 1.0f;
+        else if (std::strncmp(value, "plan ", 5) == 0) live_view::g_plan = std::atoi(value + 5) != 0;
+        else if (std::strncmp(value, "pose ", 5) == 0) live_view::g_ownPose = std::atoi(value + 5) != 0; // 0: the game's own turn and tilt
+        else if (std::strncmp(value, "bright ", 7) == 0) live_view::g_bright = std::max(-1.0f, std::min(2.0f, static_cast<float>(std::atof(value + 7))));
+        else if (std::strcmp(value, "flip") == 0) live_view::g_levelFlip = !live_view::g_levelFlip;
+        else if (std::strcmp(value, "showmap") == 0) live_view::HookRawImport(), live_view::PostGameKey('M'); // the game's map key, as [2D] gives it
+        else if (std::strncmp(value, "frommap ", 8) == 0) live_view::OpenFromMap(std::atoi(value + 8)); // as the dungeon map's [3D] button (floor from 0)
+        else if (std::strncmp(value, "lnear ", 6) == 0) live_view::g_levelNear = std::atoi(value + 6);
+        else if (std::strncmp(value, "daylight ", 9) == 0) live_view::g_lightDay = std::max(0.0f, std::min(20000.0f, static_cast<float>(std::atof(value + 9))));
+        else if (std::strcmp(value, "undo") == 0) live_view::g_devUndo.store(true);
+        else if (std::strcmp(value, "redo") == 0) live_view::g_devRedo.store(true);
+        else if (std::strncmp(value, "byfloor ", 8) == 0) live_view::g_fillByFloor = std::atoi(value + 8);
+        else if (std::strncmp(value, "tnear ", 6) == 0) live_view::g_trueNear = std::max(0, std::min(2, std::atoi(value + 6)));
+        else if (std::strncmp(value, "inflate ", 8) == 0) live_view::g_lightInflate = std::atoi(value + 8) != 0;
+        else if (std::strncmp(value, "p4 ", 3) == 0) live_view::g_reachP4Was = live_view::g_reachP4, live_view::g_reachP4 = static_cast<float>(std::atof(value + 3));
+        else if (std::strncmp(value, "p36 ", 4) == 0) live_view::g_reachP36Was = live_view::g_reachP36, live_view::g_reachP36 = static_cast<float>(std::atof(value + 4));
+        else if (std::strncmp(value, "mset ", 5) == 0) {
+            char* end = nullptr;
+            const long i = std::strtol(value + 5, &end, 10);
+            if (i >= 0 && i < 10 && end) live_view::g_mesherSet[i] = static_cast<float>(std::atof(end));
+        } else if (std::strncmp(value, "mreach ", 7) == 0) live_view::g_mesherReach = static_cast<float>(std::atof(value + 7));
+        else if (std::strncmp(value, "rooms ", 6) == 0) live_view::room_cut::g_want = std::atoi(value + 6);
+        else if (std::strncmp(value, "roomsmat ", 9) == 0) live_view::room_cut::g_shellMat = std::max(0, std::min(255, std::atoi(value + 9)));
+        else if (std::strncmp(value, "roomsshell ", 11) == 0) live_view::room_cut::g_shell = std::max(0.0f, std::min(40.0f, static_cast<float>(std::atof(value + 11))));
+        else if (std::strncmp(value, "roomsover ", 10) == 0) live_view::room_cut::g_over = std::max(1.0f, std::min(12.0f, static_cast<float>(std::atof(value + 10))));
+        else if (std::strncmp(value, "lift ", 5) == 0) live_view::g_leanLiftMax = std::max(0.0f, std::min(20.0f, static_cast<float>(std::atof(value + 5))));
+        else if (std::strncmp(value, "lean ", 5) == 0) live_view::g_leanOn = std::atoi(value + 5);
+        else if (std::strncmp(value, "leanmax ", 8) == 0) live_view::g_leanMax = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(value + 8))));
+        else if (std::strncmp(value, "zmax ", 5) == 0) live_view::g_distMax = std::max(50.0f, std::min(2000.0f, static_cast<float>(std::atof(value + 5))));
+        else if (std::strncmp(value, "lod ", 4) == 0) live_view::g_lodDist = static_cast<float>(std::atof(value + 4));
+        else if (std::strncmp(value, "culltry ", 8) == 0) live_view::g_cullTry = std::atoi(value + 8);
+        else if (std::strncmp(value, "pixbias ", 8) == 0) live_view::g_sizeBias = static_cast<float>(std::atof(value + 8));
+        else if (std::strncmp(value, "mesher ", 7) == 0) live_view::g_mesherFocus = std::atoi(value + 7);
+        else if (std::strncmp(value, "focus ", 6) == 0) live_view::g_focusMove = std::atoi(value + 6) != 0; // 0: the voxel detail round the camera, as the game has it
+        else if (std::strncmp(value, "featclr ", 8) == 0) live_view::g_featClear = static_cast<uint32_t>(std::strtoul(value + 8, nullptr, 16)); // hex: view feature bits off while the view is on
+        else if (std::strncmp(value, "flat ", 5) == 0) live_view::g_levelFlat = std::max(0.0f, std::min(0.9f, static_cast<float>(std::atof(value + 5))));
+        else if (std::strncmp(value, "framecut ", 9) == 0) live_view::g_frameCut = std::atoi(value + 9) != 0;
+        else if (std::strncmp(value, "mode ", 5) == 0) { // "mode 0|1|2": no cut, the level cut, the slanted cut
+            live_view::g_cutAuto = false;
+            live_view::g_cutMode = std::max(0, std::min(2, std::atoi(value + 5)));
+            live_view::g_cut = live_view::g_cutMode == 2 ? (live_view::g_cutKept > 0.0f ? live_view::g_cutKept : 6.0f) : 0.0f;
+        } else if (std::strncmp(value, "level ", 6) == 0) { // "level <m>": the level cut's height over your feet
+            live_view::g_cutHeight = std::max(0.5f, std::min(30.0f, static_cast<float>(std::atof(value + 6))));
+        } else if (std::strncmp(value, "bar ", 4) == 0) live_view::g_hideBar = std::atoi(value + 4) != 0; // "bar 0": the action bar left as it is
+        else if (std::strcmp(value, "cam") == 0) live_view::LogCamera(); // the camera's place and a few of its fields, to the log
+        else if (const float m = static_cast<float>(std::atof(value)); m >= 5.0f && m <= 2000.0f) live_view::g_dist = live_view::g_distGoal = m, live_view::g_distChosen = true;
     } else if (std::strcmp(action, "skiphud") == 0) {
         g_devSkipHud = std::strcmp(value, "on") == 0;
     } else if (std::strcmp(action, "artrects") == 0) {
@@ -19274,8 +23887,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         float px = 0.0f, pz = 0.0f, py = 0.0f;
         if (!GetHudPlayerWorldPos(client, px, pz)) return -1;
         if (uint8_t* cw = GetClientWorld(client))
-            py = static_cast<float>(static_cast<double>(*reinterpret_cast<int64_t*>(cw + 0x2c20)) * 2.3283064365386963e-10);
-        const int vault = halls::Load() ? halls::VaultAt(px, py, pz) : -1;
+            py = static_cast<float>(static_cast<double>(*reinterpret_cast<int64_t*>(cw + 0x2c70)) * 2.3283064365386963e-10);
+        const int vault = halls::Load() ? halls::DungeonAt(px, py, pz) : -1;
         if (g_log) g_log("Dev: chestwhy at %.1f %.1f %.1f, vault %d, cur dungeon %d", px, py, pz, vault, halls::g_curDungeon);
         // (as if this site's map were up: the floor you stand on)
         const int keepD = halls::g_mapDungeon, keepF = halls::g_mapFloor;
@@ -19319,7 +23932,10 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 bool InstallMapKeyPanelHook(LogFn logger) {
     g_log = logger;
     if (g_hookInstalled) return true;
+    ResolveUiBundle();
+    icon_guard::Load();
     if (!hdpool::Init() && g_log) g_log("Hollow Halls: reusable GPU images unavailable; plain maps");
+    g_hintCountAt = ResolveHintCountAt();
 
     uint8_t* fnBeginWidget = FindUnique("40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9 45 33 C0");
     uint8_t* fnEndWidgetTail = FindUnique("80 79 20 00 48 8B D9 74 6A 48");
@@ -19335,10 +23951,13 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     uint8_t* fnOpaque = FindUnique("40 53 48 83 EC 20 F3 0F 10 0D ?? ?? ?? ?? 48 8B D9 48 8B 49 08 0F 28 C1 0F 14 C1 66 48 0F 7E C2 E8");
     // drawMapFilterMenu, worldMapInput and doPlayStateUi are matched behind their prologues (the
     // bytes a hook replaces), so they are found whichever mod hooked them first.
-    uint8_t* fnDrawMapFilterMenuTail = FindUnique("48 81 EC ?? 08 00 00 0F 29 70 B8 4C 8B F9 48 8B 0D");
-    uint8_t* fnWorldMapInputTail = FindUnique("48 8D AC 24 A0 F8 FF FF 48 81 EC 60 08 00 00 48 8B 05");
+    uint8_t* fnDrawMapFilterMenuTail = FindUnique("48 81 EC ?? ?? 00 00 0F 29 70 ?? 4C 8B F9 48 8B 0D");
+    uint8_t* fnWorldMapInputTail = FindUnique("48 8D AC 24 ?? F8 FF FF 48 81 EC ?? ?? 00 00 48 8B 05 ?? ?? ?? ?? 4C 8B ?? 4C 8B ?? 08 33 C9");
     uint8_t* fnUpdateMapViewport = FindUnique("48 8B C4 48 89 58 20 55 56 57 41 56 41 57 48 8D 68 98 48 81 EC 40 01 00 00");
-    uint8_t* fnSetTypeFilterMid = FindUnique("8D 42 0C C6 06 44 89 47 40");
+    // SetTypeFilter enqueues UI command 0x48 (0x44 up to the 11-04 build: the 2026-12-01 patch inserted 4 commands at
+    // 0x12). Five other senders share its code byte for byte, so the command id is what tells them apart.
+    uint8_t* fnSetTypeFilterMid = FindUnique("8D 42 0C C6 06 48 89 47 40");
+    if (!fnSetTypeFilterMid) fnSetTypeFilterMid = FindUnique("8D 42 0C C6 06 44 89 47 40");
     uint8_t* fnApplyTypeFilterDirect = FindUnique("85 D2 0F 84 73 01 00 00 89 54 24 10 53 48 83 EC 20 48 8B D9 48 81 C1 30");
     uint8_t* fnGetMarkerType = FindUnique("85 C9 74 13 48 8B 42 20 48 85 C0 74 0A 8B D1 48 8B C8 E9");
     uint8_t* fnGetMarkerTitleText = FindUnique("48 89 5C 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 70 48 8B FA 48 8B D9 48 85 D2 75 27 0F 10 05");
@@ -19346,14 +23965,16 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     uint8_t* fnCheckWidgetButton = FindUnique("40 53 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 8B DA 48 8B 49 08 48 8B 50 10 0F B6 44 24 60 88 44 24 20 8B 52 44 E8");
     uint8_t* fnCenterMapOnPos = FindUnique("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 41 0F B6 F0 48 8B 0D ?? ?? ?? ?? 48 8B FA");
     uint8_t* fnDialogInit = FindUnique("48 83 EC 28 0F 10 0D ?? ?? ?? ?? 48 C7 41 30 0A 00 00 00");
-    uint8_t* fnTextDialog = FindUnique("48 8B C4 55 53 41 55 41 56 48 8D A8 18 F5 FF FF");
+    // TextDialog by the code after its prologue (reshuffled in the 2026-12-01 patch), its start from the function table.
+    uint8_t* fnTextDialog = FunctionStart(FindUnique("48 81 EC ?? ?? 00 00 48 89 ?? 18 48 8D 51 20"));
     // DrawNineSlice(widget, rect, imageRef, borders[4], colour): the map key's boxes and glows.
     uint8_t* fnNineSlice = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 57 48 83 EC 30 48 8B F2");
     uint8_t* fnDrawInGameMapPulse = FindUnique("48 8B C4 53 48 81 EC C0 00 00 00 0F 29 70 E8 B2 83 0F 29 78 D8 66 48 0F 6E F1");
     g_questById = reinterpret_cast<QuestByIdFn>(
-        FindUnique("48 89 6C 24 18 56 48 8B 05 ?? ?? ?? ?? 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 75 09 33 ED BE 60 5B 01 00"));
+        FindUnique("48 89 6C 24 18 56 48 8B 05 ?? ?? ?? ?? 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 75 09 33 ED BE ?? ?? 01 00")); // (a UI state offset: 0x15b60 up to 11-04, 0x160b8 since)
     uint8_t* fnGetActiveQuestForMarkerId = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 33 FF 8B D9 8B EF");
-    uint8_t* fnIsLoreRumorMarkerId = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 41 57 85 C9 0F 84");
+    // By the code after its prologue (the lore list walk: groups of 0x22f00 bytes), its start from the function table.
+    uint8_t* fnIsLoreRumorMarkerId = FunctionStart(FindUnique("85 C9 0F 84 ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 74 04 48 8B 40 38 48 69 A8 ?? ?? ?? 00 00 2F 02 00"));
     uint8_t* fnResolveAssetSpec = FindUnique("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 42 08 41 0F B6 F0 48 0B 02");
     uint8_t* fnDrawImageSubUv = FindUnique("48 83 EC 48 48 8B 41 08 48 8B 48 50 48 8B 49 18 48 85 C9 74 36 83 79 08 04");
     uint8_t* fnDrawWorldMapCanvas = FindUnique("40 55 53 56 57 41 55 41 56 48 8D AC 24 28 E9 FF FF B8 D8 17 00 00");
@@ -19378,7 +23999,8 @@ bool InstallMapKeyPanelHook(LogFn logger) {
         return false;
     }
 
-    uint8_t* fnDrawMapFilterMenu = fnDrawMapFilterMenuTail - 20;
+    // Its start from the exe's function table: the 2026-12-01 patch added a push (the tail moved from +20 to +22).
+    uint8_t* fnDrawMapFilterMenu = FunctionStart(fnDrawMapFilterMenuTail);
 
     // Read through the loader: the game's bytes even if another mod hooked BeginWidget.
     int32_t gDisp = 0;
@@ -19397,7 +24019,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     g_endLayer = reinterpret_cast<EndLayerFn>(fnEndLayer);
     g_namedWidget = reinterpret_cast<NamedWidgetFn>(fnNamedWidget);
     g_opaque = reinterpret_cast<OpaqueFn>(fnOpaque);
-    g_setTypeFilter = reinterpret_cast<SetTypeFilterFn>(fnSetTypeFilterMid - 0x54);
+    g_setTypeFilter = reinterpret_cast<SetTypeFilterFn>(FunctionStart(fnSetTypeFilterMid));
     g_applyTypeFilterDirect = reinterpret_cast<ApplyTypeFilterDirectFn>(fnApplyTypeFilterDirect);
     g_getMarkerType = reinterpret_cast<GetMarkerTypeFn>(fnGetMarkerType);
     g_getMarkerTitleText = reinterpret_cast<GetMarkerTitleTextFn>(fnGetMarkerTitleText);
@@ -19430,7 +24052,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     }
     EnsureFindDialogResolved();
 
-    // drawMapFilterMenu: "mov rax, rsp; push rbp/rbx/rsi/rdi/r12/r14/r15" (13 bytes).
+    // drawMapFilterMenu: "mov rax, rsp; push rbp/rbx/rsi/rdi/r12/r13/r14" (13 bytes).
     if (!StartsAsExpected(fnDrawMapFilterMenu, kCanonicalMapFilterPrologue, 13)) {
         if (g_log) g_log("MapKeyPanel: drawMapFilterMenu at %p does not start as expected.", fnDrawMapFilterMenu);
         return false;
@@ -19483,7 +24105,16 @@ bool InstallMapKeyPanelHook(LogFn logger) {
 
     // Shared looted chests: the game's chat command sender and its chat-entry append (the receive side).
     // Same functions and prologue length as Embervale Teleport, which hooks the append too; the loader chains both.
-    g_sendCommand = reinterpret_cast<SendCommandFn>(FindUnique("4C 8B DC 55 56 57 49 8D AB 18 FF FF FF"));
+    g_sendCommand = reinterpret_cast<SendCommandFn>(
+        FindUnique("4C 8B DC 55 56 57 49 8D AB ?? ?? FF FF 48 81 EC ?? ?? 00 00 0F B6 02 48 8B F2 FF"));
+    if (g_sendCommand) {
+        uint32_t count = 0;
+        ReadCode(reinterpret_cast<uint8_t*>(g_sendCommand) + 0x20, &count, 4);
+        if (count != kUiCommandCount) {
+            if (g_log) g_log("Looted chests, shared pins, waypoint and ping off: unknown UI command table (count 0x%x)", count);
+            g_sendCommand = nullptr;
+        }
+    }
     if (uint8_t* fnChatAppend = FindUnique("40 55 56 41 54 41 55 41 57 48 83 EC 30 49 8B 41 08 33 ED")) {
         g_origChatAppend = reinterpret_cast<ChatAppendFn>(
             InstallHook(fnChatAppend, reinterpret_cast<void*>(&ChatAppendHook), 13));
@@ -19558,6 +24189,9 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     hall_pan::Install();
     vein_sight::InstallZoneHook();
     vein_surface::Install();
+#ifdef UMM_DEV_BRIDGE
+    live_view::HookCamera(); // dev: the live view's camera (hooks go in while the mod starts)
+#endif
     map_shader::Install();
     // The hovered marker's name (Map Key > Region > Hide drops it for hidden markers); 14 bytes: mov [rsp+10h], rbx;
     // mov [rsp+18h], rdi; push rbp; mov rbp, rsp
@@ -19573,14 +24207,34 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     }
     // The marker menu's builder (FUN_140d1dc50: entries, mapState, marker; Hollow Halls Progression adds its Return
     // Beacons through its call): the mod's chest pins lose Remove Marker
-    if (uint8_t* fnMenu = FindUnique("48 89 5C 24 10 48 89 6C 24 20 56 57 41 57 48 81 EC 40 01 00 00")) {
-        if (auto* orig = reinterpret_cast<MarkerMenuBuildFn>(InstallHook(fnMenu, reinterpret_cast<void*>(&MarkerMenuBuildHook), 14)))
+    // Taken from the map's call to it (mov rdx, rsi; call build; movups xmm1, [rip+x]; lea rax, [rbp+x]): its own
+    // prologue changed in the 2026-12-01 patch. Hooked over "mov [rsp+10h], rbx; push rbp/rsi/rdi/r12/r14;
+    // lea rbp, [rsp-x]" (17 bytes; 14 before that patch), checked first.
+    uint8_t* fnMenu = nullptr;
+    if (uint8_t* site = FindUnique("48 8B D6 E8 ?? ?? ?? ?? 0F 10 0D ?? ?? ?? ?? 48 8D 85 ?? 00 00 00")) {
+        int32_t rel = 0;
+        ReadCode(site + 4, &rel, 4);
+        fnMenu = site + 8 + rel;
+    }
+    static const uint8_t kMenuBuildPrologue[16] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x55, 0x56, 0x57,
+                                                   0x41, 0x54, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24};
+    if (fnMenu && StartsAsExpected(fnMenu, kMenuBuildPrologue, sizeof(kMenuBuildPrologue))) {
+        g_menuRemoveMarker = ReadMenuRemoveAction(fnMenu);
+        if (!g_menuRemoveMarker && g_log) g_log("Chest pins keep Remove Marker: its action wasn't found in this game build");
+        if (auto* orig = reinterpret_cast<MarkerMenuBuildFn>(InstallHook(fnMenu, reinterpret_cast<void*>(&MarkerMenuBuildHook), 17)))
             g_origMarkerMenuBuild = orig;
     }
     if (!g_origMarkerMenuBuild && g_log) g_log("MapKeyPanel: the marker menu's builder was not found; chest pins keep Remove Marker");
     // "Dungeon Map" in a dungeon pin's menu: the entry maker, the list's add, the entry draw and the menu window
-    g_menuMakeEntry = reinterpret_cast<MenuEntryMakeFn>(FindUnique("40 53 48 83 EC 40 45 33 D2 66 C7 01 5B 00"));
-    g_menuAddEntry = FindMenuAddEntry(FindUnique("48 89 5C 24 10 48 89 6C 24 20 56 57 41 57 48 81 EC 40 01 00 00"));
+    g_menuMakeEntry = reinterpret_cast<MenuEntryMakeFn>(FindUnique("40 53 48 83 EC ?? 45 33 D2 66 C7 01 ?? 00"));
+    if (g_menuMakeEntry) {
+        // makeEntry writes its default (no-input) action first: mov word [rcx], action (0x5b, 0x5e since 12-01)
+        uint8_t noAction = 0;
+        ReadCode(reinterpret_cast<uint8_t*>(g_menuMakeEntry) + 12, &noAction, 1);
+        if (noAction >= 0x40) g_menuNoAction = noAction;
+        else g_menuMakeEntry = nullptr;
+    }
+    g_menuAddEntry = FindMenuAddEntry(fnMenu);
     if (uint8_t* fn = FindUnique("40 55 53 57 48 8D AC 24 C0 FD FF FF 48 81 EC 40 03 00 00"))
         g_origMenuButton = reinterpret_cast<MenuButtonFn>(InstallHook(fn, reinterpret_cast<void*>(&MenuButtonHook), 19));
     if (uint8_t* fn = FindUnique("48 8B C4 57 48 81 EC A0 00 00 00 48 8B 91 B0 00 00 00"))
@@ -19647,6 +24301,9 @@ void PrepareMapKeyPanelForReload() {
     InterlockedExchange(&chest_glow::g_dropProxies, 1); // G G's creature copies go with this generation
     g_reloadAskedAt = GetTickCount64();
     RemoveMapKeyWheelHook();
+#ifdef UMM_DEV_BRIDGE
+    live_view::Leave();
+#endif
     desk::g_edgeStopping = true;
     desk::HideGameEdge(false); // the game's map edge back
     vein_surface::Stop();

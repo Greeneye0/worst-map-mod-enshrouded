@@ -46,7 +46,7 @@ uint8_t* NearPage(uint8_t* close) {
 // that returns at once while the switch is on; the game's own target is kept at +0x108 (see Install)
 void InstallTerrainSkip(uint8_t* page) {
     // mov rdx, r13 / lea rcx, [rbp+0x150] / call FUN_140d67fc0 / mov dl, 0x81 / lea rcx, [rbp+...]
-    uint8_t* hit = FindUnique("49 8B D5 48 8D 8D 50 01 00 00 E8 ?? ?? ?? ?? B2 81 48 8D 8D");
+    uint8_t* hit = FindUnique("49 8B D5 48 8D 8D ?? 01 00 00 E8 ?? ?? ?? ?? B2 81 48 8D 8D");
     if (!hit) {
         if (g_log) g_log("Dungeon map: the World Map's terrain call was not found; the overworld shows under the menu bars");
         return;
@@ -105,7 +105,7 @@ void InstallCanvasFree(uint8_t* page) {
     if (!hit) hit = FindUnique("F3 0F 10 4E 20 F3 0F 10 46 24 E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
                                "90 90 90 90 90 90 90 F3 0F 11 4E 20"); // an earlier generation's patch
     if (!hit) {
-        if (g_log) g_log("Map desk panning: the game's canvas clamp was not found; the map's edge stops mid-screen");
+        if (g_log) g_log("Map desk panning off: the game's canvas clamp was not found in this game build; the map's edge stops mid-screen");
         return;
     }
     uint8_t* site = hit + 10;
@@ -161,11 +161,139 @@ void InstallCanvasFree(uint8_t* page) {
     if (g_log) g_log("Map desk panning: the map can be dragged out over the desk");
 }
 
+// The 2026-12-01 build's World Map view update (FUN_140dae5d0) has one clamp, with no bounds written and no call between:
+//   movss xmm1,[rsi+20] / lea rdx,[rbp+d] / movss xmm2,[rsi+24] / maxss xmm1,xmm8 / mov rcx,[rip+g] / maxss xmm2,xmm9 /
+//   movaps xmm0,xmm6 / addss xmm0,xmm8 / minss xmm1,xmm0 / movaps xmm0,xmm7 / addss xmm0,xmm9 / movss [rsi+20],xmm1 /
+//   minss xmm2,xmm0 / movss [rsi+24],xmm2           (0x44 bytes; xmm8/9 the low corner, xmm6/7 the span; only its start
+//   is a jump target), then call FUN_140a52370(rcx, rdx).
+// The block goes through a stub (page +0x400): while the switch is on for this view (a dungeon map: the hall's box; the
+// overworld on the Map Desk: the desk's bounds, wider while dragging) the position is held to the mod's lo / hi
+// corners; otherwise the game's clamp runs as it was. rdx and rcx are then set as the game set them. The block's lea
+// displacement and the global's address are kept in the page (+0x110 / +0x118) from the first install, so a later
+// generation that finds the block already patched rebuilds the same stub.
+bool InstallSingleClamp() {
+    static const char* kBlock = "F3 0F 10 4E 20 48 8D 95 ?? ?? ?? ?? F3 0F 10 56 24 F3 41 0F 5F C8 48 8B 0D ?? ?? ?? ?? "
+                                "F3 41 0F 5F D1 0F 28 C6 F3 41 0F 58 C0 F3 0F 5D C8 0F 28 C7 F3 41 0F 58 C1 F3 0F 11 4E 20 "
+                                "F3 0F 5D D0 F3 0F 11 56 24";
+    constexpr size_t kBlockSize = 0x44;
+    uint8_t* site = FindUnique(kBlock);
+    const bool fresh = site != nullptr;
+    if (!site) // an earlier generation's patch: jmp to the stub, nops to the block's end, then the game's call
+        site = FindUnique("E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
+                          "90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
+                          "90 90 90 90 90 90 E8");
+    if (!site) return false;
+    auto* kept = static_cast<uint8_t**>(greeneye::Host() ? greeneye::Host()->keep("halls.pan-stub.v1", sizeof(uint8_t*)) : nullptr);
+    uint8_t* page = kept && *kept ? *kept : NearPage(site);
+    if (!page) {
+        if (g_log) g_log("Dungeon map panning: no memory near the game's code; panning is free");
+        return false;
+    }
+    if (kept) *kept = page;
+    const int64_t reach = reinterpret_cast<int64_t>(page) - reinterpret_cast<int64_t>(site);
+    if (reach > INT32_MAX - 0x1000 || reach < INT32_MIN + 0x1000) return false;
+    auto* leaDisp = reinterpret_cast<int32_t*>(page + 0x110);
+    auto* global = reinterpret_cast<uint64_t*>(page + 0x118);
+    if (fresh) {
+        uint8_t block[kBlockSize];
+        ReadCode(site, block, sizeof(block));
+        std::memcpy(leaDisp, block + 8, 4);
+        int32_t rel = 0;
+        std::memcpy(&rel, block + 25, 4);
+        *global = reinterpret_cast<uint64_t>(site + 29 + rel); // mov rcx, [rip+rel] ends at block +29
+    }
+    if (!*global) return false;
+    g_data = reinterpret_cast<StubData*>(page);
+    g_data->on = 0;
+    g_canvasFree = reinterpret_cast<uint32_t*>(page + 0x40); // Update's drag-out bounds; the stub reads lo / hi only
+    *g_canvasFree = 0;
+    uint8_t* back = site + kBlockSize;
+    std::vector<uint8_t> c = {
+        0x50,                                           // push rax
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,             // mov rax, data
+        0x83, 0x38, 0x00,                               // cmp dword [rax], 0
+        0x74, 0x00,                                     // je game        (set below)
+        0x48, 0x3B, 0x70, 0x18,                         // cmp rsi, [rax+0x18]
+        0x75, 0x00,                                     // jne game       (set below)
+        0xF3, 0x0F, 0x10, 0x4E, 0x20,                   // movss xmm1, [rsi+0x20]
+        0xF3, 0x0F, 0x5F, 0x48, 0x20,                   // maxss xmm1, [rax+0x20]  (lo x)
+        0xF3, 0x0F, 0x5D, 0x48, 0x28,                   // minss xmm1, [rax+0x28]  (hi x)
+        0xF3, 0x0F, 0x11, 0x4E, 0x20,                   // movss [rsi+0x20], xmm1
+        0xF3, 0x0F, 0x10, 0x56, 0x24,                   // movss xmm2, [rsi+0x24]
+        0xF3, 0x0F, 0x5F, 0x50, 0x24,                   // maxss xmm2, [rax+0x24]  (lo y)
+        0xF3, 0x0F, 0x5D, 0x50, 0x2C,                   // minss xmm2, [rax+0x2c]  (hi y)
+        0xF3, 0x0F, 0x11, 0x56, 0x24,                   // movss [rsi+0x24], xmm2
+        0x58,                                           // pop rax
+        0xEB, 0x00,                                     // jmp tail       (set below)
+    };
+    const size_t game = c.size();
+    const uint8_t gameClamp[] = {
+        0x58,                                           // pop rax
+        0xF3, 0x0F, 0x10, 0x4E, 0x20,                   // movss xmm1, [rsi+0x20]
+        0xF3, 0x0F, 0x10, 0x56, 0x24,                   // movss xmm2, [rsi+0x24]
+        0xF3, 0x41, 0x0F, 0x5F, 0xC8,                   // maxss xmm1, xmm8
+        0xF3, 0x41, 0x0F, 0x5F, 0xD1,                   // maxss xmm2, xmm9
+        0x0F, 0x28, 0xC6,                               // movaps xmm0, xmm6
+        0xF3, 0x41, 0x0F, 0x58, 0xC0,                   // addss xmm0, xmm8
+        0xF3, 0x0F, 0x5D, 0xC8,                         // minss xmm1, xmm0
+        0x0F, 0x28, 0xC7,                               // movaps xmm0, xmm7
+        0xF3, 0x41, 0x0F, 0x58, 0xC1,                   // addss xmm0, xmm9
+        0xF3, 0x0F, 0x11, 0x4E, 0x20,                   // movss [rsi+0x20], xmm1
+        0xF3, 0x0F, 0x5D, 0xD0,                         // minss xmm2, xmm0
+        0xF3, 0x0F, 0x11, 0x56, 0x24,                   // movss [rsi+0x24], xmm2
+    };
+    c.insert(c.end(), gameClamp, gameClamp + sizeof(gameClamp));
+    const size_t tail = c.size();
+    c.insert(c.end(), {0x48, 0x8D, 0x95, 0, 0, 0, 0,           // lea rdx, [rbp+disp]
+                       0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0,     // mov rcx, &global
+                       0x48, 0x8B, 0x09,                       // mov rcx, [rcx]
+                       0xFF, 0x25, 0, 0, 0, 0,                 // jmp [rip]
+                       0, 0, 0, 0, 0, 0, 0, 0});
+    const uint64_t dataAddr = reinterpret_cast<uint64_t>(g_data), backAddr = reinterpret_cast<uint64_t>(back);
+    std::memcpy(c.data() + 3, &dataAddr, 8);
+    c[15] = static_cast<uint8_t>(game - 16);
+    c[21] = static_cast<uint8_t>(game - 22);
+    c[game - 1] = static_cast<uint8_t>(tail - game);
+    std::memcpy(c.data() + tail + 3, leaDisp, 4);
+    std::memcpy(c.data() + tail + 9, global, 8);
+    std::memcpy(c.data() + c.size() - 8, &backAddr, 8);
+    uint8_t* code = page + 0x400;
+    std::memcpy(code, c.data(), c.size());
+    FlushInstructionCache(GetCurrentProcess(), code, c.size());
+    uint8_t patch[kBlockSize];
+    std::memset(patch, 0x90, sizeof(patch));
+    patch[0] = 0xE9;
+    const int32_t rel32 = static_cast<int32_t>(reinterpret_cast<int64_t>(code) - reinterpret_cast<int64_t>(site + 5));
+    std::memcpy(patch + 1, &rel32, 4);
+    if (std::memcmp(site, patch, sizeof(patch)) != 0) {
+        DWORD old = 0;
+        if (!VirtualProtect(site, sizeof(patch), PAGE_EXECUTE_READWRITE, &old)) return false;
+        std::memcpy(site, patch, sizeof(patch));
+        VirtualProtect(site, sizeof(patch), old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, sizeof(patch));
+    }
+    if (g_log) g_log("Dungeon map panning: the game's pan clamp holds the dungeon map to its hall (and the Map Desk's map to the desk)");
+    InstallTerrainSkip(page);
+    return true;
+}
+
 bool Install() {
     // movups [rsi+0x1c8], xmm2 / call FUN_140a412f0 / movss xmm0, [rsi+0x1c8] (+0x1b8 before the game's 2026-11-02 patch)
     uint8_t* hit = FindUnique("0F 11 96 C8 01 00 00 E8 ?? ?? ?? ?? F3 0F 10 86 C8 01 00 00");
+    if (!hit && InstallSingleClamp()) return true; // the 2026-12-01 build's one clamp
     if (!hit) {
-        if (g_log) g_log("Dungeon map panning: the game's pan clamp was not found; panning is free");
+        // The 2026-12-01 patch rewrote the World Map view's update (its clamp now takes a copy of the position, the
+        // bounds are no longer written to +0x1c8): the dungeon map pans freely until that is redone. The terrain skip
+        // and the Map Desk's canvas still get the stub page and its switch.
+        if (g_log) g_log("Dungeon map panning off: the game's pan clamp was not found in this game build; panning is free");
+        auto* kept = static_cast<uint8_t**>(greeneye::Host() ? greeneye::Host()->keep("halls.pan-stub.v1", sizeof(uint8_t*)) : nullptr);
+        uint8_t* page = kept && *kept ? *kept : NearPage(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)));
+        if (!page) return false;
+        if (kept) *kept = page;
+        g_data = reinterpret_cast<StubData*>(page);
+        g_data->on = 0;
+        InstallTerrainSkip(page);
+        InstallCanvasFree(page);
         return false;
     }
     uint8_t* call = hit + 7;
@@ -277,7 +405,7 @@ void Update(uint8_t* mapState, const float* rootRect) {
         maxX = at(0x38) > 100.0f ? at(0x38) : 10240.0f;
         maxZ = mapWorldH;
     }
-    const float zoom = at(0x10), px = at(0x1f0) + at(0x18c), py = at(0x1f4) + at(0x190);
+    const float zoom = at(0x10), px = at(0x1c8) + at(0x188), py = at(0x1cc) + at(0x18c);
     if (!(zoom > 0.0001f) || !std::isfinite(px) || !std::isfinite(py)) {
         g_data->on = 0;
         if (g_canvasFree) *g_canvasFree = 0;
@@ -320,7 +448,7 @@ void Update(uint8_t* mapState, const float* rootRect) {
             // ease back in and the game's clamp brings the map back with them
             float hardFrom = 0.0f, hardTo = 0.0f;
             bounds(0.9f, false, hardFrom, hardTo);
-            const float anchor = at(axis ? 0x1b4 : 0x1b0);
+            const float anchor = at(axis ? 0x24 : 0x20);
             const float over = std::max({0.0f, from - anchor, anchor - to}); // past the resting bounds now
             // dragging: the mouse held, or the map moved further out in the last second (the ease back only moves it in)
             if (mouseDown || over > g_prevOver[axis] + 0.01f) g_lastOut = now;
@@ -337,7 +465,7 @@ void Update(uint8_t* mapState, const float* rootRect) {
                 if (std::isfinite(target)) target = std::clamp(target, from, to);
                 // +0x1a8 kept the last drag's spot even inside the bounds (y 8843 with the map at 6530, zoomed out), and
                 // the next click went on from there: with no drag going, it is where the map is
-                if (!mouseDown) *reinterpret_cast<float*>(mapView + 0x1a8 + axis * 4) = at(axis ? 0x1b4 : 0x1b0);
+                if (!mouseDown) *reinterpret_cast<float*>(mapView + 0x1a8 + axis * 4) = at(axis ? 0x24 : 0x20);
             }
         }
         g_data->lo[axis] = from;

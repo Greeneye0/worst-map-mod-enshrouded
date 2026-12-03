@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.58
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.60
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -21,7 +21,15 @@ INSTALL
 Client only: install it on your own game. It works in single player, when you host, and on
 any dedicated server, with nothing installed on the server. Other players don't need it.
 
-Install it by hand: Vortex does not know the Greeneye Loader yet.
+Vortex: "Mod Manager Download" works with Vortex's Enshrouded extension 0.4.1 or newer, which
+puts the Greeneye Loader in place for you.
+
+Linux (Steam Deck, Proton, Wine): after copying the files,
+1. rename dbgcore.dll to dinput8.dll (Wine never loads the name dbgcore.dll), and
+2. in Steam, right-click Enshrouded > Properties > Launch Options and enter
+       WINEDLLOVERRIDES="dinput8=n,b" %command%
+greeneye\linux\LINUX.txt has the full guide: Lutris, plain Wine, dedicated servers, and what
+to do when another mod already uses dinput8.dll.
 
 
 THE MAP KEY & FILTERS PANEL
@@ -113,9 +121,9 @@ place, with its quest icon), while their filters are on. They pulse on the world
 minimap too.
 Vein sight: the ore and materials of the Mining and Materials rows you have on show for 30
 seconds too, for the deposits the map shows near you. Out to 50 m each vein is outlined on
-screen in its ore's colour, with the deposit's icon in its middle.
+screen in its ore's color, with the deposit's icon in its middle.
 Within 10 m of where you pressed it, the ore of the Mining rows you have on also shows through
-the rock for 5 seconds, as see-through shaded surfaces in its ore's colour.
+the rock for 5 seconds, as see-through shaded surfaces in its ore's color.
 
 
 MINING, MATERIALS, PLANTS, BAIT, TREES AND GROUND
@@ -129,7 +137,7 @@ Read from the game's own world files, so every spot is where the game put it.
   Gloomberry, Calla Luna, Shadowbloom, Glimmer Gentian, Stapelia Starflower, Passionflower,
   Gleam Root) where they grow at night.
 - BAIT: fireflies, grasshoppers, pillbugs, frogs and more.
-- TREES: each forest as a heat map in its tree type's colour, as thick as its trees grow,
+- TREES: each forest as a heat map in its tree type's color, as thick as its trees grow,
   18 types; the big ones carry their name.
 - GROUND: the rock and sand recipes ask for (Granite, Basalt, Cinder Rock, Shell Limestone,
   Sandstone, Revelwood Stone, Blackmire Stone, Fine Sand, Sand, Veilwater Basin Sand, Cinder's
@@ -202,7 +210,7 @@ The cog on the Map Key (and the one under the minimap) opens SETTINGS:
   EXPLORED also keeps everything the game itself shows in land still fogged: places it
   knows of, places you've discovered, and lore rumor hints. With EXPLORED and HYBRID, a place
   you haven't discovered yet (the game would hide it) is grayed out, on the world map and the
-  minimap, even where the fog is cleared; REVEAL ALL shows it in full colour.
+  minimap, even where the fog is cleared; REVEAL ALL shows it in full color.
 Alt+Shift+M (or LB + D-pad Down on a controller; OpenSettings under [Keys]) opens SETTINGS while
 you play, even with the minimap and its info bar off.
 Alt+Shift+H (or LB + D-pad Right; ToggleMinimap under [Keys]) hides the minimap and its info bar
@@ -252,11 +260,12 @@ ignore the keyboard.
 - Level Areas (WORLD MAP), off at first: the world map in the areas of the enemies' levels, each
   tinted from green (low) through orange and red to purple and blue (high), with the borders
   between them and each area's level in a badge. Read from the levels the game gives its
-  spawners, loot and props. Tint Strength, under it, sets how strongly the colours cover the map
+  spawners, loot and props. Tint Strength, under it, sets how strongly the colors cover the map
   (10% to 80%, 50% at first); the borders and badges stay.
 - Vanilla World Map (LOOK), off at first: the world map exactly as the game draws it, as your
   friends without the mod see it (the game's markers, fog, zoom and filter menu; no Map Key or
-  added pins). The minimap stays, and its cog is then the way to Settings.
+  added pins). The minimap stays, and its cog (hold Shift + Alt so the cursor appears) is then
+  the way to Settings.
 - Vanilla Minimap (LOOK), under it: the minimap shows only what the game's world map shows,
   the game's own markers and the players, and none of the mod's chests, resources, lore notes,
   portals and the like.
@@ -302,10 +311,10 @@ and so do another player and a player grave (on the world map too).
   next to them opens Settings (the cursor appears while it's open).
 - Other Players (in the panel's QUESTS & RUMORS group) shows other players on the map, and on
   the minimap as colored arrows that point where they're heading. Each player has the same
-  colour on every screen: the first player in the server yellow, the second blue, then red,
+  color on every screen: the first player in the server yellow, the second blue, then red,
   green, purple and on.
 - Town Portals (FAST TRAVEL & ALTARS): with the Town Portal mod, its open portals show on the
-  map and the minimap in their owner's colour, the same colour as that player's arrow.
+  map and the minimap in their owner's color, the same color as that player's arrow.
 - Position, size and zoom are saved in greeneye\unlock-map-markers\minimap_config.ini.
 
 
@@ -316,8 +325,8 @@ textures: the floor you're on bright, the hall's other levels dimmed. It opens w
 hall in view, in a frame of its own. Its Return Beacons are numbered in the order you reach
 them; the end room's chests are Dungeon Spoils (hover one for its name and the Ectoplasm it
 takes to open). Overworld Map at the top (or Ctrl+D, LB + D-pad Up on a controller;
-DungeonMapToggle under [Keys]) switches to the world, centred on the hall's entrance, and
-back; C centres the hall on you. The catacombs under Fort Kelvin have one too.
+DungeonMapToggle under [Keys]) switches to the world, centered on the hall's entrance, and
+back; C centers the hall on you. The catacombs under Fort Kelvin have one too.
 Ancient Vaults and Spires get the same maps, a floor at a time: teleporters split them into
 floors, and - Floor n / m + on the map (or Ctrl+Up/Down) picks one. Traps show live
 (fireballs and sparks moving, spikes glowing as they come out, plates their switch turned
@@ -409,6 +418,52 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.60
+Reported bugs fixed:
+  - The game crashed when the Bait rows of the Map Key came into view: scrolling the list,
+    closing a category above them, or filter preset 5. For some it then crashed whenever
+    the map opened (reported by Chester141, loikachu, Renbis, 0mgCholesterol and others).
+    The cause was a bug: the Grasshoppers icon left the game with the December 1 patch.
+  - Pins: EXPLORED showed chests and other pins in places you haven't explored (reported by
+    Vastator and Chester141).
+  - A map icon the game no longer has is now left out instead of crashing the game.
+
+1.3.59
+- Updated for the game's December 1 patch.
+- Dungeon maps for over 100 more places: caves, temples, crypts and other dungeons, and the
+  floating islands of Cinder's Cradle.
+- Dungeon maps are drawn in full detail from above, with their water, and the parts you haven't
+  explored stay under fog (it follows your Fog setting; not yet in Hollow Halls).
+- 3D dungeon view (feature preview, in progress): the 3D button beside Overworld Map turns the
+  dungeon into a model you can spin. Left drag or W A S D moves it, right drag turns and tilts
+  it, the mouse wheel zooms, C centers it on you, Reset View puts it back, and 2D or Esc returns
+  to the flat map. Mouse and keyboard only for now.
+- Dungeon floors follow the rooms you walk through, with one running number (Floor 3 / 7), and a
+  player on another floor gets a mark.
+- Share Custom Pins (Settings > Look, on by default): the custom pins you place show on the maps
+  of other players who have the mod, and theirs on yours.
+- Chests on Dungeon Maps (Settings > World Map, Show by default): Hide keeps chests off the
+  dungeon maps.
+- "Dungeon Map" in a dungeon pin's click menu opens that dungeon's map. With Hollow Halls
+  Progression it sits above the Return Beacon list.
+- Pins you place on a dungeon map stay on that map and floor.
+- An Ancient Vault's entrance tower opens its own vault's map, and a vault's map is subtitled
+  with its region ("Springlands Dungeon").
+- A chest or creature you pick in Find shows on the map even when chests or creatures are hidden
+  there, until your next pick.
+- With Embervale Teleport, a teleport to a Return Beacon pin lands you beside the beacon instead
+  of inside it.
+- After the December 1 patch, opening the World Map could crash the game, pins sat off the
+  terrain, your own arrow showed twice on the minimap, and the minimap blinked while G G was
+  lit. All fixed.
+- Typing g, [ or ] in the chat no longer switches G G or zooms the minimap.
+- Comes with Greeneye Loader 1.2.5: installs with Vortex (Enshrouded extension 0.4.1 or newer)
+  and runs on Linux (Steam Deck, Proton) as dinput8.dll: see greeneye\linux\LINUX.txt. Nothing
+  changes on Windows.
+Reported bugs fixed:
+- Holding Ctrl to dodge and pressing D while playing: the game never got the D. Ctrl+D now only
+  works on the map. Reported by poiuytre52 and Celphia26.
+
 1.3.58
 - Your waypoint's pin stays on the map when you turn its filter row off, so you can still click
   it to move or clear the waypoint. The rest of that row still hides.
@@ -703,7 +758,7 @@ Reported bugs fixed:
   secret rooms now show on their own hall's map.
 - On the overworld, wooden chests and resource icons now thin out only as you zoom, no
   longer as you pan.
-- With Town Portals 1.0.13, players show on the minimap in the colour they picked with its
+- With Town Portals 1.0.13, players show on the minimap in the color they picked with its
   PortalColor setting.
 Reported bugs fixed:
 - Chests from other Hollow Halls showed on a hall's map (reported by Lomack02).
@@ -786,7 +841,7 @@ Reported bugs fixed:
 1.3.36
 - G G shows the ore around you through the rock: for 5 seconds the ore of the Mining rows you
   have on, within 10 m of where you pressed it, draws as see-through shaded surfaces in its
-  ore's colour, beside the outlines. Your character stays clear of them, and very large
+  ore's color, beside the outlines. Your character stays clear of them, and very large
   deposits are simplified so the game keeps its frame rate. GGVeinSurfaces=false under
   [General] in minimap_config.ini turns them off. They only run on the game build they were
   made for: after a game patch G G keeps its outlines until the mod is updated.
@@ -819,7 +874,7 @@ Reported bugs fixed:
   writer waited on a thread Windows doesn't let run until the game has loaded). Reported by
   gango90 and GodWhat420.
 - Settings > Advanced > Tint Strength, under Level Areas: how strongly the level areas'
-  colours cover the map, 10% to 80% (50% as before). The borders and the level badges stay as
+  colors cover the map, 10% to 80% (50% as before). The borders and the level badges stay as
   they are. Requested by dremen.
 - Fixed: with Region Filter on, the check marks on Flame and Night Sanctums you've been to
   (and the height arrows on player graves) stayed outside the regions shown. They now hide and
@@ -891,7 +946,7 @@ Reported bugs fixed:
 - Ctrl+Z / Ctrl+Y keep their history when you restart the game.
 - Fixed: the game could freeze opening a chest after using the Hollow Halls maps (they filled
   the game's texture memory). They now use images of their own.
-- Fixed: grey patches and white flashes on the Hollow Halls minimap.
+- Fixed: gray patches and white flashes on the Hollow Halls minimap.
 - Fixed: the World Map's hints (Mark Chest Looted...) showed on the Skills, Backpack and other
   tabs.
 - Dungeon Spoils (a new row under the chests): the Hollow Halls' end-room chests, Ranger, Mage
@@ -911,7 +966,7 @@ Reported bugs fixed:
 - Hollow Halls: inside a hall the World Map shows that hall alone, seen from above in the game's
   own textures, the floor you're on bright and the hall's other levels dimmed. Its Return
   Beacons are numbered in the order you reach them, players show as colored arrows with their
-  names, and Overworld Map switches to the world, centred on the hall's entrance. C centres the
+  names, and Overworld Map switches to the world, centered on the hall's entrance. C centers the
   hall on you.
 - Hollow Halls minimap: the same textures, and footprints of where you've walked in the last
   10 minutes or 100 m.
@@ -1016,7 +1071,7 @@ Reported bugs fixed:
   Shroud Root"; towns like the Alchemist Tower and cave passages get their rumor "?" too. A
   started quest's search area (Cat Search, the Customization quests) shows under its quest's row.
   Reported by secretroff.
-- Pins: REVEAL ALL shows every place in full colour, the ones you haven't discovered yet too
+- Pins: REVEAL ALL shows every place in full color, the ones you haven't discovered yet too
   (EXPLORED and HYBRID still gray those out). Locked spires and fast travel points keep their
   gray.
 - Faster: the minimap and the world map do about half the work they did each frame, and joining a
@@ -1026,7 +1081,7 @@ Reported bugs fixed:
 
 1.3.16
 - Chests you've looted keep their check mark for good: a looted chest is grayed out only until it
-  respawns, then shows in full colour with its check mark, so you can see which chests you've
+  respawns, then shows in full color with its check mark, so you can see which chests you've
   looted at least once. Requested by izisot.
 - Chests and bosses come back by the game's own rule: 30 minutes after every player has left the
   256 m square of the world they're in (ResetRadius=0, the new default, means this).
@@ -1040,8 +1095,8 @@ Reported bugs fixed:
   what you type, opening their sections (folded or locked ones too). Esc clears it. It doesn't
   search the map; Find (Shift+F) does.
 - Town Portals (Fast Travel & Altars): with the Town Portal mod, its open portals show on the map
-  and the minimap in their owner's colour.
-- Other players: each player has the same colour on every screen, and sees themselves in it (the
+  and the minimap in their owner's color.
+- Other players: each player has the same color on every screen, and sees themselves in it (the
   first player in the server yellow, the second blue, then red, green, purple and on).
 - Fixed: chests near you that were marked looted came back as not looted a moment later when the
   game still had their loot (a chest hidden with Ctrl + left click, or emptied by another mod).
@@ -1206,7 +1261,7 @@ Reported bugs fixed:
   each with its own row in the Map Key.
 - Materials, Plants and Bait: farm soil, twigs, tar, ice, 30 plants, fireflies, frogs and
   more, the same way.
-- Trees: every forest drawn as a shape in its tree type's colour, with the big ones named.
+- Trees: every forest drawn as a shape in its tree type's color, with the big ones named.
 - Two more zoom steps out on the world map. Requested by HadToRegister.
 - The Map Key scrolls (mouse wheel or scroll bar), SHOW ALL / HIDE ALL are back at its top,
   and the category bars look like the game's own.

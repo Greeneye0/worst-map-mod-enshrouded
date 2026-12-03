@@ -192,6 +192,23 @@ int NearestRun(float px, float py, float pz, bool dungeonOnly = false, int reach
 
 // Inside a dungeon: in its corner (no island there), with one of its floors nearby
 bool InHall(float px, float py, float pz) { return NearestRun(px, py, pz) >= 0; }
+// The dungeon someone at a spot is in, Hollow Halls too: the vault, spire or cave whose box holds it (VaultAt), else
+// the dungeon of the floor nearest it (as the map opens on); -1 none. VaultAt alone does not know the Hollow Halls:
+// the live view showed no floor row in one ("we added a way to change floors on the prototype, why are there none
+// showing up?", the user, 2026-11-29, on floor 3 of 12 of a hall). Asked several times a frame: the last answer is
+// kept for a moment.
+int DungeonAt(float x, float y, float z) {
+    static float s_at[3] = {};
+    static int s_d = -1;
+    static uint64_t s_tick = 0;
+    const uint64_t now = GetTickCount64();
+    if (now - s_tick < 150 && std::fabs(x - s_at[0]) + std::fabs(y - s_at[1]) + std::fabs(z - s_at[2]) < 0.5f) return s_d;
+    int d = g_dungeonCount ? VaultAt(x, y, z) : -1;
+    if (d < 0)
+        if (const int run = NearestRun(x, y, z, true); run >= 0 && g_runDungeon[run] < g_dungeonCount) d = g_runDungeon[run];
+    s_at[0] = x, s_at[1] = y, s_at[2] = z, s_d = d, s_tick = now;
+    return d;
+}
 
 // ---- footprints: a step every 1.6 m, left and right in turn; each shows while it's under 10 minutes old or within the
 // last 100 m walked, fading out toward the later of the two; kept per world
@@ -610,6 +627,11 @@ void LoadTraps() {
 std::vector<uint8_t> g_trapLive; // per trap: 0 unknown; spikes 1 armed 2 disabled; doors 1 locked 2 closed 3 open;
                                  // switches 1 ready 2 used
 constexpr uint32_t kLockedDoorVerb = 0x4e82e309u;
+struct TrapDbg { // (dev: what the entity matched to a trap last carried: its offer's verb, its logic byte, which of the three it has)
+    uint32_t verb = 0;
+    uint8_t logic = 0xff, has = 0;
+};
+std::vector<TrapDbg> g_trapDbg;
 int EcsTypeByName(uint8_t* reg, const char* name) {
     __try {
         const uint8_t* p0 = *reinterpret_cast<uint8_t**>(reg);
@@ -689,6 +711,8 @@ void UpdateTrapLiveInner(uint8_t* reg, int site) {
             }
         if (best < 0) return;
         const Trap& tr = g_traps[best];
+        if (g_trapDbg.size() != g_traps.size()) g_trapDbg.assign(g_traps.size(), TrapDbg{});
+        g_trapDbg[best] = TrapDbg{offer ? *reinterpret_cast<const uint32_t*>(offer) : 0u, static_cast<uint8_t>(logic ? *logic : 0xff), static_cast<uint8_t>((offer ? 1 : 0) | (logic ? 2 : 0) | (toggle ? 4 : 0))};
         const bool toggled = toggle && *reinterpret_cast<const uint32_t*>(toggle) == 1;
         uint8_t s = 0;
         // Spikes: set below from their switches (the plate's own logic flag is only "a player is within ~14 m":
@@ -698,7 +722,15 @@ void UpdateTrapLiveInner(uint8_t* reg, int site) {
         // its logic flag is only that, it went green and amber as you walked about)
         // That verb is the door's own "Open" offer (every closed door has it, 2026-11-09): a door a switch opens is
         // locked while it has it; a plain one is closed (opens by hand)
-        else if (tr.kind == 5)
+        else if (tr.kind == 5 && site < static_cast<int>(kHallCount)) {
+            // A Hollow Hall's door (2026-11-29): the fence door the user stood at, shut and not to be opened from
+            // there ("isn't represented as a locked door"), carried an offer with no verb at all and its logic flag 0;
+            // by the Ancient rule above that read "open". Here: open when its logic flag is on, to be opened by hand
+            // when it offers the Open verb, locked when it stands shut and offers nothing. (The flag meaning "open"
+            // is taken from that one door: not yet seen on a hall door that was opened.)
+            const uint32_t verb = offer ? *reinterpret_cast<const uint32_t*>(offer) : 0u;
+            s = logic && *logic == 1 ? 3 : verb == kLockedDoorVerb ? (tr.pad[0] & 1 ? 1 : 2) : 1;
+        } else if (tr.kind == 5)
             s = offer && *reinterpret_cast<const uint32_t*>(offer) == kLockedDoorVerb ? (tr.pad[0] & 1 ? 1 : 2) : 3;
         else s = toggled ? 2 : 1;
         if (s) g_trapLive[best] = s;
@@ -723,7 +755,7 @@ void UpdateTrapLive(float px, float py, float pz) {
     if (now - last < 1000ULL) return;
     last = now;
     LoadTraps();
-    const int site = VaultAt(px, py, pz);
+    const int site = DungeonAt(px, py, pz); // (a Hollow Hall too, since traps.bin holds theirs: 2026-11-29)
     if (site < 0 || g_traps.empty()) return;
     if (g_trapLive.size() != g_traps.size()) g_trapLive.assign(g_traps.size(), 0);
     auto* reg = static_cast<uint8_t*>(g_waterRegistry.load(std::memory_order_relaxed));
@@ -854,7 +886,7 @@ void UpdateFireballs(float px, float py, float pz) {
     const uint64_t now = GetTickCount64();
     if (now - g_ballsTick < 66ULL) return;
     LoadTraps();
-    const int site = VaultAt(px, py, pz);
+    const int site = DungeonAt(px, py, pz); // (a Hollow Hall too, since traps.bin holds theirs: 2026-11-29)
     if (site < 0 || g_traps.empty()) {
         g_balls.clear();
         g_ballsTick = now;
@@ -872,6 +904,7 @@ void UpdateFireballs(float px, float py, float pz) {
 }
 
 // Whether a trap is on a level the band in() takes: its own height, or (a switch hanging over a floor) that floor's
+bool TrapShown(const Trap& tr); // below: on the level the map shows
 template <class InBand>
 bool TrapOnLevel(const Trap& tr, InBand inBand) {
     if (inBand(tr.y)) return true;
@@ -880,6 +913,11 @@ bool TrapOnLevel(const Trap& tr, InBand inBand) {
            inBand(g_trapAltY[i]);
 }
 
+// A spike plate's cells each laid on the ground where they stand (the live view sets it round its call). Without it a
+// plate is a block of screen-square cells round its middle, sized by ppm: right on a flat north-up map, but in a view
+// that is turned or tilted the block kept square to the screen and to one size ("the red activity indicators rotate
+// incorrectly and even shrink when moving down to another angle", the user's recording, 2026-11-29).
+bool g_trapCellsOnGround = false;
 // The traps visible(trap) picks, toScreen(x, z, sx, sy) placing them, ppm screen px a metre, inside the clip box.
 // Which kinds were drawn: a bit each (1 << kind), for the legend
 template <class ToScreen, class Visible>
@@ -914,13 +952,34 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
                 toScreen(d.axis == 1 ? d.a : tr.x, d.axis == 1 ? tr.z : d.a, ax, ay);
                 toScreen(d.axis == 1 ? d.b : tr.x, d.axis == 1 ? tr.z : d.b, bx, by);
                 const float th = std::max(5.0f, 1.0f * ppm), in2 = th * 0.5f;
+                // The bar runs through the door's own mark: its two ends are taken along the doorway's line on screen
+                // from that mark. (In the 3D view the ends, placed each on its own bit of ground, stood off the mark,
+                // and the bar was drawn as an upright box between them however the view was turned: "as I turn, the
+                // red line for the red door doesn't stay where it should be", the user, 2026-11-27.)
+                const float at = d.axis == 1 ? tr.x : tr.z, span = d.b - d.a;
+                if (std::fabs(span) > 0.01f) {
+                    const float ux = (bx - ax) / span, uy = (by - ay) / span; // (the screen's step for a metre along the doorway)
+                    ax = sx + ux * (d.a - at), ay = sy + uy * (d.a - at);
+                    bx = sx + ux * (d.b - at), by = sy + uy * (d.b - at);
+                }
                 const float x0 = std::min(ax, bx), x1 = std::max(ax, bx), y0 = std::min(ay, by), y1 = std::max(ay, by);
-                if (d.axis == 1) {
+                if (y1 - y0 < 0.75f) { // level on screen (the flat maps, east-west doorways)
                     rect(x0, y0 - th * 0.5f, x1 - x0, th, 0xff100f0du, 1.0f);
                     rect(x0, y0 - in2 * 0.5f, x1 - x0, in2, c, 0.95f);
-                } else {
+                } else if (x1 - x0 < 0.75f) { // upright on screen
                     rect(x0 - th * 0.5f, y0, th, y1 - y0, 0xff100f0du, 1.0f);
                     rect(x0 - in2 * 0.5f, y0, in2, y1 - y0, c, 0.95f);
+                } else {
+                    // slanted (the 3D view turned): squares laid along it, close enough to read as one bar
+                    const float len = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                    const int n = std::max(2, std::min(160, static_cast<int>(len / (in2 * 0.5f)) + 1));
+                    for (int pass = 0; pass < 2; ++pass) {
+                        const float w2 = pass == 0 ? th : in2;
+                        for (int i = 0; i <= n; ++i) {
+                            const float f = static_cast<float>(i) / static_cast<float>(n);
+                            rect(ax + (bx - ax) * f - w2 * 0.5f, ay + (by - ay) * f - w2 * 0.5f, w2, w2, pass == 0 ? 0xff100f0du : c, pass == 0 ? 1.0f : 0.95f);
+                        }
+                    }
                 }
             }
             DrawSolidRectAbs(w, sx - s * 0.5f, sy - s * 0.5f, s, s, 0xff0a0e10u, 0.85f);
@@ -960,7 +1019,7 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
         }
         if (tr.kind == 1) { // a spike plate: its 4 m square in red, only over its floor (not the wall it's against)
             const float h = 2.0f * ppm;
-            if (!overlaps(sx, sy, h)) continue;
+            if (!g_trapCellsOnGround && !overlaps(sx, sy, h)) continue;
             const uint16_t m = g_trapMask.size() == g_traps.size() ? g_trapMask[&tr - g_traps.data()] : 0xffffu;
             if (!m) continue;
             const float fade = live == 2 ? 0.3f : 1.0f; // switched off: faint
@@ -988,6 +1047,57 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
                         pulse = 0.7f;
                     }
                 }
+            }
+            if (g_trapCellsOnGround) {
+                // each row's strip of floor cells as the four-cornered shape its corners make on screen (filled by
+                // level slices), each spike dot at its cell's own middle, sized by a metre there
+                auto quad = [&](const float q[4][2], uint32_t col, float al) {
+                    float y0 = 1e9f, y1 = -1e9f;
+                    for (int i = 0; i < 4; ++i) {
+                        if (q[i][0] < -1e5f || q[i][1] < -1e5f) return; // (a corner off the view)
+                        y0 = std::min(y0, q[i][1]), y1 = std::max(y1, q[i][1]);
+                    }
+                    if (y1 - y0 < 0.5f || y1 - y0 > 600.0f) return;
+                    const float step = std::max(1.5f, (y1 - y0) / 20.0f);
+                    for (float y = y0; y < y1; y += step) {
+                        const float ym = std::min(y1, y + step * 0.5f);
+                        float xa = 1e9f, xb = -1e9f;
+                        for (int i = 0; i < 4; ++i) {
+                            const float* a = q[i];
+                            const float* b = q[(i + 1) & 3];
+                            if ((a[1] <= ym) == (b[1] <= ym)) continue;
+                            const float x = a[0] + (b[0] - a[0]) * (ym - a[1]) / (b[1] - a[1]);
+                            xa = std::min(xa, x), xb = std::max(xb, x);
+                        }
+                        if (xb > xa) rect(xa, y, xb - xa, std::min(step, y1 - y), col, al);
+                    }
+                };
+                for (int r = 0; r < 4; ++r) {
+                    const float zt = tr.z + 2.0f - r, zb = zt - 1.0f; // (row 0 the north one, as on the flat map)
+                    for (int c = 0; c < 4;) {
+                        if (!(m >> (r * 4 + c) & 1)) { ++c; continue; }
+                        int e = c;
+                        while (e < 4 && (m >> (r * 4 + e) & 1)) ++e;
+                        const float x0 = tr.x - 2.0f + c, x1 = tr.x - 2.0f + e;
+                        float q[4][2];
+                        toScreen(x0, zt, q[0][0], q[0][1]), toScreen(x1, zt, q[1][0], q[1][1]);
+                        toScreen(x1, zb, q[2][0], q[2][1]), toScreen(x0, zb, q[3][0], q[3][1]);
+                        quad(q, 0xff3a3ad8u, std::min(0.85f, 0.34f * fade * pulse));
+                        c = e;
+                    }
+                    for (int c = 0; c < 4; ++c) {
+                        if (!(m >> (r * 4 + c) & 1)) continue;
+                        float cx, cy, ex, ey;
+                        toScreen(tr.x - 2.0f + c + 0.5f, zt - 0.5f, cx, cy);
+                        toScreen(tr.x - 2.0f + c + 1.0f, zt - 0.5f, ex, ey);
+                        if (cx < -1e5f || ex < -1e5f) continue;
+                        const float metre = 2.0f * std::sqrt((ex - cx) * (ex - cx) + (ey - cy) * (ey - cy));
+                        const float dd = std::max(1.5f, std::min(40.0f, 0.3f * metre * spikeGrow));
+                        rect(cx - dd * 0.5f, cy - dd * 0.5f, dd, dd, spikeGrow > 1.05f ? 0xff6060ffu : 0xff2020b0u, std::min(1.0f, 0.8f * fade * pulse));
+                    }
+                }
+                kinds |= 1u << tr.kind;
+                continue;
             }
             const float d = std::max(1.5f, 0.35f * ppm * spikeGrow);
             for (int r = 0; r < 4; ++r) {
@@ -1283,7 +1393,18 @@ std::string g_dungeonNames[256]; // a dungeon's name, from its pin's title when 
 void NoteDungeonName(int d, const char* name) {
     if (d >= 0 && d < 256 && name && *name) g_dungeonNames[d] = name;
 }
-bool OnMapLevel(float y) { return y >= g_mapLo && y <= g_mapHi; }
+// Where the height asked about lies (LevelPos, below): a level is a place, and two levels can share heights
+thread_local bool t_levelPos = false;
+thread_local float t_levelX = 0.0f, t_levelZ = 0.0f;
+struct LevelPos {
+    bool was;
+    float x, z;
+    LevelPos(float px, float pz) : was(t_levelPos), x(t_levelX), z(t_levelZ) { t_levelPos = true, t_levelX = px, t_levelZ = pz; }
+    ~LevelPos() { t_levelPos = was, t_levelX = x, t_levelZ = z; }
+    LevelPos(const LevelPos&) = delete;
+    LevelPos& operator=(const LevelPos&) = delete;
+};
+bool OnMapLevel(float y); // below: the level shown holds it
 int FloorCount(int d);
 int FloorAt(int d, float y);
 float FloorTop(int d, int i);
@@ -1313,9 +1434,38 @@ float GroundUnder(float x, float y, float z) {
 // into levels: bands of height in which (nearly) no column holds two storeys ("finish this feature for all the
 // dungeons", the user, 2026-11-25: a vault's floor baked whole showed its top storey, walls 30 m high round the rooms
 // under it). The map shows one level: yours when it opens, the others by the floor buttons.
+// Since 2026-11-26 a level is a place, not a band of height (tools\resources\floors.py: the plan's rooms, each cut
+// where its own storeys lie over each other, rooms that don't overlap joined again). Cut by height alone a Hollow Hall
+// came out as 30 slices, one room on two of them and slices made of far-apart fragments ("the floors don't make
+// sense", the user). So two levels can share heights, and what level a point is on is asked with its place: LevelPos
+// (x, z) round the question, then LevelAt / OnMapLevel / OffMapLevel as before. detail\floors.bin holds each level's own
+// cells as a grid of 2 m: the lowest and highest of them a cell.
 struct DetailLevel {
-    float lo, hi; // a floor cell of height y is on it when lo <= y < hi
+    float lo, hi; // its own cells' heights: lo <= y < hi
+    int x0 = 0, z0 = 0, w = 0, h = 0; // its cells' box (m; w, h in cells of 2 m); w 0: no grid
+    std::vector<uint16_t> span; // [w * h * 2]: lowest, highest own cell (m); 0xffff none
 };
+// How far a point is from a level's own cells: 0 on them (1 m under to 2.5 m over a cell within 2 m), more with every
+// metre off; 1e9 with none within 6 m in plan
+float LevelScore(const DetailLevel& lv, float x, float y, float z) {
+    if (lv.w <= 0) return 1e9f;
+    const int cx = static_cast<int>(std::floor((x - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((z - static_cast<float>(lv.z0)) * 0.5f));
+    if (cx < -3 || cz < -3 || cx >= lv.w + 3 || cz >= lv.h + 3) return 1e9f; // (off its box: asked for every cell of a map)
+    float best = 1e9f;
+    for (int dz = -3; dz <= 3; ++dz) {
+        for (int dx = -3; dx <= 3; ++dx) {
+            const int ix = cx + dx, iz = cz + dz;
+            if (ix < 0 || iz < 0 || ix >= lv.w || iz >= lv.h) continue;
+            const size_t at = (static_cast<size_t>(iz) * lv.w + ix) * 2;
+            if (lv.span[at] == 0xffffu) continue;
+            const float lo = static_cast<float>(lv.span[at]) - 1.0f, hi = static_cast<float>(lv.span[at + 1]) + 2.5f;
+            const float off = y < lo ? lo - y : y > hi ? y - hi : 0.0f;
+            const float away = static_cast<float>(std::max(std::abs(dx), std::abs(dz))) * 1.5f;
+            best = std::min(best, off + away);
+        }
+    }
+    return best;
+}
 std::map<int, std::vector<DetailLevel>> g_detailLevels; // [dungeon * 256 + floor]
 bool g_detailLevelsRead = false;
 int g_mapLevel = 0; // the level the map shows (of g_mapFloor's)
@@ -1334,6 +1484,40 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
             }
             std::fclose(f);
         }
+        // (each level's own cells: 'FLR1', count, then {dungeon, floor, level, x0, z0, w, h} and w * h * 2 u16)
+        std::vector<uint8_t> bin;
+        FILE* fb = nullptr;
+        if (fopen_s(&fb, greeneye::DataPath("detail\\floors.bin"), "rb") == 0 && fb) {
+            std::fseek(fb, 0, SEEK_END);
+            const long size = std::ftell(fb);
+            std::fseek(fb, 0, SEEK_SET);
+            if (size > 8 && size < (64l << 20)) {
+                bin.resize(static_cast<size_t>(size));
+                if (std::fread(bin.data(), 1, bin.size(), fb) != bin.size()) bin.clear();
+            }
+            std::fclose(fb);
+        }
+        if (bin.size() >= 8 && std::memcmp(bin.data(), "FLR1", 4) == 0) {
+            uint32_t count = 0;
+            std::memcpy(&count, bin.data() + 4, 4);
+            size_t at = 8;
+            for (uint32_t i = 0; i < count && at + 28 <= bin.size(); ++i) {
+                int32_t rec[7];
+                std::memcpy(rec, bin.data() + at, 28);
+                at += 28;
+                if (rec[5] < 0 || rec[6] < 0 || rec[5] > 4096 || rec[6] > 4096) break;
+                const size_t n = static_cast<size_t>(rec[5]) * rec[6] * 2;
+                if (at + n * 2 > bin.size()) break;
+                const auto it = g_detailLevels.find(rec[0] * 256 + rec[1]);
+                if (it != g_detailLevels.end() && rec[2] >= 0 && rec[2] < static_cast<int>(it->second.size())) {
+                    DetailLevel& lv = it->second[static_cast<size_t>(rec[2])];
+                    lv.x0 = rec[3], lv.z0 = rec[4], lv.w = rec[5], lv.h = rec[6];
+                    lv.span.resize(n);
+                    std::memcpy(lv.span.data(), bin.data() + at, n * 2);
+                }
+                at += n * 2;
+            }
+        }
     }
     if (d < 0) return nullptr;
     const auto it = g_detailLevels.find(d * 256 + std::max(0, floor));
@@ -1343,13 +1527,99 @@ int LevelCount(int d, int floor) {
     const auto* v = DetailLevels(d, floor);
     return v ? static_cast<int>(v->size()) : 0;
 }
-// (0.75 m: what stands on a level's lowest floor may sit a little under the floor's own height)
+// The level a height is on: with its place given (LevelPos), the level whose own cells it stands on or nearest;
+// by height alone (no place, or none of the levels' cells near it) the level whose heights hold it, the one with the
+// least height of them, else the nearest
 int LevelAt(int d, int floor, float y) {
     const auto* v = DetailLevels(d, floor);
-    if (!v) return 0;
-    for (size_t i = 0; i + 1 < v->size(); ++i)
-        if (y + 0.75f < (*v)[i].hi) return static_cast<int>(i);
-    return static_cast<int>(v->size()) - 1;
+    if (!v || v->size() < 2) return 0;
+    int best = -1;
+    float bestScore = 1e9f;
+    if (t_levelPos) {
+        for (size_t i = 0; i < v->size(); ++i) {
+            const float s = LevelScore((*v)[i], t_levelX, y, t_levelZ);
+            if (s < bestScore) bestScore = s, best = static_cast<int>(i);
+        }
+        if (best >= 0 && bestScore < 8.0f) return best;
+    }
+    best = 0, bestScore = 1e9f;
+    for (size_t i = 0; i < v->size(); ++i) {
+        const float lo = (*v)[i].lo - 0.75f, hi = (*v)[i].hi + 1.5f;
+        const float off = y < lo ? lo - y : y > hi ? y - hi : 0.0f;
+        float s = off * 1000.0f + (hi - lo);
+        // (with a place: a level whose own box the spot lies in first. A trap 40 m outside a vault's first floor, at
+        // that floor's heights, showed on it in the 3D view as dots in empty space, 2026-11-26)
+        if (t_levelPos && (*v)[i].w > 0) {
+            const DetailLevel& lv = (*v)[i];
+            const float x0 = static_cast<float>(lv.x0) - 12.0f, z0 = static_cast<float>(lv.z0) - 12.0f;
+            const float x1 = static_cast<float>(lv.x0 + lv.w * 2) + 12.0f, z1 = static_cast<float>(lv.z0 + lv.h * 2) + 12.0f;
+            const float out = std::max(std::max(x0 - t_levelX, t_levelX - x1), std::max(z0 - t_levelZ, t_levelZ - z1));
+            if (out > 0.0f) s += out * 100000.0f;
+        }
+        if (s < bestScore) bestScore = s, best = static_cast<int>(i);
+    }
+    return best;
+}
+// The teleporter floor and the level someone standing at a spot is on. The one answer for the map as it opens, the
+// minimap's picture and floor number, and the mark for a player on another floor: asked in-game at 2,040 spots on
+// every floor, the map (by the ground under the spot: the highest surface within a metre, up to 2 m over it) and the
+// minimap (by the height itself) named different floors at one spot in twenty, at steps and seams (2026-11-26).
+// By their own height where a level's cells are (within 8 m); else by the ground under them: on a placed wall or
+// staircase over the floor, which isn't in the scan.
+void PlaceLevel(int d, float x, float y, float z, int& floor, int& level) {
+    LevelPos at(x, z);
+    float use = y;
+    floor = FloorCount(d) > 1 ? FloorAt(d, use) : -1;
+    bool byCells = false;
+    if (const auto* v = DetailLevels(d, floor))
+        for (const DetailLevel& lv : *v) byCells = byCells || LevelScore(lv, x, use, z) < 8.0f;
+    if (!byCells) {
+        use = GroundUnder(x, y, z);
+        floor = FloorCount(d) > 1 ? FloorAt(d, use) : -1;
+    }
+    level = LevelAt(d, floor, use);
+}
+// A spot has ground of the dungeon near it (a cell of one of its levels within some 6 m, LevelScore): false for what
+// only lies in the dungeon's box on the map. A trap of another place under a vault's entrance, at its first floor's
+// heights, showed on that floor as dots in empty space (2026-11-26). True where the dungeon has no level grids.
+bool NearAFloor(int d, float x, float y, float z) {
+    const auto* v = DetailLevels(d, FloorCount(d) > 1 ? FloorAt(d, y) : -1);
+    if (!v) return true;
+    bool grids = false;
+    for (const DetailLevel& lv : *v) {
+        grids = grids || lv.w > 0;
+        if (LevelScore(lv, x, y, z) < 8.0f) return true;
+    }
+    return !grids;
+}
+// A level's own cells' box (false without one)
+bool LevelBox(int d, int floor, int level, float& x0, float& z0, float& x1, float& z1) {
+    const auto* v = DetailLevels(d, floor);
+    if (!v || level < 0 || level >= static_cast<int>(v->size()) || (*v)[static_cast<size_t>(level)].w <= 0) return false;
+    const DetailLevel& lv = (*v)[static_cast<size_t>(level)];
+    x0 = static_cast<float>(lv.x0), z0 = static_cast<float>(lv.z0);
+    x1 = x0 + static_cast<float>(lv.w) * 2.0f, z1 = z0 + static_cast<float>(lv.h) * 2.0f;
+    return true;
+}
+// The height of a level's own floor at a spot (its highest cell there or within 4 m); false with none
+bool LevelFloorY(int d, int floor, int level, float x, float z, float& y) {
+    const auto* v = DetailLevels(d, floor);
+    if (!v || level < 0 || level >= static_cast<int>(v->size()) || (*v)[static_cast<size_t>(level)].w <= 0) return false;
+    const DetailLevel& lv = (*v)[static_cast<size_t>(level)];
+    const int cx = static_cast<int>(std::floor((x - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((z - static_cast<float>(lv.z0)) * 0.5f));
+    for (int r = 0; r <= 2; ++r) {
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                const int ix = cx + dx, iz = cz + dz;
+                if (std::max(std::abs(dx), std::abs(dz)) != r || ix < 0 || iz < 0 || ix >= lv.w || iz >= lv.h) continue;
+                const size_t at = (static_cast<size_t>(iz) * lv.w + ix) * 2;
+                if (lv.span[at] == 0xffffu) continue;
+                y = static_cast<float>(lv.span[at + 1]);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 // One number for where you are in a dungeon: its levels counted from the bottom over all its floors ("Floor 17 / 22").
 // The floor and the level within it shown side by side, "Floor 3 / 4 (5 / 6)", read as a puzzle ("this is so
@@ -1378,10 +1648,11 @@ int LevelTotal(int d, int floor) {
     if (SplitParts(d)) return std::max(1, LevelCount(d, std::max(0, floor)));
     return LevelsBelow(d, std::max(1, FloorCount(d)));
 }
-int LevelNumberAt(int d, float y) { // (from 0)
+int LevelNumberAt(int d, float y) { // (from 0; its place by LevelPos)
     const int floor = FloorCount(d) > 1 ? FloorAt(d, y) : -1;
     return LevelsBelow(d, floor) + LevelAt(d, floor, y);
 }
+bool g_mapRefit = false; // the level shown changed by the floor buttons: the map centres and fits on it (map_key_panel.cpp)
 float FloorTop(int d, int i);
 // Shows a level of the map's floor: its heights as the map's band (within the floor's own and the dungeon's).
 // centre: the map's height goes to the level's middle (picked by the buttons), else it stays yours.
@@ -1404,10 +1675,33 @@ void ApplyLevel(int level, bool centre) {
     g_mapBand = 5000.0f + static_cast<float>(std::max(0, g_mapFloor) * 256 + level); // the grid's cache key
 }
 
+// The level shown holds a height: with its place given (LevelPos) on a floor of several levels, the level it stands
+// on is the one shown; else by the level's heights
+bool OnMapLevel(float y) {
+    // (in a dungeon of several teleporter floors: on the one shown first. By heights alone the level's band did that;
+    // by place, a spire's traps showed on every teleporter floor's levels nearest them: 2,516 traps and doors on
+    // several floors in the vaults and spires, found by the dev census, 2026-11-26)
+    if (t_levelPos && g_mapDungeon >= 0 && g_mapFloor >= 0 && FloorCount(g_mapDungeon) > 1 && FloorAt(g_mapDungeon, y) != g_mapFloor) return false;
+    if (t_levelPos && g_mapDungeon >= 0 && LevelCount(g_mapDungeon, g_mapFloor) > 1) return LevelAt(g_mapDungeon, g_mapFloor, y) == g_mapLevel;
+    return y >= g_mapLo && y <= g_mapHi;
+}
 // A height is off the level the map shows (a floor of several levels: its pins and beacons show on their own level)
 bool OffMapLevel(float y) { return LevelCount(g_mapDungeon, g_mapFloor) > 1 && !OnMapLevel(y); }
 
 void SetMapLevel(float ground);
+void OpenDungeonMap(int d);
+// The Hollow Hall a place is the way into (-1: none): a Fallen Crypt (a cave with a map of its own since 2026-11-25)
+// whose box holds a hall's overworld entrance. Five of the six halls have one (dungeons 22, 32, 41, 100, 120).
+int HallOfEntrance(int d) {
+    if (d < static_cast<int>(kOtherFirst) || d >= static_cast<int>(g_dungeonCount)) return -1;
+    const Dungeon& g = g_dungeons[d];
+    for (int h = 0; h < static_cast<int>(kHallCount); ++h) {
+        const Dungeon& hall = g_dungeons[h];
+        if (hall.entX == 0.0f && hall.entZ == 0.0f) continue;
+        if (hall.entX >= g.minX - 5.0f && hall.entX <= g.maxX + 5.0f && hall.entZ >= g.minZ - 5.0f && hall.entZ <= g.maxZ + 5.0f) return h;
+    }
+    return -1;
+}
 uint32_t g_mapOpenSerial = 0; // counts the map's openings (the dungeon map's fog is read again each time)
 // When the World Map opens
 void OnMapOpen(uint8_t* client) {
@@ -1421,9 +1715,23 @@ void OnMapOpen(uint8_t* client) {
     if (run >= 0) g_mapDungeon = g_runDungeon[run];
     else if (InHall(x, y, z) && g_curDungeon >= 0) g_mapDungeon = g_curDungeon;
     else return;
+    // Standing in the Fallen Crypt that leads into a Hollow Hall, the map is the hall's: its floors and its Return
+    // Beacons, as the hall's pin opens it. The crypt's own map opened there instead, titled "Hollow Halls" after the
+    // pin, with one floor and no beacons ("Hollow halls is still missing all the floors and beacons it used to have
+    // like in the shipping version of the mod", the user, 2026-11-29, standing in the Springlands crypt). The
+    // minimap still shows the crypt round you.
+    if (const int hall = HallOfEntrance(g_mapDungeon); hall >= 0) {
+        OpenDungeonMap(hall);
+        return;
+    }
     g_mapPx = x;
     g_mapPz = z;
     SetMapLevel(GroundUnder(x, y, z));
+    // (the floor and level you stand on: PlaceLevel, as the minimap)
+    int floor = -1, level = 0;
+    PlaceLevel(g_mapDungeon, x, y, z, floor, level);
+    if (FloorCount(g_mapDungeon) > 1 && floor != g_mapFloor) SelectFloor(floor);
+    if (DetailLevels(g_mapDungeon, g_mapFloor)) ApplyLevel(level, false);
 }
 
 // The map's level round a height: a vault or spire on the floor holding it, else that height and 8 m up or down
@@ -1447,8 +1755,97 @@ void SetMapLevel(float ground) {
         g_mapHi = std::min(floorHi, ground + 5.0f);
         g_mapBand = (g_mapHi - g_mapLo) * 0.5f + 1000.0f; // the grid's cache key (apart from a pick by the buttons)
     }
-    // (with full-detail levels: the level holding it)
-    if (DetailLevels(g_mapDungeon, g_mapFloor)) ApplyLevel(LevelAt(g_mapDungeon, g_mapFloor, ground), false);
+    // (with full-detail levels: the level holding it, where the map was opened)
+    if (DetailLevels(g_mapDungeon, g_mapFloor)) {
+        LevelPos at(g_mapPx, g_mapPz);
+        ApplyLevel(LevelAt(g_mapDungeon, g_mapFloor, ground), false);
+    }
+}
+
+// dev (map op floorat): the dungeon and floor the map would open on for someone standing at a spot (as OnMapOpen and
+// SetMapLevel work it out, without touching the map), for testing floors where the character is not
+bool MapFloorAtForDev(float x, float y, float z, int& d, int& number, int& total) {
+    d = -1, number = -1, total = 0;
+    if (!Load()) return false;
+    const int run = NearestRun(x, y, z, true);
+    if (run < 0) return false;
+    d = g_runDungeon[run];
+    int floor = -1, level = 0;
+    PlaceLevel(d, x, y, z, floor, level);
+    number = LevelsBelow(d, floor) + level;
+    total = LevelTotal(d, floor);
+    return true;
+}
+
+// A trap (or door, switch, barrier) shows on the level the map shows: in the dungeon's box, with ground of the
+// dungeon near it, on the level shown
+bool TrapShown(const Trap& tr) {
+    if (!NearDungeon(tr.x, tr.z, g_mapDungeon)) return false;
+    const size_t i = static_cast<size_t>(&tr - g_traps.data());
+    const bool alt = &tr >= g_traps.data() && i < g_traps.size() && g_trapAltY.size() == g_traps.size() && !std::isnan(g_trapAltY[i]);
+    if (!NearAFloor(g_mapDungeon, tr.x, tr.y, tr.z) && !(alt && NearAFloor(g_mapDungeon, tr.x, g_trapAltY[i], tr.z))) return false;
+    LevelPos at(tr.x, tr.z);
+    return TrapOnLevel(tr, OnMapLevel);
+}
+bool MapHidesChest(size_t chest);
+// dev (map op census): for a dungeon, on how many of its floors each chest, beacon, teleporter pad and trap (doors
+// and switches among them) shows, by the map's own tests: each should show on exactly one. The map's state is put back.
+void FloorCensusForDev(int d) {
+    if (!Load() || d < 0 || d >= static_cast<int>(g_dungeonCount)) return;
+    const int sD = g_mapDungeon, sF = g_mapFloor, sL = g_mapLevel;
+    const float sLo = g_mapLo, sHi = g_mapHi, sPy = g_mapPy, sBand = g_mapBand, sPx = g_mapPx, sPz = g_mapPz;
+    const bool sOver = g_mapOverworld, sRefit = g_mapRefit;
+    g_mapDungeon = d, g_mapOverworld = false;
+    std::vector<std::pair<int, int>> floors;
+    const int nF = FloorCount(d);
+    if (nF > 1) {
+        for (int f = 0; f < nF; ++f)
+            for (int l = 0; l < std::max(1, LevelCount(d, f)); ++l) floors.push_back({f, l});
+    } else {
+        for (int l = 0; l < std::max(1, LevelCount(d, -1)); ++l) floors.push_back({-1, l});
+    }
+    const Dungeon& g = g_dungeons[d];
+    const size_t nb = g.Beacons(), np = g.Pads() + g.Exits();
+    std::vector<int> chest(kTotalChestCount, 0), beacon(nb, 0), pad(np, 0), trap(g_traps.size(), 0);
+    for (const auto& [f, l] : floors) {
+        if (nF > 1) SelectFloor(f);
+        else g_mapFloor = -1, g_mapPy = (g_minY[d] + g_maxY[d]) * 0.5f, g_mapLo = g_minY[d] - 4.0f, g_mapHi = g_maxY[d] + 5.0f;
+        if (DetailLevels(d, g_mapFloor)) ApplyLevel(l, true);
+        for (size_t c = 0; c < kTotalChestCount; ++c)
+            if (!MapHidesChest(c)) ++chest[c];
+        for (size_t i = 0; i < nb + np; ++i) {
+            const Beacon& b = g_beacons[g.firstBeacon + i];
+            LevelPos at(b.x, b.z);
+            const bool hidden = (g_mapFloor >= 0 && FloorAt(d, b.y) != g_mapFloor) || OffMapLevel(b.y);
+            if (!hidden) ++(i < nb ? beacon[i] : pad[i - nb]);
+        }
+        for (size_t i = 0; i < g_traps.size(); ++i)
+            if (TrapShown(g_traps[i])) ++trap[i];
+    }
+    // (a chest of the dungeon: one a hall owns, or one standing on a vault's own floor)
+    int tally[4][3]{}; // chests, beacons, pads, traps: on one floor, on several, on none
+    for (size_t c = 0; c < kTotalChestCount; ++c) {
+        const ChestSpawn& sp = kChestSpawns[c];
+        const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f, y = static_cast<float>(sp.py1) + static_cast<float>(sp.py0) / 65536.0f;
+        const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
+        const bool own = IsVault(d) ? kChestHall[c] == kChestNotInHalls && OnDungeonFloor(x, y, z, d) : kChestHall[c] == d;
+        if (chest[c] == 1) ++tally[0][0];
+        else if (chest[c] > 1) ++tally[0][1];
+        else if (own) ++tally[0][2];
+    }
+    for (int n : beacon) ++tally[1][n == 1 ? 0 : n > 1 ? 1 : 2];
+    for (int n : pad) ++tally[2][n == 1 ? 0 : n > 1 ? 1 : 2];
+    for (size_t i = 0; i < g_traps.size(); ++i) {
+        if (trap[i] == 1) ++tally[3][0];
+        else if (trap[i] > 1) ++tally[3][1];
+        else if (NearDungeon(g_traps[i].x, g_traps[i].z, d) && NearAFloor(d, g_traps[i].x, g_traps[i].y, g_traps[i].z)) ++tally[3][2];
+    }
+    if (g_log)
+        g_log("Dev: census dungeon %d: %zu floors; chests on one floor %d, on several %d, on none %d; beacons %d / %d / %d; teleporter pads %d / %d / %d; traps, doors and switches %d / %d / %d",
+              d, floors.size(), tally[0][0], tally[0][1], tally[0][2], tally[1][0], tally[1][1], tally[1][2], tally[2][0], tally[2][1], tally[2][2], tally[3][0],
+              tally[3][1], tally[3][2]);
+    g_mapDungeon = sD, g_mapFloor = sF, g_mapLevel = sL, g_mapLo = sLo, g_mapHi = sHi, g_mapPy = sPy, g_mapBand = sBand, g_mapPx = sPx, g_mapPz = sPz;
+    g_mapOverworld = sOver, g_mapRefit = sRefit;
 }
 
 // Opened from the overworld on a dungeon's own pin (the user, 2026-11-25: "open the dungeon map by clicking the
@@ -1462,7 +1859,11 @@ void OpenDungeonMap(int d) {
     g_mapPx = (g.minX + g.maxX) * 0.5f;
     g_mapPz = (g.minZ + g.maxZ) * 0.5f;
     float y = g_minY[d] + 1.0f;
-    if (g.Beacons() + g.Pads() + g.Exits() > 0) y = g_beacons[g.firstBeacon].y;
+    if (g.Beacons() + g.Pads() + g.Exits() > 0) {
+        // (and its place: levels share heights, and the level is found by where the way in stands)
+        y = g_beacons[g.firstBeacon].y;
+        g_mapPx = g_beacons[g.firstBeacon].x, g_mapPz = g_beacons[g.firstBeacon].z;
+    }
     SetMapLevel(y);
 }
 
@@ -1551,12 +1952,14 @@ bool StepFloor(int dir) {
         const int level = g_mapLevel + dir;
         if (level >= 0 && level < static_cast<int>(v->size())) {
             ApplyLevel(level, true);
+            g_mapRefit = true;
             return true;
         }
         const int f = g_mapFloor + dir;
         if (g_mapFloor < 0 || f < 0 || f >= FloorCount(g_mapDungeon)) return false;
         SelectFloor(f);
         if (const auto* w = DetailLevels(g_mapDungeon, f)) ApplyLevel(dir > 0 ? 0 : static_cast<int>(w->size()) - 1, true);
+        g_mapRefit = true;
         return true;
     }
     if (g_mapFloor < 0) return false;
@@ -1567,9 +1970,12 @@ bool StepFloor(int dir) {
 // The minimap's: your floor and the count in a vault or spire (false elsewhere or with one floor)
 bool MinimapFloor(float px, float py, float pz, int& floor, int& count) {
     const int d = g_dungeonCount ? VaultAt(px, py, pz) : -1;
-    count = LevelTotal(d, FloorCount(d) > 1 ? FloorAt(d, py) : -1);
+    if (d < 0) return false;
+    int part = -1, level = 0;
+    PlaceLevel(d, px, py, pz, part, level);
+    count = LevelTotal(d, part);
     if (count < 2) return false;
-    floor = LevelNumberAt(d, py);
+    floor = LevelsBelow(d, part) + level;
     return true;
 }
 int g_mapFitStep = -1; // the zoom step (kMapZoomSteps index) that shows the whole dungeon: the map zooms out no further
@@ -1592,6 +1998,24 @@ bool MapExtent(float& w, float& h) {
     h = d.maxZ - d.minZ;
     return true;
 }
+// The level shown: its own cells' middle and size (a dungeon of several levels: the map centres and fits on the one
+// shown, when it opens and when the floor buttons change it: "When stepping floors, center and fit the map on the new
+// floor", the user, 2026-11-26. A Hollow Hall is 1.6 km long: fitted whole, the floor stepped to was a speck at the
+// screen's edge). false: the dungeon whole (MapFocus, MapExtent)
+bool MapLevelView(float& x, float& z, float& w, float& h) {
+    if (!MapActive() || LevelTotal(g_mapDungeon, g_mapFloor) < 2) return false;
+    float x0 = 0.0f, z0 = 0.0f, x1 = 0.0f, z1 = 0.0f;
+    if (!LevelBox(g_mapDungeon, g_mapFloor, g_mapLevel, x0, z0, x1, z1)) return false;
+    x = (x0 + x1) * 0.5f, z = (z0 + z1) * 0.5f;
+    w = std::max(48.0f, x1 - x0 + 16.0f), h = std::max(48.0f, z1 - z0 + 16.0f);
+    // A floor can be most of a Hollow Hall since floors that do not lie over each other share one (floors.py _sheets,
+    // 2026-11-29: 12 floors became 3, the first a kilometre long). Fitted whole it is a thread: at most 320 m of it,
+    // round where you stood when the map opened (held inside the floor's box).
+    constexpr float kMost = 320.0f;
+    if (w > kMost) x = std::max(x0 + kMost * 0.5f, std::min(x1 - kMost * 0.5f, g_mapPx)), w = kMost;
+    if (h > kMost) z = std::max(z0 + kMost * 0.5f, std::min(z1 - kMost * 0.5f, g_mapPz)), h = kMost;
+    return true;
+}
 
 // While the dungeon map shows it is that dungeon's own map: anything elsewhere (another dungeon, the corner's empty
 // rock, the overworld) is hidden
@@ -1599,6 +2023,7 @@ bool MapExtent(float& w, float& h) {
 // Halls are carved in its rock and there is no island there (no level area), so all it holds is the halls' places
 // and the rock around them; the dungeon map shows them
 namespace spin {
+bool ToScreen(float left, float top, float right, float bottom, float x, float y, float z, float& sx, float& sy);
 extern bool g_on;       // dungeon_spin.inl
 extern bool g_ownQuery; // its own pins asking (below): the map's rules, not "everything hidden"
 }
@@ -1642,6 +2067,7 @@ bool MapHidesChest(size_t chest) {
     const ChestSpawn& sp = kChestSpawns[chest];
     const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
     const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
+    LevelPos at(x, z);
     if (!MapActive()) return InCorner(x, z);
     const uint8_t hall = kChestHall[chest];
     if (IsVault(g_mapDungeon)) { // a vault's or spire's: the island's chests standing on its own floors (no hall's)
@@ -1689,6 +2115,7 @@ bool MinimapOtherFloor(float x, float y, float z, float px, float py, float pz) 
 bool MapHidesAt(float x, float y, float z, bool wide = false) {
     if (MapHides(x, z)) return true;
     if (!MapActive()) return false;
+    LevelPos at(x, z);
     // a vault's or spire's: only what's on the floor shown (a lore note on floor 1 showed on all five, 2026-11-09)
     if (IsVault(g_mapDungeon))
         return VaultMapHidesHeight(y) || (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) || OffMapLevel(y);
@@ -1697,6 +2124,14 @@ bool MapHidesAt(float x, float y, float z, bool wide = false) {
     return (run >= 0 && g_runDungeon[run] != g_mapDungeon) || OffMapLevel(y);
 }
 
+// A grave (a game pin with its own height) lies on the floor the dungeon map shows
+bool GraveOnShownFloor(float x, float y, float z) {
+    if (!MapActive()) return true;
+    int floor = -1, level = 0;
+    PlaceLevel(g_mapDungeon, x, y, z, floor, level);
+    if (g_mapFloor >= 0 && floor != g_mapFloor) return false;
+    return LevelCount(g_mapDungeon, g_mapFloor) < 2 || level == g_mapLevel;
+}
 // A custom pin made on a dungeon's map: the game gives every pin the height 0, and one made on a dungeon map takes that
 // map's level as its height (shared_pins.inl LiftToMapLevel), so a pin with a height is a dungeon's. It shows on its
 // dungeon's map, on its own level, and not on the overworld map ("it's getting created on the over world map, not the
@@ -1713,6 +2148,7 @@ bool DungeonPinHidden(float x, float y, float z) {
         return true;
     }
     if (FloorCount(g_mapDungeon) > 1 && g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) return true;
+    LevelPos at(x, z);
     return OffMapLevel(y);
 }
 
@@ -1809,6 +2245,16 @@ void LoadTextures() {
             MatTex& t = g_matTex[mat];
             if (DecodePng(std::wstring(path.begin(), path.end()), t.rgba, t.w, t.h)) {
                 t.tiling = tiling;
+                // The Hollow Halls' dark red marble (179): under the map's even light it is a saturated red field,
+                // "these red floors show up too bright on 2d maps and old 3d map. It looks like lava" (the user,
+                // 2026-11-29; 183 52 28 on the minimap). Half its colour and three quarters its brightness.
+                if (mat == 179)
+                    for (uint32_t& px : t.rgba) {
+                        const float c0 = static_cast<float>(px & 0xffu), c1 = static_cast<float>((px >> 8) & 0xffu), c2 = static_cast<float>((px >> 16) & 0xffu);
+                        const float grey = (c0 + c1 + c2) / 3.0f;
+                        const auto tone = [&](float c) { return static_cast<uint32_t>(std::max(0.0f, std::min(255.0f, (grey + (c - grey) * 0.5f) * 0.75f))); };
+                        px = (px & 0xff000000u) | tone(c0) | (tone(c1) << 8) | (tone(c2) << 16);
+                    }
                 BuildMips(t);
                 ++loaded;
             }
@@ -2126,12 +2572,39 @@ std::shared_ptr<LevelGrid> BuildBandGrid(int kind, int x0, int z1, int w, int h,
     ShadeLevelGrid(*g);
     return g;
 }
+// The plan under the full-detail picture (a grid of halls.bin's floors, drawn where the picture has nothing), by the
+// levels' places: a cell on the level shown is drawn plain; one on another level, or on no level at all, is not drawn. halls.bin holds every surface of the scan; the levels leave out what no player reaches (a Hollow Hall's
+// roof slabs, tools\resources\floors.py prune), and by height alone a slab 59,000 m2 wide beside the Springlands
+// hall's last room was drawn as that room's floor (2026-11-26). Only where a floor has several levels or in a hall.
+void ApplyLevelPlaces(LevelGrid& g, int d, int floor, int level) {
+    const auto* v = DetailLevels(d, floor);
+    if (!v || v->empty() || (*v)[0].w <= 0 || (v->size() < 2 && d >= static_cast<int>(kHallCount))) return;
+    bool changed = false;
+    for (int z = g.z1 - g.h; z < g.z1; ++z)
+        for (int x = g.x0; x < g.x0 + g.w; ++x) {
+            const int c = g.At(x, z);
+            if (c < 0 || g.y[c] < 0) continue;
+            int best = -1;
+            float bestScore = 1e9f;
+            for (size_t i = 0; i < v->size() && bestScore > 0.0f; ++i) {
+                const float sc = LevelScore((*v)[i], x + 0.5f, static_cast<float>(g.y[c]), z + 0.5f);
+                if (sc < bestScore) bestScore = sc, best = static_cast<int>(i);
+            }
+            // (another level's ground is not drawn either: shown dimmed beside the level in view, a cave's ends lay
+            // round a temple's top floor like islands with nothing on them: "see the islands on the left", the user,
+            // 2026-11-26. What runs on from the level, stairs and the next room's edge, is in its own picture)
+            if (bestScore >= 8.0f || best != level) g.y[c] = -1, changed = true;
+            else if (g.dim[c]) g.dim[c] = 0, changed = true;
+        }
+    if (changed) ShadeLevelGrid(g);
+}
 std::shared_ptr<const LevelGrid> BuildMapGrid(int d, float py) {
     const Dungeon& dg = g_dungeons[d];
     auto grid = BuildBandGrid(0, static_cast<int>(dg.minX), static_cast<int>(dg.maxZ), static_cast<int>(dg.maxX - dg.minX),
                               static_cast<int>(dg.maxZ - dg.minZ), d, py, g_mapLo, g_mapHi, g_mapPx, g_mapPz);
     // (the test area: Cinder's Cradle's top level, the Citadel)
     if (grid) grid->details = DetailsFor(d, g_mapFloor, g_mapLevel);
+    if (grid) ApplyLevelPlaces(*grid, d, g_mapFloor, g_mapLevel);
     if (grid && d >= static_cast<int>(kHallCount) && g_fogRevealMode != FogRevealMode::RevealAll) {
         if (uint8_t* client = GetUiClient()) {
             grid->fogMode = static_cast<int>(g_fogRevealMode);
@@ -2703,8 +3176,11 @@ bool DrawHdMinimap(void* widgetRaw, float vx, float vy, float vw, float vh, floa
             int site = VaultAt(px, py, pz);
             if (site < 0 && InCorner(px, pz)) site = g_curDungeon;
             if (site >= 0 && site < static_cast<int>(g_dungeonCount)) {
-                const int floor = FloorCount(site) > 1 ? FloorAt(site, py) : -1;
-                grid->details = DetailsFor(site, floor, LevelAt(site, floor, py));
+                int floor = -1, level = 0;
+                PlaceLevel(site, px, py, pz, floor, level);
+                LevelPos at(px, pz);
+                grid->details = DetailsFor(site, floor, level);
+                ApplyLevelPlaces(*grid, site, floor, level);
             }
         }
         g_miniFloodSeen = g_floodCount;
@@ -2866,7 +3342,9 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
         UpdateFireballs(g_mapPx, g_mapPy, g_mapPz);
         g_mapTrapKinds = DrawTraps(widgetRaw,
                   [&](float x, float z, float& sx, float& sy) { sx = originX + x * zoom; sy = originY + (mapWorldH - z) * zoom; },
-                  zoom, [&](const Trap& tr) { return NearDungeon(tr.x, tr.z, g_mapDungeon) && TrapOnLevel(tr, OnMapLevel); },
+                  zoom, [&](const Trap& tr) {
+                      return TrapShown(tr);
+                  },
                   left, top, right, bottom);
     }
     // Footprints in this dungeon: at most 600 (the draw budget), the newest
@@ -2880,6 +3358,7 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
             MapHides(s.x, s.z) || VaultMapHidesHeight(s.y))
             continue;
         // A vault's or spire's: only the steps on the floor shown
+        LevelPos at(s.x, s.z);
         if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, s.y) != g_mapFloor) || OffMapLevel(s.y)) continue;
         // the way walked: from the step before to the one after (not across a teleport)
         const Step& a = i > 0 && g_steps[i - 1].side <= 1 ? g_steps[i - 1] : s;
@@ -3049,19 +3528,121 @@ bool PlayerFacing(float px, float py, float pz, bool haveY, float& fx, float& fz
 // Whether you stand on the floor the dungeon map shows (true when it shows no single floor or your height isn't known):
 // off it, your arrow is a dotted outline
 bool PlayerOnShownFloor(uint8_t* client) {
-    float y = 0.0f;
-    if (g_mapDungeon < 0 || !client || !LocalPlayerY(client, y)) return true;
-    if (g_mapFloor >= 0 && FloorAt(g_mapDungeon, y) != g_mapFloor) return false;
+    float y = 0.0f, x = 0.0f, z = 0.0f;
+    if (g_mapDungeon < 0 || !client || !LocalPlayerY(client, y) || !GetHudPlayerWorldPos(client, x, z)) return true;
+    int floor = -1, level = 0;
+    PlaceLevel(g_mapDungeon, x, y, z, floor, level);
+    if (g_mapFloor >= 0 && floor != g_mapFloor) return false;
     // (a floor of several levels: the level shown)
-    return LevelCount(g_mapDungeon, g_mapFloor) < 2 || LevelAt(g_mapDungeon, g_mapFloor, y) == g_mapLevel;
+    return LevelCount(g_mapDungeon, g_mapFloor) < 2 || level == g_mapLevel;
+}
+
+// A spot is one of the shown dungeon's own respawn beacons (within 3 m): the 3D view draws those as numbered badges
+// alone ("return beacons already show on the dungeon map, no need to list them twice, let's just use the numbered
+// ones", the user, 2026-11-26, of the game's own beacon pin beside each badge)
+// A vault's or spire's legend: the symbols drawn, each as the map draws it, in a box whose lower left corner is at
+// boxX, bottomY. The dungeon map's (lower left of the map) and the live view's.
+void DrawVaultLegend(void* widgetRaw, float boxX, float bottomY, unsigned trapKinds, bool beacons, bool pads, bool exits) {
+    struct Row { int kind; const char* text; };
+    Row rows[16];
+    int n = 0;
+    // only what the floor shown has (a beacon two floors up listed here confused, 2026-11-09)
+    if (beacons) rows[n++] = {0, OreName(kBeaconsFirst)};
+    if (pads) rows[n++] = {1, umm_lang::T(umm_lang::Str::TeleportPair)};
+    if (exits) rows[n++] = {2, umm_lang::T(umm_lang::Str::OneWayTeleport)};
+    // the traps on the floor shown (DrawMapPlan: trapKinds)
+    if (trapKinds & (1u << 1)) rows[n++] = {3, umm_lang::T(umm_lang::Str::SpikeTrap)};
+    if (trapKinds & (1u << 2)) rows[n++] = {4, umm_lang::T(umm_lang::Str::FireTrap)};
+    if (trapKinds & (1u << 3)) rows[n++] = {5, umm_lang::T(umm_lang::Str::ElectricTrap)};
+    if (trapKinds & (1u << 4)) rows[n++] = {6, umm_lang::T(umm_lang::Str::TrapRail)};
+    if (trapKinds & (1u << 21)) rows[n++] = {7, umm_lang::T(umm_lang::Str::LockedDoor)};
+    if (trapKinds & (1u << 22)) rows[n++] = {8, umm_lang::T(umm_lang::Str::ClosedDoor)}; // a plain door, shut (opens by hand)
+    if (trapKinds & (1u << 23)) rows[n++] = {9, umm_lang::T(umm_lang::Str::OpenDoor)};
+    if (trapKinds & (1u << 6)) rows[n++] = {13, umm_lang::T(umm_lang::Str::MagicBarrier)};
+    if (trapKinds & (1u << 10)) rows[n++] = {10, umm_lang::T(umm_lang::Str::PressurePlate)};
+    if (trapKinds & (1u << 11)) rows[n++] = {11, umm_lang::T(umm_lang::Str::ButtonLever)};
+    if (trapKinds & (1u << 12)) rows[n++] = {12, umm_lang::T(umm_lang::Str::ShootSwitch)};
+    float textW = 0.0f;
+    for (int i = 0; i < n; ++i) textW = std::max(textW, umm_lang::TextWidth(rows[i].text) * 1.5f + 6.0f);
+    const float rowH = 30.0f, pad = 10.0f, iconW = 30.0f;
+    const float boxW = pad + iconW + 8.0f + textW + pad, boxH = pad * 2.0f + rowH * n;
+    const float boxY = bottomY - boxH;
+    if (n) DrawSolidRectAbs(widgetRaw, boxX, boxY, boxW, boxH, 0xff0a0e10u, 0.75f);
+    for (int i = 0; i < n; ++i) {
+        const float cx = boxX + pad + iconW * 0.5f, cy = boxY + pad + rowH * (i + 0.5f);
+        if (rows[i].kind == 0) {
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f);
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, 0xff0a0e10u, 0.92f);
+            DrawLabelAbs(cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, "1", 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+        } else if (rows[i].kind == 1) {
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f);
+            DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xffd8c85au, 0.95f);
+            DrawLabelAbs(cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, "A", 0xffd8c85au, 0.95f, TextAlignH::Center, TextAlignV::Center);
+        } else if (rows[i].kind == 2) {
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f);
+            DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f);
+            DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 0xff3cc8f8u, 0.95f);
+        } else if (rows[i].kind == 3) { // a spike plate
+            DrawSolidRectAbs(widgetRaw, cx - 10.0f, cy - 10.0f, 20.0f, 20.0f, 0xff3a3ad8u, 0.5f);
+            for (int a = -1; a <= 1; a += 2)
+                for (int c2 = -1; c2 <= 1; c2 += 2)
+                    DrawSolidRectAbs(widgetRaw, cx + a * 5.0f - 2.0f, cy + c2 * 5.0f - 2.0f, 4.0f, 4.0f, 0xff2020b0u, 0.9f);
+        } else if (rows[i].kind >= 7 && rows[i].kind <= 9) { // a door: locked, closed, open
+            const uint32_t c = rows[i].kind == 7 ? 0xff3a3ae0u : rows[i].kind == 8 ? 0xff20b0f0u : 0xff50c860u;
+            DrawSolidRectAbs(widgetRaw, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, c, 0.95f);
+            DrawSolidRectAbs(widgetRaw, cx - 3.0f, cy - 6.0f, 6.0f, 12.0f, 0xff0a0e10u, rows[i].kind == 9 ? 0.2f : 0.75f);
+        } else if (rows[i].kind == 13) { // a barrier
+            DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 16.0f, 16.0f, 0xffd060b0u, 0.75f);
+        } else if (rows[i].kind >= 10 && rows[i].kind <= 12) { // a switch
+            const uint32_t c = 0xff40e0f0u;
+            if (rows[i].kind == 10) {
+                DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 16.0f, 2.0f, c, 0.95f);
+                DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy + 6.0f, 16.0f, 2.0f, c, 0.95f);
+                DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 2.0f, 16.0f, c, 0.95f);
+                DrawSolidRectAbs(widgetRaw, cx + 6.0f, cy - 8.0f, 2.0f, 16.0f, c, 0.95f);
+            } else if (rows[i].kind == 11) {
+                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 7.0f, cy - 7.0f, 14.0f, 14.0f, c, 0.95f);
+            } else {
+                DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, c, 0.95f);
+                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 2.5f, cy - 2.5f, 5.0f, 5.0f, c, 0.95f);
+            }
+        } else if (rows[i].kind == 6) { // a rail
+            for (int a = -1; a <= 1; ++a) DrawSolidRectAbs(widgetRaw, cx + a * 7.0f - 3.0f, cy - 3.0f, 6.0f, 6.0f, 0xff1c1c90u, 0.85f);
+        } else { // a fireball lane or an electric beam: its launcher and dots
+            const uint32_t c = rows[i].kind == 4 ? 0xff1a8cffu : 0xffffe08cu;
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 6.0f, 12.0f, 12.0f, c, 0.95f);
+            for (int a = 0; a < 3; ++a) DrawSolidRectAbs(widgetRaw, cx + 3.0f + a * 4.5f, cy - 1.5f, 3.0f, 3.0f, c, 0.85f);
+        }
+        DrawLabelAbs(boxX + pad + iconW + 8.0f, cy - rowH * 0.5f, textW, rowH, rows[i].text, 0xffe8e4dcu, 0.95f,
+                     TextAlignH::Left, TextAlignV::Center);
+    }
+}
+bool MapBeaconAt(float x, float z) {
+    if (!MapActive()) return false;
+    const Dungeon& d = g_dungeons[g_mapDungeon];
+    for (uint32_t i = 0; i < d.Beacons(); ++i) {
+        const Beacon& b = g_beacons[d.firstBeacon + i];
+        if (std::fabs(b.x - x) < 3.0f && std::fabs(b.z - z) < 3.0f) return true;
+    }
+    return false;
 }
 
 bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx, float my,
                     bool clicked) {
     if (!MapActive() || !widgetRaw) return false;
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
-    if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return false;
+    // In the 3D view too (from DrawSpinPins, no map state): each thing where it stands in the view ("3d view is not
+    // including these details for markers", the user, 2026-11-26, of the legend, the teleporters and the numbered beacons)
+    const bool in3d = spin::g_on;
+    if (!in3d && !LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return false;
     const float top = rootRect[1] + 114.0f;
+    const float viewRight = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
+    const float viewBottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 150.0f;
+    const auto place = [&](float x, float y, float z, float& sx, float& sy) {
+        if (in3d) return spin::ToScreen(rootRect[0], top, viewRight, viewBottom, x, y + 0.6f, z, sx, sy);
+        sx = originX + x * zoom, sy = originY + (mapWorldH - z) * zoom;
+        return true;
+    };
     const Dungeon& d = g_dungeons[g_mapDungeon];
     HhpLink* hhp = HhpBlock();
     const bool travel = hhp && hhp->known == 1 && !IsVault(g_mapDungeon); // Hollow Halls Progression knows the halls only
@@ -3101,13 +3682,13 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     };
     // The door, switch, barrier or trap under the cursor (as DrawMapPlan draws them: a vault's, on the level shown), for
     // Embervale Teleport: it lands beside it (keepOff), never on a plate or in a doorway. No title (the map shows none).
-    if (haveCursor && IsVault(g_mapDungeon)) {
+    if (haveCursor && IsVault(g_mapDungeon) && !in3d) {
         LoadTraps();
         const Trap* best = nullptr;
         float bestD = 14.0f;
         for (const Trap& tr : g_traps) {
             if (tr.kind == 7 || tr.kind == 8 || tr.kind == 0) continue;
-            if (!NearDungeon(tr.x, tr.z, g_mapDungeon) || !TrapOnLevel(tr, OnMapLevel)) continue;
+            if (!TrapShown(tr)) continue;
             const float tx = originX + tr.x * zoom, ty = originY + (mapWorldH - tr.z) * zoom;
             if (ty < top) continue;
             const float reach = tr.kind == 1 ? std::max(14.0f, 2.0f * zoom) : 14.0f; // a spike plate: its 4 m square
@@ -3129,8 +3710,9 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     // like the beacons, under them
     for (uint32_t i = 0; i < d.Pads(); ++i) {
         const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + i];
-        const float px = originX + p.x * zoom, py = originY + (mapWorldH - p.z) * zoom;
-        if (py - 15.0f < top) continue;
+        float px = 0.0f, py = 0.0f;
+        if (!place(p.x, p.y, p.z, px, py) || py - 15.0f < top) continue;
+        LevelPos at(p.x, p.z);
         if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
         // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
         // stood on showed dimmed, "there isn't one", 2026-11-09)
@@ -3160,8 +3742,9 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     // The pads that take you out of the vault (to its entrance in the Ancient Lands): an amber double ring
     for (uint32_t i = 0; i < d.Exits(); ++i) {
         const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + d.Pads() + i];
-        const float px = originX + p.x * zoom, py = originY + (mapWorldH - p.z) * zoom;
-        if (py - 11.0f < top) continue;
+        float px = 0.0f, py = 0.0f;
+        if (!place(p.x, p.y, p.z, px, py) || py - 11.0f < top) continue;
+        LevelPos at(p.x, p.z);
         if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
         // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
         // stood on showed dimmed, "there isn't one", 2026-11-09)
@@ -3185,10 +3768,13 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     }
     for (uint32_t i = 0; i < d.Beacons(); ++i) {
         const Beacon& b = g_beacons[d.firstBeacon + i];
-        const float sx = originX + b.x * zoom + 12.0f, sy = originY + (mapWorldH - b.z) * zoom - 14.0f;
-        if (sy - kBadge * 0.5f < top) continue;
+        float sx = 0.0f, sy = 0.0f;
+        const bool seen = place(b.x, b.y, b.z, sx, sy);
+        if (!in3d) sx += 12.0f, sy -= 14.0f; // (beside the game's own pin; in the 3D view the badge stands for it)
+        LevelPos at(b.x, b.z);
         if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, b.y) != g_mapFloor) || OffMapLevel(b.y)) continue; // only the floor shown's beacons
         ++shownBeacons;
+        if (!seen || sy - kBadge * 0.5f < top) continue; // (on the floor, out of the view: in the legend all the same)
         const bool reached = travel && i < 8 && (hhp->masks[g_mapDungeon] >> i & 1);
         // A beacon on another floor than yours (more than kLevelBandM up or down, as the floors the map dims) is dimmed:
         // in a vault the levels lie over each other
@@ -3211,88 +3797,15 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
             anyHovered = true;
             char title[128];
             std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), ShownBeaconNumber(g_mapDungeon, i));
-            NoteHoverSpot(b.x, b.y, b.z, title, false);
+            NoteHoverSpot(b.x, b.y, b.z, title, true); // beside it: on its spot the character stood inside the beacon (2026-12-02)
             DrawMapHoverTitle(sx + kBadge * 0.5f + 10.0f, sy, title);
             if (clicked && reached) InterlockedExchange(&hhp->request, static_cast<LONG>(0x80000000u | g_mapDungeon << 8 | i));
         }
     }
     // A vault's or spire's legend, lower left: the symbols it uses, each as the map draws it
-    if (IsVault(g_mapDungeon)) {
-        struct Row { int kind; const char* text; };
-        Row rows[16];
-        int n = 0;
-        // only what the floor shown has (a beacon two floors up listed here confused, 2026-11-09)
-        if (shownBeacons) rows[n++] = {0, OreName(kBeaconsFirst)};
-        if (shownPads) rows[n++] = {1, umm_lang::T(umm_lang::Str::TeleportPair)};
-        if (shownExits) rows[n++] = {2, umm_lang::T(umm_lang::Str::OneWayTeleport)};
-        // the traps on the floor shown (DrawMapPlan: g_mapTrapKinds)
-        if (g_mapTrapKinds & (1u << 1)) rows[n++] = {3, umm_lang::T(umm_lang::Str::SpikeTrap)};
-        if (g_mapTrapKinds & (1u << 2)) rows[n++] = {4, umm_lang::T(umm_lang::Str::FireTrap)};
-        if (g_mapTrapKinds & (1u << 3)) rows[n++] = {5, umm_lang::T(umm_lang::Str::ElectricTrap)};
-        if (g_mapTrapKinds & (1u << 4)) rows[n++] = {6, umm_lang::T(umm_lang::Str::TrapRail)};
-        if (g_mapTrapKinds & (1u << 21)) rows[n++] = {7, umm_lang::T(umm_lang::Str::LockedDoor)};
-        if (g_mapTrapKinds & (1u << 22)) rows[n++] = {8, umm_lang::T(umm_lang::Str::ClosedDoor)}; // a plain door, shut (opens by hand)
-        if (g_mapTrapKinds & (1u << 23)) rows[n++] = {9, umm_lang::T(umm_lang::Str::OpenDoor)};
-        if (g_mapTrapKinds & (1u << 6)) rows[n++] = {13, umm_lang::T(umm_lang::Str::MagicBarrier)};
-        if (g_mapTrapKinds & (1u << 10)) rows[n++] = {10, umm_lang::T(umm_lang::Str::PressurePlate)};
-        if (g_mapTrapKinds & (1u << 11)) rows[n++] = {11, umm_lang::T(umm_lang::Str::ButtonLever)};
-        if (g_mapTrapKinds & (1u << 12)) rows[n++] = {12, umm_lang::T(umm_lang::Str::ShootSwitch)};
-        float textW = 0.0f;
-        for (int i = 0; i < n; ++i) textW = std::max(textW, umm_lang::TextWidth(rows[i].text) * 1.5f + 6.0f);
-        const float rowH = 30.0f, pad = 10.0f, iconW = 30.0f;
-        const float boxW = pad + iconW + 8.0f + textW + pad, boxH = pad * 2.0f + rowH * n;
-        const float boxX = rootRect[0] + 24.0f;
-        const float boxY = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 64.0f - 16.0f - boxH;
-        if (n) DrawSolidRectAbs(widgetRaw, boxX, boxY, boxW, boxH, 0xff0a0e10u, 0.75f);
-        for (int i = 0; i < n; ++i) {
-            const float cx = boxX + pad + iconW * 0.5f, cy = boxY + pad + rowH * (i + 0.5f);
-            if (rows[i].kind == 0) {
-                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f);
-                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, 0xff0a0e10u, 0.92f);
-                DrawLabelAbs(cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, "1", 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
-            } else if (rows[i].kind == 1) {
-                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f);
-                DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xffd8c85au, 0.95f);
-                DrawLabelAbs(cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, "A", 0xffd8c85au, 0.95f, TextAlignH::Center, TextAlignV::Center);
-            } else if (rows[i].kind == 2) {
-                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f);
-                DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 11.0f, cy - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f);
-                DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 0xff3cc8f8u, 0.95f);
-            } else if (rows[i].kind == 3) { // a spike plate
-                DrawSolidRectAbs(widgetRaw, cx - 10.0f, cy - 10.0f, 20.0f, 20.0f, 0xff3a3ad8u, 0.5f);
-                for (int a = -1; a <= 1; a += 2)
-                    for (int c2 = -1; c2 <= 1; c2 += 2)
-                        DrawSolidRectAbs(widgetRaw, cx + a * 5.0f - 2.0f, cy + c2 * 5.0f - 2.0f, 4.0f, 4.0f, 0xff2020b0u, 0.9f);
-            } else if (rows[i].kind >= 7 && rows[i].kind <= 9) { // a door: locked, closed, open
-                const uint32_t c = rows[i].kind == 7 ? 0xff3a3ae0u : rows[i].kind == 8 ? 0xff20b0f0u : 0xff50c860u;
-                DrawSolidRectAbs(widgetRaw, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, c, 0.95f);
-                DrawSolidRectAbs(widgetRaw, cx - 3.0f, cy - 6.0f, 6.0f, 12.0f, 0xff0a0e10u, rows[i].kind == 9 ? 0.2f : 0.75f);
-            } else if (rows[i].kind == 13) { // a barrier
-                DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 16.0f, 16.0f, 0xffd060b0u, 0.75f);
-            } else if (rows[i].kind >= 10 && rows[i].kind <= 12) { // a switch
-                const uint32_t c = 0xff40e0f0u;
-                if (rows[i].kind == 10) {
-                    DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 16.0f, 2.0f, c, 0.95f);
-                    DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy + 6.0f, 16.0f, 2.0f, c, 0.95f);
-                    DrawSolidRectAbs(widgetRaw, cx - 8.0f, cy - 8.0f, 2.0f, 16.0f, c, 0.95f);
-                    DrawSolidRectAbs(widgetRaw, cx + 6.0f, cy - 8.0f, 2.0f, 16.0f, c, 0.95f);
-                } else if (rows[i].kind == 11) {
-                    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 7.0f, cy - 7.0f, 14.0f, 14.0f, c, 0.95f);
-                } else {
-                    DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, c, 0.95f);
-                    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 2.5f, cy - 2.5f, 5.0f, 5.0f, c, 0.95f);
-                }
-            } else if (rows[i].kind == 6) { // a rail
-                for (int a = -1; a <= 1; ++a) DrawSolidRectAbs(widgetRaw, cx + a * 7.0f - 3.0f, cy - 3.0f, 6.0f, 6.0f, 0xff1c1c90u, 0.85f);
-            } else { // a fireball lane or an electric beam: its launcher and dots
-                const uint32_t c = rows[i].kind == 4 ? 0xff1a8cffu : 0xffffe08cu;
-                DrawAssetRectAbs(widgetRaw, kCirclePrimitive, cx - 11.0f, cy - 6.0f, 12.0f, 12.0f, c, 0.95f);
-                for (int a = 0; a < 3; ++a) DrawSolidRectAbs(widgetRaw, cx + 3.0f + a * 4.5f, cy - 1.5f, 3.0f, 3.0f, c, 0.85f);
-            }
-            DrawLabelAbs(boxX + pad + iconW + 8.0f, cy - rowH * 0.5f, textW, rowH, rows[i].text, 0xffe8e4dcu, 0.95f,
-                         TextAlignH::Left, TextAlignV::Center);
-        }
-    }
+    if (IsVault(g_mapDungeon))
+        DrawVaultLegend(widgetRaw, rootRect[0] + 24.0f, rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 64.0f - 16.0f, g_mapTrapKinds, shownBeacons,
+                        shownPads, shownExits);
     return anyHovered; // you and the other players: DrawDungeonMapPlayers (map_key_panel.cpp)
 }
 
@@ -3313,6 +3826,39 @@ extern "C" __declspec(dllexport) int MapDungeonName(char* out, int capacity) {
     const int d = halls::g_mapDungeon;
     if (d < 0 || d >= 256 || halls::g_dungeonNames[d].empty()) return 0;
     std::snprintf(out, static_cast<size_t>(capacity), "%s", halls::g_dungeonNames[d].c_str());
+    return 1;
+}
+// Embervale Teleport: the shown dungeon's highest scanned floor at a spot (xyz[0], xyz[2] in; xyz[1] out, m) within 1 m
+// and inside the band the map shows, so a spot teleport lands on that floor, never on the roof over it (the whole
+// dungeon's band is too tall to search: a teleport landed on a dungeon's roof, 2026-11-26). 0: no floor there.
+extern "C" __declspec(dllexport) int MapDungeonFloor(double* xyz) {
+    using namespace halls;
+    if (!xyz || !MapActive() || GetTickCount64() - g_mapFrameTick > 300ULL || !g_rowStart || !g_runs || !g_runDungeon) return 0;
+    const float x = static_cast<float>(xyz[0]), z = static_cast<float>(xyz[2]);
+    // the shown level's own floor there (a level is a place: levels share heights, so a band alone could pick another
+    // level's ground or a roof)
+    if (float ly = 0.0f; LevelFloorY(g_mapDungeon, g_mapFloor, g_mapLevel, x, z, ly)) {
+        xyz[1] = ly;
+        return 1;
+    }
+    const LevelPos at(x, z); // (OnMapLevel below asks about this spot)
+    const int zc = static_cast<int>(std::floor(z)), xc = static_cast<int>(std::floor(x));
+    int best = -100000;
+    for (int zz = zc - 1; zz <= zc + 1; ++zz) {
+        if (zz < static_cast<int>(g_z0) || zz >= static_cast<int>(g_z0 + g_rows)) continue;
+        const uint32_t r = static_cast<uint32_t>(zz) - g_z0;
+        for (uint32_t i = g_rowStart[r]; i < g_rowStart[r + 1]; ++i) {
+            const Run& run = g_runs[i];
+            if (g_runDungeon[i] != g_mapDungeon || run.Kind() == 3) continue; // its own floors, not a hazard
+            if (xc + 1 < run.x0 || xc - 1 >= run.x0 + run.length) continue;
+            if (run.Y() < g_mapLo || run.Y() > g_mapHi) continue;
+            // only a run on a kept floor (not a pruned roof or slab) of the level shown
+            if (!NearAFloor(g_mapDungeon, x, static_cast<float>(run.Y()), z) || !OnMapLevel(static_cast<float>(run.Y()))) continue;
+            best = std::max(best, run.Y());
+        }
+    }
+    if (best <= -100000) return 0;
+    xyz[1] = best;
     return 1;
 }
 extern "C" __declspec(dllexport) int MapDungeonBand(double* lowHigh) {

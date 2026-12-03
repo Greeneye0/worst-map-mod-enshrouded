@@ -40,8 +40,12 @@ inline bool Draw(void* widget,const smooth_highlight::Batch& batch,uint32_t text
     if(uint64_t(allocation.base)+batch.vertices.size()>65536)return false;
     float opacity=1;auto count=Read<uint64_t>(renderer,0xc0);
     if(count){auto stack=Read<float*>(renderer,0xb8);if(stack)opacity=std::clamp(stack[count-1],0.f,1.f);}
-    for(size_t i=0;i<batch.vertices.size();++i){auto v=batch.vertices[i];v.colour=(v.colour&0xffffff)|(uint32_t((v.colour>>24)*opacity)<<24);allocation.vertices[i]=v;}
-    for(size_t i=0;i<batch.indices.size();++i)allocation.indices[i]=uint16_t(allocation.base+batch.indices[i]);
+    // (at full opacity the corners go over as they are, in one copy: the 3D dungeon view sends up to 100,000 of them a
+    // frame, and one at a time through a copy that only rewrote its alpha with itself was most of the sending)
+    if(opacity>=0.999f)std::memcpy(allocation.vertices,batch.vertices.data(),batch.vertices.size()*sizeof(smooth_highlight::Vertex));
+    else for(size_t i=0;i<batch.vertices.size();++i){auto v=batch.vertices[i];v.colour=(v.colour&0xffffff)|(uint32_t((v.colour>>24)*opacity)<<24);allocation.vertices[i]=v;}
+    if(allocation.base==0)std::memcpy(allocation.indices,batch.indices.data(),batch.indices.size()*sizeof(uint16_t));
+    else for(size_t i=0;i<batch.indices.size();++i)allocation.indices[i]=uint16_t(allocation.base+batch.indices[i]);
     submit(renderer,&allocation);return true;
 }
 }

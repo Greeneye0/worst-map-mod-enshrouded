@@ -404,7 +404,7 @@ void Apply(void* iter, void* view, const System& system) {
     const size_t viewSize = system.reads == 6 && system.writes == 2 ? 0xb8 : system.reads == 2 && system.writes == 1 ? 0x58 : 0;
     if (!viewSize) return;
     void* scene = Read<void*>(view, viewSize - 8);
-    void* renderer = scene ? Read<void*>(scene, 0x98) : nullptr;
+    void* renderer = scene ? Read<void*>(scene, g_sceneRenderer) : nullptr;
     if (!renderer) return;
 #ifdef UMM_DEV_BRIDGE
     g_eyeRenderer.store(renderer, std::memory_order_relaxed);
@@ -577,7 +577,7 @@ void ResolveCreatures(void* iter, void* view, const System& system) {
     const size_t viewSize = system.reads == 6 && system.writes == 2 ? 0xb8 : system.reads == 2 && system.writes == 1 ? 0x58 : 0;
     if (!viewSize) return;
     void* scene = Read<void*>(view, viewSize - 8);
-    auto* renderer = scene ? Read<uint8_t*>(scene, 0x98) : nullptr;
+    auto* renderer = scene ? Read<uint8_t*>(scene, g_sceneRenderer) : nullptr;
     if (!renderer) return;
     AcquireSRWLockExclusive(&creature_live::g_lock);
     size_t kept = 0;
@@ -958,7 +958,7 @@ void FillTargets(uint8_t* reg, const NearChest* chests, size_t chestCount, uint6
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-// The pins of the quests you're on within kNearMeters of (px, pz): the map's markers (client + 0x36ea00) whose id
+// The pins of the quests you're on within kNearMeters of (px, pz): the map's markers (client + 0x371fd0) whose id
 // an active quest's open objective names (GetQuestFilterHashForMarkerId), quest pins and the places a quest sends
 // you to alike, while that quest's row is on. Area circles (0x454e24f2) are a region, not a thing: left out.
 struct QuestPin {
@@ -966,11 +966,11 @@ struct QuestPin {
     uint32_t row;
 };
 size_t CollectQuestPinsInner(uint8_t* client, float px, float pz, QuestPin* out, size_t cap) {
-    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x36ea00);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x36ea08);
+    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
     if (!base || count == 0 || count > 10000) return 0;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x40eaa0);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x40ebe0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
     size_t n = 0;
     for (uint64_t i = 0; i < count && n < cap; ++i) {
         const uint8_t* m = base + i * 0xA0;
@@ -1096,7 +1096,7 @@ void UpdateKey(uint8_t* client, bool appFocused) {
     static bool wasDown = false;
     static uint64_t firstTick = 0;
 
-    const bool down = appFocused && BindingDown(g_keys.glow);
+    const bool down = appFocused && PlayKeysFree(client) && BindingDown(g_keys.glow); // (not while typing: a "g" in the chat switched the glow; not under the live view)
     const bool edge = down && !wasDown;
     wasDown = down;
     if (!edge || !client || client[0x1cd8] != 1) return;
@@ -1113,6 +1113,8 @@ void UpdateKey(uint8_t* client, bool appFocused) {
 // The lit chests on screen, through walls: a soft gold glow and a ring pulsing with the outline, the chest's icon in
 // the middle, smaller with distance. Projected the way Find projects (the client's view / projection matrices and
 // the UI window's viewport); behind the camera or looted since: not drawn.
+const void* g_markerIconNow = nullptr; // the icon being drawn (MarkerFault's log)
+int g_markerKindNow = 0;               // 1 creature, 2 chest, 3 quest, 4 deposit
 void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
     const uint64_t now = GetTickCount64();
     if (now >= g_markersUntil) g_markers.clear();
@@ -1196,16 +1198,43 @@ void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
                            : c.questRow                 ? GetIconRefForType(client, c.questRow)
                                                         : DepositIcon(c.deposit);
         if (icon) {
+            g_markerIconNow = icon, g_markerKindNow = c.isCreature ? 1 : c.chest < kTotalChestCount ? 2 : c.questRow ? 3 : 4;
             DrawIconRectAbs(widgetRaw, icon, sx - size * 0.4f, sy - size * 0.4f, size * 0.8f, size * 0.8f, tint, fadeOut);
+            g_markerIconNow = nullptr;
         }
     }
 }
 
+// What faulted in G G's marker drawing (the minimap blinked with G G on, 2026-12-02): the fault's code and place, and
+// the icon being drawn then (g_markerIconNow, set in DrawMarkersInner). Logged at most once every 5 s.
+DWORD g_markerFaultCode = 0;
+uintptr_t g_markerFaultAt = 0;
+int MarkerFault(EXCEPTION_POINTERS* e) {
+    g_markerFaultCode = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0;
+    g_markerFaultAt = e && e->ExceptionRecord ? reinterpret_cast<uintptr_t>(e->ExceptionRecord->ExceptionAddress) : 0;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 bool SafeDrawMarkersInner(uint8_t* client, void* widgetRaw) {
     __try {
         DrawMarkersInner(client, widgetRaw);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (MarkerFault(GetExceptionInformation())) {
+        static uint64_t toldAt = 0;
+        if (g_log && GetTickCount64() - toldAt > 5000) {
+            toldAt = GetTickCount64();
+            HMODULE owner = nullptr;
+            char where[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCSTR>(g_markerFaultAt), &owner))
+                GetModuleFileNameA(owner, where, sizeof(where));
+            const char* name = std::strrchr(where, '\\');
+            const uint8_t* id = static_cast<const uint8_t*>(g_markerIconNow);
+            g_log("Chest glow: G G markers faulted (code %08lx at %s+0x%llx), icon kind %d %p %02x%02x%02x%02x%02x%02x%02x%02x", g_markerFaultCode,
+                  name ? name + 1 : where, static_cast<unsigned long long>(owner ? g_markerFaultAt - reinterpret_cast<uintptr_t>(owner) : g_markerFaultAt),
+                  g_markerKindNow, id, id ? id[0] : 0, id ? id[1] : 0, id ? id[2] : 0, id ? id[3] : 0, id ? id[4] : 0, id ? id[5] : 0,
+                  id ? id[6] : 0, id ? id[7] : 0);
+        }
+        g_markerIconNow = nullptr;
         return false;
     }
 }

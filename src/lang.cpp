@@ -774,6 +774,45 @@ const Row kTable[] = {
     // Teleporter: a vault's teleport pad by its pair's letter ("Teleporter A"), Embervale Teleport's notice names it
     {"Teleporter", "Teleporter", "Téléporteur", "Teletrasporto", "Teletransportador", "Teletransportador", "Teleporter",
      "Телепорт", "Телепорт", "Işınlayıcı", "テレポーター", "순간이동기", "传送器", "傳送器", "แท่นเทเลพอร์ต"},
+    // ResetView: the 3D dungeon map's button that puts its turn, tilt and zoom back as they start
+    {"Reset View", "Ansicht zurücksetzen", "Réinitialiser la vue", "Reimposta vista", "Restablecer vista", "Redefinir vista",
+     "Resetuj widok", "Сбросить вид", "Скинути вигляд", "Görünümü sıfırla", "視点をリセット", "시점 초기화", "重置视角", "重設視角",
+     "รีเซ็ตมุมมอง"},
+    // RegionDungeonFmt: an Ancient Vault's subtitle on its map, by the region it lies under ("Springlands Dungeon",
+    // as the game names its entrance tower "Springlands Dungeon Entrance"); %s the region's name
+    {"%s Dungeon", "Dungeon: %s", "Donjon : %s", "Dungeon: %s", "Mazmorra: %s", "Masmorra: %s", "Loch: %s", "Подземелье: %s",
+     "Підземелля: %s", "Zindan: %s", "%sのダンジョン", "%s 던전", "%s地下城", "%s地下城", "ดันเจี้ยน: %s"},
+    // LiveView: the live view's name (the game itself seen from far above, with the map's pins; its line of help
+    // across the top of the screen starts with it)
+    {"Live View", "Live-Ansicht", "Vue en direct", "Vista dal vivo", "Vista en vivo", "Visão ao vivo", "Widok na żywo", "Живой вид",
+     "Живий вигляд", "Canlı görünüm", "ライブビュー", "라이브 뷰", "实时视图", "即時檢視", "มุมมองสด"},
+    // LiveHintMouse: the live view's mouse, in its line of help
+    {"Drag: move   Wheel: zoom   Right drag: turn", "Ziehen: bewegen   Mausrad: zoomen   Rechts ziehen: drehen",
+     "Glisser : déplacer   Molette : zoom   Glisser droit : tourner", "Trascina: sposta   Rotellina: zoom   Trascina col destro: ruota",
+     "Arrastrar: mover   Rueda: zoom   Arrastrar con el botón derecho: girar", "Arrastar: mover   Roda: zoom   Arrastar com o botão direito: girar",
+     "Przeciągnij: przesuń   Kółko: zoom   Prawy przycisk: obrót", "Перетаскивание: сдвиг   Колесо: масштаб   Правая кнопка: поворот",
+     "Перетягування: зсув   Коліщатко: масштаб   Права кнопка: поворот", "Sürükle: kaydır   Tekerlek: yakınlaştır   Sağ tuşla sürükle: döndür",
+     "ドラッグ: 移動   ホイール: ズーム   右ドラッグ: 回転", "드래그: 이동   휠: 확대/축소   우클릭 드래그: 회전", "拖动：移动   滚轮：缩放   右键拖动：旋转",
+     "拖曳：移動   滾輪：縮放   右鍵拖曳：旋轉", "ลาก: เลื่อน   ล้อเมาส์: ซูม   ลากคลิกขวา: หมุน"},
+    // LiveBackToYou: the key that brings the live view back over your character ("Home: Back to you")
+    {"Back to you", "Zurück zu dir", "Retour sur vous", "Torna su di te", "Volver a ti", "Voltar para você", "Wróć do siebie", "К себе",
+     "До себе", "Sana dön", "自分に戻る", "내 위치로", "回到自己", "回到自己", "กลับมาที่คุณ"},
+    // LiveSeeInside: the key that cuts away what stands between the camera and you ("End: See inside")
+    {"See inside", "Hineinsehen", "Voir à l'intérieur", "Guarda dentro", "Ver el interior", "Ver por dentro", "Zajrzyj do środka", "Вид внутрь",
+     "Вигляд усередину", "İçini gör", "内部を見る", "내부 보기", "查看内部", "查看內部", "มองเข้าไปข้างใน"},
+    // LiveFocus: the key that brings the live view to the pin or the spot under the pointer, on its floor ("F: Focus here")
+    {"Focus here", "Hierher zentrieren", "Centrer ici", "Centra qui", "Centrar aquí", "Centralizar aqui", "Wyśrodkuj tutaj", "Центр здесь",
+     "Центр тут", "Buraya odaklan", "ここを中心に", "여기로 이동", "聚焦此处", "聚焦此處", "โฟกัสที่นี่"},
+    // SetWaypoint, ClearWaypoint, SendPing: the live view's click menu, in the game's own words (its loca ids
+    // 0xe4622d96, 0x2988d678 and 0x7dfa3521, read from every language's table 2026-11-27)
+    {"Set Waypoint", "Wegpunkt setzen", "Définir pt. de repère", "Imposta tappa", "Establecer punto de ruta", "Ponto de Rota",
+     "Ustaw punkt trasy", "Установить путевую точку", "Встановити точку маршруту", "Geçiş Noktası olarak belirle", "中間地点指定",
+     "중간 지점 설정", "设置路径点", "設定航點", "กำหนดเป้าหมาย"},
+    {"Clear Waypoint", "Wegpunkt löschen", "Effacer pt. de repère", "Cancella tappa", "Eliminar punto de ruta", "Retirar Ponto de Rota",
+     "Usuń punkt trasy", "Убрать путевую точку", "Зняти точку маршруту", "Geçiş Noktasını kaldır", "中間地点をリセット", "중간 지점 삭제",
+     "清除路径点", "清除航點", "ล้างจุดอ้างอิง"},
+    {"Send Ping", "Ping senden", "Envoyer un ping", "Invia Ping", "Enviar ubicación", "Enviar Localização", "Wyślij sygnał",
+     "Отправить метку", "Відправити мітку", "İşaret Gönder", "場所を発信", "핑 보내기", "发送标记", "傳送標記位置", "ส่งสัญญาณ"},
 };
 // clang-format on
 

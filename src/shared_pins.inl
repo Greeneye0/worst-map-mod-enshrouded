@@ -6,7 +6,7 @@
 // each of their mods places the same pin (icon, colour, name, spot) as a real custom pin of their own; removing it, by
 // anyone, removes it everywhere. Pins placed before, or with Shared Pins off, stay private.
 //
-// Lines (at most hiddenchat's 160 bytes; the name is cut to fit), each with the sender's player id (UI client +0x18) so
+// Lines (at most hiddenchat's 160 bytes; the name is cut to fit), each with the sender's player id (UI client +0x20) so
 // a player's own line relayed back is known as theirs:
 //   "/ummp1 <from> A <time> <x> <y> <z> <type> <colour> <name>"  placed (time: Unix seconds, x y z in m, type hex)
 //   "/ummp1 <from> R <time> <x> <y> <z> <type>"                   removed
@@ -50,7 +50,7 @@ std::string g_world;      // the world they belong to ("" none yet)
 bool g_dirty = false, g_helloSent = false;
 std::atomic<bool> g_peerHeard{false}; // another player with the map mod is in this world (heard from)
 uint64_t g_worldSinceTick = 0;
-uint32_t g_localId = 0;              // this player's id (UI client +0x18)
+uint32_t g_localId = 0;              // this player's id (UI client +0x20)
 uint64_t g_lastSendTick = 0;
 std::deque<std::string> g_outbox;
 
@@ -67,6 +67,7 @@ std::atomic<uint64_t> g_mapFrameTick{0};       // the World Map's last frame: a 
 std::atomic<bool> g_dungeonMapUp{false};
 std::atomic<uint32_t> g_placedType{0};         // the type of a pin the player has just placed (the map shows its row)
 std::atomic<float> g_dungeonMapY{0.0f};
+float (*g_liftAt)(float x, float z, float y) = nullptr; // the dungeon map's floor height at a spot (else y)
 
 int64_t Now() { return static_cast<int64_t>(std::time(nullptr)); }
 float FromFixed(int64_t v) { return static_cast<float>(static_cast<double>(v) / 4294967296.0); }
@@ -77,12 +78,12 @@ bool Same(const Pin& p, float x, float y, float z, uint32_t type) {
 
 std::string Path() { return greeneye::DataPath("shared_pins.ini"); }
 
-// ---- the registry (reg = *(ecs + 0x3e80), ecs = *(gameClient + 0x47d4e0))
+// ---- the registry (reg = *(ecs + 0x3ed0), ecs = *(gameClient + 0x480af0))
 uint8_t* Registry(uint8_t* gameClient) {
     if (!gameClient) return nullptr;
     __try {
-        uint8_t* ecs = *reinterpret_cast<uint8_t**>(gameClient + 0x47d4e0);
-        return ecs ? *reinterpret_cast<uint8_t**>(ecs + 0x3e80) : nullptr;
+        uint8_t* ecs = *reinterpret_cast<uint8_t**>(gameClient + 0x480af0);
+        return ecs ? *reinterpret_cast<uint8_t**>(ecs + 0x3ed0) : nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
@@ -134,7 +135,7 @@ const uint8_t* FindRecordById(uint8_t* reg, uint32_t id) {
     return nullptr;
 }
 
-// Places or removes a real custom pin through the game's own command (0x43), as its pin editor does
+// Places or removes a real custom pin through the game's own command (kCmdCustomPin), as its pin editor does
 bool Dispatch(uint8_t* gameClient, uint8_t* command) {
     __try {
         g_sendCommand(gameClient, command);
@@ -146,7 +147,7 @@ bool Dispatch(uint8_t* gameClient, uint8_t* command) {
 void PlaceInGame(uint8_t* gameClient, const Pin& p) {
     if (!g_sendCommand || !gameClient) return;
     alignas(8) uint8_t command[0x430]{};
-    command[0] = 0x43;
+    command[0] = kCmdCustomPin;
     *reinterpret_cast<int64_t*>(command + 0x08) = ToFixed(p.x);
     *reinterpret_cast<int64_t*>(command + 0x10) = ToFixed(p.y);
     *reinterpret_cast<int64_t*>(command + 0x18) = ToFixed(p.z);
@@ -163,7 +164,7 @@ void PlaceInGame(uint8_t* gameClient, const Pin& p) {
 void RemoveInGame(uint8_t* gameClient, uint32_t id) {
     if (!g_sendCommand || !gameClient) return;
     alignas(8) uint8_t command[0x430]{};
-    command[0] = 0x43;
+    command[0] = kCmdCustomPin;
     *reinterpret_cast<uint32_t*>(command + 0x20) = id;
     command[0x28] = 0;
     ++g_applying;
@@ -177,7 +178,11 @@ bool LiftToMapLevel(const int64_t* pos, int64_t* moved) {
     __try {
         moved[0] = pos[0], moved[1] = pos[1], moved[2] = pos[2];
         if (moved[1] != 0) return false;
-        moved[1] = ToFixed(g_dungeonMapY.load());
+        // (the height of the level's own floor there, where the map knows it: a level is a place, and its pins are
+        // found by where they stand: halls::LevelAt)
+        float y = g_dungeonMapY.load();
+        if (g_liftAt) y = g_liftAt(FromFixed(pos[0]), FromFixed(pos[2]), y);
+        moved[1] = ToFixed(y);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -243,7 +248,7 @@ void RemoveHook(uint8_t* reg, uint32_t id) {
 bool SendLine(uint8_t* gameClient, const std::string& line) {
     if (!g_sendCommand || !gameClient || line.empty() || line.size() > kMaxLine) return false;
     alignas(8) uint8_t command[0x410]{};
-    command[0] = 0x74;
+    command[0] = kCmdChat;
     command[1] = kChestChatType;
     std::memcpy(command + 2, line.data(), line.size());
     *reinterpret_cast<uint16_t*>(command + 0x402) = static_cast<uint16_t>(line.size());
@@ -296,12 +301,12 @@ uint64_t Digest() {
     }
     return d;
 }
-// Another player is in this world (the game's player list, UI client +0x4642c0: 0x240 a player, id first)
+// Another player is in this world (the game's player list, UI client +0x467890: 0x240 a player, id first)
 bool OthersHere(uint8_t* client) {
     __try {
-        const uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-        const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-        const uint32_t self = *reinterpret_cast<uint32_t*>(client + 0x18);
+        const uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+        const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
+        const uint32_t self = *reinterpret_cast<uint32_t*>(client + 0x20);
         if (!players || count > 64) return false;
         for (uint64_t i = 0; i < count; ++i) {
             const uint32_t id = *reinterpret_cast<const uint32_t*>(players + i * 0x240);
@@ -313,7 +318,7 @@ bool OthersHere(uint8_t* client) {
 }
 uint32_t LocalId(uint8_t* client) {
     __try {
-        return *reinterpret_cast<uint32_t*>(client + 0x18);
+        return *reinterpret_cast<uint32_t*>(client + 0x20);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }

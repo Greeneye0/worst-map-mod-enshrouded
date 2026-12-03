@@ -101,18 +101,21 @@ bool ResolveAllSites() {
     }
     g_imageBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
 
-    bool allFound = true;
+    // Each site is one feature (hidden markers, locked spires, real icons under rumors): one that is not found, or
+    // not unique, stays off on its own and the rest of the mod goes on.
+    size_t found = 0;
     for (size_t i = 0; i < unlock_map_markers::kNumPatchSites; ++i) {
         const auto& spec = unlock_map_markers::kPatchSites[i];
         g_resolvedSites[i] = unlock_map_markers::FindPatchSite(text, size, spec);
-        const auto& site = g_resolvedSites[i];
+        auto& site = g_resolvedSites[i];
         if (site.state == unlock_map_markers::SiteMatchState::NotFound || !site.patchAddress) {
-            LogMessage("ERROR: Failed to find signature for %s", spec.name);
-            allFound = false;
+            LogMessage("marker patch %s off: not found in this game build", spec.name);
+            site = {};
         } else if (site.matchCount != 1) {
-            LogMessage("ERROR: Signature for %s is not unique (%zu matches)", spec.name, site.matchCount);
-            allFound = false;
+            LogMessage("marker patch %s off: not unique in this game build (%zu matches)", spec.name, site.matchCount);
+            site = {};
         } else {
+            ++found;
             const uintptr_t rva = reinterpret_cast<uintptr_t>(site.patchAddress) - g_imageBase;
             LogMessage(
                 "Resolved %s at %p (RVA 0x%llx, state=%d)",
@@ -123,7 +126,9 @@ bool ResolveAllSites() {
             );
         }
     }
-    return allFound;
+    if (found < unlock_map_markers::kNumPatchSites)
+        LogMessage("%zu of %zu marker patches found; the others are off", found, unlock_map_markers::kNumPatchSites);
+    return true;
 }
 
 bool ApplyAllPatches() {
@@ -139,6 +144,10 @@ bool ApplyAllPatches() {
     for (size_t i = 0; i < unlock_map_markers::kNumPatchSites; ++i) {
         const auto& spec = unlock_map_markers::kPatchSites[i];
         const auto& site = g_resolvedSites[i];
+        if (!site.patchAddress) {
+            allPatched = false;
+            continue;
+        }
         if (site.state == unlock_map_markers::SiteMatchState::AlreadyPatched) {
             continue;
         }

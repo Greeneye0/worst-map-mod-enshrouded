@@ -5,6 +5,16 @@ void CopyTextToClipboard(const char* text);
 
 uint64_t g_mapPositionCopiedTick = 0;
 
+// The spot under the cursor on the flat map (the plate's X, Z), as this frame read it from the game's own cursor
+float g_cursorWorld[2]{};
+uint64_t g_cursorWorldTick = 0;
+// Embervale Teleport: that spot (x, z in metres into xz[0], xz[1]) for a teleport on a spot of the flat map; its own
+// reading of the Windows cursor was 12 to 30 m off on a zoomed-in dungeon map (2026-11-26). 0: none this frame.
+extern "C" __declspec(dllexport) int MapCursorSpot(double* xz) {
+    if (!xz || !g_cursorWorldTick || GetTickCount64() - g_cursorWorldTick > 150ULL) return 0;
+    xz[0] = g_cursorWorld[0], xz[1] = g_cursorWorld[1];
+    return 1;
+}
 void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx,
                            float my, bool overPanel) {
     if (!g_minimapShowPosition || !widgetRaw || !mapState) return;
@@ -16,10 +26,10 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     if (!(zoom > 0.0f)) return;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1f0) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1f8);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1f4) + *reinterpret_cast<float*>(mapView + 0x190) -
-                          *reinterpret_cast<float*>(mapView + 0x1fc);
+    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
+                          *reinterpret_cast<float*>(mapView + 0x1d0);
+    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
+                          *reinterpret_cast<float*>(mapView + 0x1d4);
     using namespace key_style;
     const float left = rootRect[0], top = rootRect[1];
     const float rootW = rootRect[2] > 100.0f ? rootRect[2] : 1920.0f;
@@ -46,6 +56,7 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     if (haveCursor && !overPanel && !overPlate) {
         const float wx = (mx - originX) / zoom, wz = mapWorldH - (my - originY) / zoom;
         if (wx >= 0.0f && wz >= 0.0f && wx <= 10240.0f && wz <= 10240.0f) {
+            g_cursorWorld[0] = wx, g_cursorWorld[1] = wz, g_cursorWorldTick = now; // MapCursorSpot
             lastX = static_cast<int>(std::lround(wx));
             lastZ = static_cast<int>(std::lround(wz));
             if (std::fabs(mx - stillMx) > 3.0f || std::fabs(my - stillMy) > 3.0f) {

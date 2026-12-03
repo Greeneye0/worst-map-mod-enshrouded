@@ -25,8 +25,8 @@ inline constexpr uint8_t kSite1Signature[32] = {
     0x80, 0x38, 0x00,                   // cmp byte ptr [rax], 0
     0x0f, 0x84, 0x60, 0x06, 0x00, 0x00, // je +0x660
     0x48, 0x8b, 0x44, 0x24, 0x50,       // mov rax, [rsp + 0x50]
-    0x48, 0x8b, 0x50, 0x10,             // mov rdx, [rax + 0x10]
-    0x4c, 0x8b, 0x40, 0x18              // mov r8, [rax + 0x18]
+    0x48, 0x8b, 0x50, 0x18,             // mov rdx, [rax + 0x18] (0x10 before the 2026-12-01 patch)
+    0x4c, 0x8b, 0x40, 0x10              // mov r8, [rax + 0x10] (0x18 before the 2026-12-01 patch)
 };
 inline constexpr uint8_t kSite1Original[6] = {
     0x0f, 0x84, 0x60, 0x06, 0x00, 0x00
@@ -145,17 +145,17 @@ inline constexpr uint8_t kSite2LegacyV2[58] = {
     0x48, 0xc7, 0x46, 0x40, 0x00, 0x00, 0x00, 0x00
 };
 
-// Site 3: MapMarkerType lookup lore-rumor downgrade (RVA 0xd2001e)
-// Original at +0x0e: 0f 44 dd (cmove ebx, ebp — downgrades real POI icon to Question Mark 0x8ba7c122 if referenced by uncompleted lore rumor)
-// Patch at +0x0e:    90 90 90 (NOP 3 bytes so real POIs always display their actual icon)
-inline constexpr uint8_t kSite3Signature[28] = {
-    0xe9, 0x70, 0xff, 0xff, 0xff,       // jmp 0x140d1e4f5
-    0x41, 0x38, 0x78, 0xcc,             // cmp byte ptr [r8 - 0x34], dil
-    0xbd, 0x22, 0xc1, 0xa7, 0x8b,       // mov ebp, 0x8ba7c122
+// Site 3: MapMarkerType lookup lore-rumor downgrade (RVA 0xd4b555 in the 2026-12-01 build)
+// Since that patch the lookup calls isLoreRumorMarkerId instead of scanning the rumors inline: call; test rax, rax;
+// je; cmp byte [rax + 8], dil (not completed); cmove ebx, ebp (ebp = Question Mark 0x8ba7c122).
+// Original at +0x09: 0f 44 dd (cmove ebx, ebp — downgrades real POI icon to Question Mark if referenced by uncompleted lore rumor)
+// Patch at +0x09:    90 90 90 (NOP 3 bytes so real POIs always display their actual icon)
+inline constexpr uint8_t kSite3Signature[15] = {
+    0x48, 0x85, 0xc0,                   // test rax, rax
+    0x74, 0x07,                         // je +7
+    0x40, 0x38, 0x78, 0x08,             // cmp byte ptr [rax + 8], dil
     0x0f, 0x44, 0xdd,                   // cmove ebx, ebp
-    0xe9, 0x64, 0xff, 0xff, 0xff,       // jmp 0x140d1e4fa
-    0x48, 0x8b, 0x49, 0x38,             // mov rcx, [rcx + 0x38]
-    0x80, 0x7e                          // cmp byte ptr [rsi + ...
+    0x48, 0x8b, 0x05                    // mov rax, [rip + ...]
 };
 inline constexpr uint8_t kSite3Original[3] = {
     0x0f, 0x44, 0xdd
@@ -165,17 +165,17 @@ inline constexpr uint8_t kSite3Replacement[3] = {
 };
 
 // Site 4: MapMarkerType lookup quest-rumor downgrade (RVA 0xd1fe88)
-// Original at +0x03: 75 c7 (jne — downgrades real POI icon to Quest Question Mark 0xc52e92e5/0xa7cadc08 if referenced by uncompleted quest)
+// (RVA 0xd4b542 in the 2026-12-01 build: call getActiveQuestForMarker; test rax, rax; jne to the quest marks; mov ecx, [rsi+8]; call)
+// Original at +0x03: 75 d0 (jne — downgrades real POI icon to Quest Question Mark 0xc52e92e5/0xa7cadc08 if referenced by uncompleted quest; 75 c7 before that patch)
 // Patch at +0x03:    90 90 (NOP 2 bytes so real POIs keep their real icon even when targeted by an active quest)
-inline constexpr uint8_t kSite4Signature[18] = {
+inline constexpr uint8_t kSite4Signature[9] = {
     0x48, 0x85, 0xc0,                   // test rax, rax
-    0x75, 0xc7,                         // jne -0x39
-    0x44, 0x8b, 0x5e, 0x08,             // mov r11d, [rsi + 8]
-    0x45, 0x85, 0xdb,                   // test r11d, r11d
-    0x0f, 0x84, 0x0d, 0x01, 0x00, 0x00  // je +0x10d
+    0x75, 0xd0,                         // jne -0x30
+    0x8b, 0x4e, 0x08,                   // mov ecx, [rsi + 8]
+    0xe8                                // call isLoreRumorMarkerId
 };
 inline constexpr uint8_t kSite4Original[2] = {
-    0x75, 0xc7
+    0x75, 0xd0
 };
 inline constexpr uint8_t kSite4Replacement[2] = {
     0x90, 0x90
@@ -206,7 +206,7 @@ inline constexpr PatchSiteSpec kPatchSites[kNumPatchSites] = {
         "map_marker_type_lore_rumor_downgrade",
         kSite3Signature,
         sizeof(kSite3Signature),
-        0x0e,
+        0x09,
         kSite3Original,
         kSite3Replacement,
         sizeof(kSite3Original)

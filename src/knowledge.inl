@@ -17,7 +17,7 @@ std::unordered_set<uint32_t> g_knownKnowledge;
 bool g_knowledgeValid = false;
 // Whether this game hosts the world: 1 hosting (or single player), 0 a player on someone else's server, -1 not known
 // yet. A host's slot 0 has the player's keys. A client gets its knowledge replicated from the server into
-// R = *(Save2 + 0x1192a0), a hash set at R + 0x40058 (+0x54 count), and its slot 0 stays empty; R keeps the last
+// R = *(Save2 + 0x6fc90; 0x1192a0 up to 11-04), a hash set at R + 0x40058 (+0x54 count), and its slot 0 stays empty; R keeps the last
 // server's data after leaving it, so a client is only taken for one after 60 s of R filled and slot 0 empty.
 int g_worldHostState = -1;
 uint32_t g_knowledgeReplicated = 0;
@@ -86,13 +86,13 @@ bool ReadKnowledgeInner(std::unordered_set<uint32_t>& out) {
     uint8_t* save2 = *reinterpret_cast<uint8_t**>(g_save2Block + 0x20);
     void* allocator = *reinterpret_cast<void**>(g_save2Block + 0x08);
     if (!save2 || !allocator) return false;
-    if (*reinterpret_cast<void**>(save2 + 0x119aa0) != allocator || *reinterpret_cast<uint64_t*>(save2 + 0x50) == 0) return false;
+    if (*reinterpret_cast<void**>(save2 + 0x70a30) != allocator || *reinterpret_cast<uint64_t*>(save2 + 0x50) == 0) return false;
     out.clear();
-    const bool own = ReadKnowledgeContainer(save2 + 0x1136d8, out);  // this character's knowledge (host or client)
-    const bool slot = ReadKnowledgeContainer(save2 + 0xbcd28, out);  // slot 0, the local host player (live)
-    const uint8_t* replica = *reinterpret_cast<uint8_t**>(save2 + 0x1192a0);
+    const bool own = ReadKnowledgeContainer(save2 + 0x6a0c8, out);  // this character's knowledge (host or client)
+    const bool slot = ReadKnowledgeContainer(save2 + 0x136f0, out);  // slot 0, the local host player (live)
+    const uint8_t* replica = *reinterpret_cast<uint8_t**>(save2 + 0x6fc90);
     const uint32_t replicated = replica ? *reinterpret_cast<const uint32_t*>(replica + 0x40058 + 0x54) : 0;
-    const uint64_t slotKeys = *reinterpret_cast<const uint64_t*>(save2 + 0xbcd28 + 0x10);
+    const uint64_t slotKeys = *reinterpret_cast<const uint64_t*>(save2 + 0x136f0 + 0x10);
     g_knowledgeReplicated = replicated <= 11000 ? replicated : 0;
     if (own && (!slot || slotKeys == 0) && g_worldHostState == 0) {
         const std::unordered_set<uint32_t> saved = out;
@@ -324,9 +324,9 @@ int KnowledgeSpotAt(bool (*isKind)(size_t), int x, int z, int y) {
 // Once a second: loads the marks when the local character's name is first known (or changes).
 void UpdateManualBosses(uint8_t* client) {
     if (!client) return;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x4642c0);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x4642c8);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x18);
+    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
     if (!players || count == 0 || count > 64 || localId == 0) return;
     std::string name;
     for (uint64_t i = 0; i < count && name.empty(); ++i) {
@@ -743,7 +743,7 @@ void NoteVisitedPlaces(uint8_t* client) {
     if (!client || !GetHudPlayerWorldPos(client, px, pz)) return;
     bool added = false;
     __try {
-        constexpr size_t kArrays[4] = {0x36ea00, 0x396a28, 0x3bea50, 0x3e6a78};
+        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
         for (size_t at : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + at);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + at + 8);

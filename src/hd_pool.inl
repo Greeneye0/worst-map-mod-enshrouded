@@ -10,6 +10,10 @@ using hd_pool_policy::kBytes;
 using hd_pool_policy::Slot;
 template<class T> T& At(void* p, size_t offset) { return *reinterpret_cast<T*>(static_cast<uint8_t*>(p)+offset); }
 uint8_t* g_base{};
+// The graphics device (*(root+0x128)+8): the 2026-12-01 patch added 8 bytes between +0x280 and +0x510 (its getters FUN_140ff3c60
+// / ff3cb0 became +0x570 / +0x5d8; +0x278, +0x280 and +0x440 framesInFlight unchanged).
+constexpr size_t kGraphicsFrame=0x570;      // 0x568 up to the 11-04 build
+constexpr size_t kGraphicsUploadPool=0x5d8; // 0x5d0
 template<class F> F Fn(const native::Entry& e) { return reinterpret_cast<F>(map_natives::At(e.rva)); }
 struct Image { uint64_t context{}, id{}; };
 struct GpuSlot { Image image{}; void* registry{}; uint32_t ui{}; };
@@ -92,7 +96,7 @@ bool Allocate(void* scene) {
 bool Upload(size_t index) {
     auto& s=*g_state;auto& slot=s.slots[index];
     void* context=At<void*>(s.root,0x128);
-    void* pool=At<void*>(s.graphics,0x5d0);
+    void* pool=At<void*>(s.graphics,kGraphicsUploadPool);
     if(!pool || At<uint64_t>(pool,0x10)<kBytes || g_pixels[index].size()!=size_t(kPixels)*kPixels)return false;
     alignas(16) uint8_t result[0x80]{};uint64_t access=0x400;
     Fn<void*(*)(void*,void*,const Image*,uint8_t,const uint64_t*)>(native::upload)
@@ -109,7 +113,7 @@ bool Upload(size_t index) {
 void Tick(void* scene) {
     auto& s=*g_state;
     if(g_releaseRequested && s.ticket && s.scene==scene){
-        const uint64_t frame=At<uint64_t>(s.graphics,0x568);
+        const uint64_t frame=At<uint64_t>(s.graphics,kGraphicsFrame);
         bool idle=true;
         for(const auto& slot:s.slots)if(!hd_pool_policy::Retired(slot,frame,s.framesInFlight))idle=false;
         if(idle){Release();g_releaseRequested=false;return;}
@@ -117,7 +121,7 @@ void Tick(void* scene) {
     if(s.error || !g_wanted || g_releaseRequested)return;
     if(!s.ticket && !Allocate(scene))return;
     if(s.scene!=scene)return;
-    s.frame=At<uint64_t>(s.graphics,0x568);
+    s.frame=At<uint64_t>(s.graphics,kGraphicsFrame);
     if(s.lastTick==s.frame)return;
     s.lastTick=s.frame;
     uint32_t uploaded=0;
@@ -208,7 +212,7 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
     if(!s.ticket)return 0;
     void* registry=Registry(widget);
     if(!registry)return 0;
-    const uint64_t frame=At<uint64_t>(s.graphics,0x568);
+    const uint64_t frame=At<uint64_t>(s.graphics,kGraphicsFrame);
     int index=hd_pool_policy::Find(s.slots,key);
 #ifdef UMM_DEV_BRIDGE
     if(index>=0 || !pixels)OwnerCount(owner,frame,false);

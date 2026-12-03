@@ -293,6 +293,9 @@ using ProcessFn = void (*)(uint8_t*);
 ProcessFn g_origProcess = nullptr;
 using MarkDirtyFn = void (*)(uint8_t*, uint8_t*, void*);
 MarkDirtyFn g_markDirty = nullptr;
+// The mesher's nodes (owner +0x390, count +0x398): 0x68 bytes each up to the 12-01 build, 0x78 since the 12-03 hotfix.
+// Read from MarkDirty's own index (imul rdx, rax, stride) at install, so a build that changes it again turns this off.
+size_t g_nodeStride = 0;
 
 void* g_source = nullptr; // the world's voxel source, the one at the origin
 std::mutex g_sourceMutex;
@@ -378,7 +381,7 @@ void ProcessHook(uint8_t* owner) {
     auto* nodes = Read<uint8_t*>(owner + 0x390);
     const auto count = Read<uint64_t>(owner + 0x398);
     if (!nodes || count > 65536) return;
-    for (uint64_t i = 0; i < count; ++i) g_markDirty(owner, nodes + i * 0x68, &box);
+    for (uint64_t i = 0; i < count; ++i) g_markDirty(owner, nodes + i * g_nodeStride, &box);
     g_markedEpoch = s.revision;
 }
 
@@ -794,6 +797,23 @@ bool CallTargets(const GreeneyeHost* h, size_t rva, size_t target) {
     return call[0] == 0xe8 && site + 5 + rel == wanted;
 }
 
+// MarkDirty indexes the node list once, at +0x15f on the 11-04 to 12-03 builds: imul rdx, rax, imm8 (48 6B D0 xx).
+// Exactly one such instruction in its first 0x400 bytes, or 0 (unknown).
+size_t NodeStride(const GreeneyeHost* h, uint8_t* markDirty) {
+    if (!markDirty) return 0;
+    uint8_t code[0x400]{};
+    h->read(markDirty, code, sizeof(code));
+    size_t stride = 0, found = 0;
+    for (size_t i = 0; i + 4 <= sizeof(code); ++i) {
+        if (code[i] == 0x48 && code[i + 1] == 0x6b && code[i + 2] == 0xd0) {
+            stride = code[i + 3];
+            ++found;
+        }
+    }
+    if (found != 1 || stride < 0x40 || stride % 8) return 0;
+    return stride;
+}
+
 // Each hook goes through the loader, so Town Portal can share the upscale call
 void Install() {
     if (!GetPrivateProfileIntA("General", "GGVeinSurfaces", 1, greeneye::DataPath("minimap_config.ini"))) return;
@@ -806,6 +826,11 @@ void Install() {
     if (!CallTargets(h, kRvaMeshReadCall, kRvaMeshRead) || !CallTargets(h, kRvaProcessCall, kRvaProcess) ||
         !CallTargets(h, kRvaUpscaleCall, kRvaUpscale)) {
         if (g_log) g_log("Vein surfaces: a call site differs; off");
+        return;
+    }
+    g_nodeStride = NodeStride(h, map_natives::At(kRvaMarkDirty));
+    if (!g_nodeStride) {
+        if (g_log) g_log("Vein surfaces: the mesher's node size is unknown on this build; off");
         return;
     }
     g_markDirty = reinterpret_cast<MarkDirtyFn>(map_natives::At(kRvaMarkDirty));

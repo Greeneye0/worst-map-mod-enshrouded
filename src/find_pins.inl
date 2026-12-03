@@ -8,7 +8,9 @@
 
 using FindFoundTargetsFn = int (*)(float* xyz, uint32_t* entities, int max, uint32_t* generation);
 
-constexpr size_t kFindStorageIcon = 0xbbc8;     // FbUiBundle icons.genericIcons.star5 (build 2026-11-04; the user picked it, 2026-11-17)
+// The star: kFindStar (FbUiBundle icons.genericIcons.star5, read by name in ResolveUiBundle; 0xbbc8 in the 11-04 build. Left at
+// 0xbbc8 on 12-01 it was a bad image: the game's fatal error every frame after a search, until no mod ran; the user picked it, 2026-11-17)
+#define kFindStorageIcon kFindStar
 constexpr uint32_t kFindGold = 0xFF3CC8FFu;     // Find's gold (AABBGGRR)
 constexpr int kMaxFindPins = 512;
 
