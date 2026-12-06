@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.60
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.61
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -418,6 +418,14 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.61
+Reported bugs fixed:
+  - The GROUND layers (roads, water and the rest), the Map Desk and the detailed dungeon maps
+    could switch off and stay off after a short play session, or one where you opened the map
+    or backpack often (reported by Maravae and IsaacOscar). Updating turns them back on.
+  - The mod's safety check for new game versions took an ordinary short session for a crash. It
+    now waits for two in a row, and a start that stops at the main menu doesn't count.
+
 1.3.60
 Reported bugs fixed:
   - The game crashed when the Bait rows of the Map Key came into view: scrolling the list,

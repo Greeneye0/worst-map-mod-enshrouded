@@ -4841,10 +4841,15 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     UMM_LAP(PerfLootLive);
     // Two minutes of play on an untested game build: nothing that runs early crashed it (map_natives.h)
     {
-        static uint64_t playingSince = 0;
-        if (screen != 1) playingSince = 0;
-        else if (!playingSince) playingSince = nowTick;
-        else if (nowTick - playingSince > 120000ULL) map_natives::NoteStablePlay();
+        // (two minutes in all, in the world, whatever screen is up: counted in one stretch on the play screen alone,
+        // a player who opened the map or the backpack every minute or so never got there, and the next start took the
+        // session for a crash, see map_natives.h CheckCrashGuard)
+        static uint64_t played = 0, lastTick = 0;
+        if (lastTick && nowTick > lastTick && nowTick - lastTick < 2000ULL) played += nowTick - lastTick;
+        lastTick = nowTick;
+        (void)screen;
+        map_natives::NoteInWorld();
+        if (played > 120000ULL) map_natives::NoteStablePlay();
     }
     UpdateKnowledge();
     UMM_LAP(PerfLootKnowledge);
