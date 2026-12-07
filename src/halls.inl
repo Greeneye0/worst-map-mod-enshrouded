@@ -2275,9 +2275,8 @@ void LoadTextures() {
 // surfaces, cast shadows), what darkens it (corners, drops, steps; 200 = 1), flags (1 a wall or rock cut 3 m over the
 // floor you walk on, 2 empty space, 3 a wall's rim), its material (blended where materials meet) and its height (u16,
 // 1/16 m over yBase; a wall's: where it is cut). File: "DET3", i32 x0, z0 (m), w, h (cells), f32 yBase, u32 raw size,
-// then the five arrays packed with Windows' Compression API (XPRESS with Huffman).
-#include <compressapi.h>
-#pragma comment(lib, "cabinet.lib")
+// then the five arrays packed with Windows' Compression API (XPRESS with Huffman; unpacked by xpress_huff.h).
+// (xpress_huff.h, included at the top of map_key_panel.cpp; not cabinet.dll: Wine has no CreateDecompressor)
 struct Detail {
     int x0 = 0, z0 = 0, w = 0, h = 0;
     float yBase = 0.0f;
@@ -2312,11 +2311,7 @@ std::shared_ptr<const Detail> LoadDetail(const std::string& path) {
     std::fclose(f);
     if (ok) {
         raw.resize(head.raw);
-        DECOMPRESSOR_HANDLE dh = nullptr;
-        SIZE_T got = 0;
-        ok = CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &dh) &&
-             Decompress(dh, packed.data(), packed.size(), raw.data(), raw.size(), &got) && got == raw.size();
-        if (dh) CloseDecompressor(dh);
+        ok = xpress::UnpackCompressApi(packed.data(), packed.size(), raw.data(), raw.size());
     }
     if (!ok) return nullptr;
     auto d = std::make_shared<Detail>();

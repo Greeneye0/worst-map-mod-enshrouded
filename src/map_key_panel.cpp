@@ -67,6 +67,7 @@
 #include <intrin.h>
 #include "find_match.h"
 #include "lang.h"
+#include "xpress_huff.h"  // veins.bin and the dungeon floor files, without cabinet.dll
 #include "layout_table.h" // map_layout::M: the game layout found in this build
 
 namespace unlock_map_markers {
