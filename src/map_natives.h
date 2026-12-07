@@ -15,6 +15,7 @@
 #include <vector>
 #include "greeneye.h"
 #include "map_natives_table.h"
+#include "layout_table.h"
 
 namespace map_natives {
 constexpr uint32_t kReferenceStamp = 0x6aeb144c, kReferenceSize = 0x2a3f000;
@@ -132,68 +133,14 @@ inline void Ensure(const GreeneyeHost* host, void (*log)(const char*, ...)) {
         if (log) log("Native features: the last session on this untested game build ended early, so they stay off on it; delete untested-build.txt to try again");
         return;
     }
-    auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    auto* nt = Nt();
-    uint8_t* text = nullptr;
-    size_t size = 0;
-    const auto* section = IMAGE_FIRST_SECTION(nt);
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        if (std::memcmp(section[i].Name, ".text", 6) == 0) {
-            text = exe + section[i].VirtualAddress;
-            size = section[i].Misc.VirtualSize;
-        }
-    }
-    if (!text || !host->read) return;
-    std::vector<uint8_t> code(size);
-    host->read(text, code.data(), size);
+    // Found by the layout table at start (layout_table.cpp, in this table's order): the signature, plus its offset,
+    // and the call there followed where the entry says so.
     const size_t count = sizeof(g_entries) / sizeof(g_entries[0]);
-    std::vector<std::vector<int>> patterns(count);
-    std::vector<uint32_t> bucket[256];
-    size_t longest = 0;
-    for (size_t i = 0; i < count; ++i) {
-        for (const char* p = g_entries[i].signature; *p;) {
-            while (*p == ' ') ++p;
-            if (!*p) break;
-            if (*p == '?') {
-                patterns[i].push_back(-1);
-            } else {
-                const char hex[3]{p[0], p[1], 0};
-                patterns[i].push_back(static_cast<int>(std::strtoul(hex, nullptr, 16)));
-            }
-            p += 2;
-        }
-        bucket[patterns[i][0]].push_back(static_cast<uint32_t>(i));
-        if (patterns[i].size() > longest) longest = patterns[i].size();
-    }
-    std::vector<const uint8_t*> hit(count, nullptr);
-    std::vector<uint8_t> hits(count, 0);
-    for (size_t at = 0; at + longest <= size; ++at) {
-        for (uint32_t i : bucket[code[at]]) {
-            const auto& pattern = patterns[i];
-            size_t k = 1;
-            while (k < pattern.size() && (pattern[k] < 0 || code[at + k] == pattern[k])) ++k;
-            if (k == pattern.size()) {
-                hit[i] = code.data() + at;
-                if (hits[i] < 2) ++hits[i];
-            }
-        }
-    }
+    static_assert(sizeof(g_entries) / sizeof(g_entries[0]) == map_layout::kNativeCount, "the layout table lists every native");
     std::string missing;
     for (size_t i = 0; i < count; ++i) {
         auto& e = g_entries[i];
-        uint8_t* live = nullptr;
-        if (hits[i] == 1) live = text + (hit[i] - code.data());
-        else if (!hits[i] && host->find) live = host->find(e.signature, nullptr); // behind another mod's hook
-        if (live) {
-            live += e.offset;
-            if (e.follow) {
-                uint8_t call[5]{};
-                host->read(live, call, 5);
-                int32_t delta = 0;
-                std::memcpy(&delta, call + 1, 4);
-                live = call[0] == 0xe8 ? live + 5 + delta : nullptr;
-            }
-        }
+        uint8_t* live = map_layout::M.natives[i];
         e.found = live;
         if (!live) {
             if (!missing.empty()) missing += ' ';

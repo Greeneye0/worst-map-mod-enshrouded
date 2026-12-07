@@ -12,8 +12,8 @@ template<class T> T& At(void* p, size_t offset) { return *reinterpret_cast<T*>(s
 uint8_t* g_base{};
 // The graphics device (*(root+0x128)+8): the 2026-12-01 patch added 8 bytes between +0x280 and +0x510 (its getters FUN_140ff3c60
 // / ff3cb0 became +0x570 / +0x5d8; +0x278, +0x280 and +0x440 framesInFlight unchanged).
-constexpr size_t kGraphicsFrame=0x570;      // 0x568 up to the 11-04 build
-constexpr size_t kGraphicsUploadPool=0x5d8; // 0x5d0
+const size_t& kGraphicsFrame=M.graphicsFrame;           // 0x570; 0x568 up to the 11-04 build (layout_table.cpp)
+const size_t& kGraphicsUploadPool=M.graphicsUploadPool; // 0x5d8; 0x5d0
 template<class F> F Fn(const native::Entry& e) { return reinterpret_cast<F>(map_natives::At(e.rva)); }
 struct Image { uint64_t context{}, id{}; };
 struct GpuSlot { Image image{}; void* registry{}; uint32_t ui{}; };

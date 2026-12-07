@@ -825,13 +825,11 @@ bool NextHook(void* iter, void* view, uint32_t size) {
 }
 
 void Install() {
-    uint8_t* next = FindUnique("40 57 48 83 EC 20 4C 8B 01 48 8B FA 8B 41 08 4C 8B C9 49 3B 80 ?? 08 00 00");
-    uint8_t* setter = FindUnique("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC 20 33 DB 4D 8B F0 48 8B FA "
-                                 "48 8B F1 48 39 5A 08 76 46 66 66 0F 1F 84 00 00 00 00 00 48 8B 07 41 B0 01 48 8B CE 8B "
-                                 "14 98 E8 ?? ?? ?? ?? 48 85 C0 74 1D 49 8B 0E 0F B6 14 0B 38 50 78");
-    uint8_t* instance = FindUnique("85 D2 74 29 48 8B 81 C8 01 00 00 44 8B C2 41 81 E0 FF FF FF 00 C1 EA 18");
-    uint8_t* entityComponent = FindUnique("40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 48 8B C3 48 83 C4 20 5B C3 CC CC CC "
-                                          "CC CC CC CC CC CC 4C 8B D1");
+    // (every function and call site below: layout_table.cpp)
+    uint8_t* next = M.glow ? M.glowNext : nullptr;
+    uint8_t* setter = M.glow ? M.glowSetter : nullptr;
+    uint8_t* instance = M.glow ? M.glowInstance : nullptr;
+    uint8_t* entityComponent = M.glow ? M.glowEntityComponent : nullptr;
     if (!next || !setter || !instance || !entityComponent ||
         !DiscoverSystem("dynamic_render_model", g_systems[0]) || !DiscoverSystem("static_render_model", g_systems[1])) {
         if (g_log) g_log("Chest glow: game code not found (next %p, set %p, instance %p, component %p); GG outlines no chests",
@@ -839,32 +837,26 @@ void Install() {
         return;
     }
     g_set = reinterpret_cast<SetFn>(setter);
-    g_create = reinterpret_cast<CreateFn>(FindUnique("40 55 57 41 54 41 56 41 57 48 83 EC 30"));
-    g_transform = reinterpret_cast<TransformFn>(FindUnique("48 8B C4 44 88 48 20 4C 89 40 18 55"));
-    g_delete = reinterpret_cast<DeleteFn>(FindUnique("48 89 6C 24 20 57 41 54 41 56 48 83 EC 30"));
-    g_bind = reinterpret_cast<BindFn>(
-        FindUnique("48 89 5C 24 18 48 89 6C 24 20 56 41 54 41 57 48 83 EC 20 45 33 E4"));
-    g_upload = reinterpret_cast<UploadFn>(FindUnique("48 8B C4 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 88 "
-                                                     "48 81 EC 78 01 00 00 4C 8B 71 18"));
+    g_create = reinterpret_cast<CreateFn>(M.glowCreate);
+    g_transform = reinterpret_cast<TransformFn>(M.glowTransform);
+    g_delete = reinterpret_cast<DeleteFn>(M.glowDelete);
+    g_bind = reinterpret_cast<BindFn>(M.glowBind);
+    g_upload = reinterpret_cast<UploadFn>(M.glowUpload);
     // the palette's group1 / group2 colours (two places each): red and amber for the creature copies
     {
-        static const char* const kFight[2] = {"8B 53 58 E8 ?? ?? ?? ?? 0F 28 C6 48 8D 4C 24 70 0F 28 CE",
-                                              "8B 53 58 E8 ?? ?? ?? ?? 0F 28 C6 0F 28 CE 0F 10 18"};
-        static const char* const kAlert[2] = {"8B 53 5C E8 ?? ?? ?? ?? 0F 28 C6 48 8D 4C 24 70 0F 28 CE",
-                                              "8B 53 5C E8 ?? ?? ?? ?? 0F 28 C6 48 8D 8D ?? ?? ?? ?? 0F 28 CE"};
         void* fightHooks[2] = {reinterpret_cast<void*>(&FightColourHook<0>), reinterpret_cast<void*>(&FightColourHook<1>)};
         void* alertHooks[2] = {reinterpret_cast<void*>(&AlertColourHook<0>), reinterpret_cast<void*>(&AlertColourHook<1>)};
         int hooked = 0;
         for (int k = 0; k < 2; ++k) {
-            if (uint8_t* site = FindUnique(kFight[k]))
+            if (uint8_t* site = M.glowFight[k])
                 hooked += (g_fightNext[k] = reinterpret_cast<ColorFn2>(jumppatch::RedirectCall(site + 3, fightHooks[k]))) != nullptr;
-            if (uint8_t* site = FindUnique(kAlert[k]))
+            if (uint8_t* site = M.glowAlert[k])
                 hooked += (g_alertNext[k] = reinterpret_cast<ColorFn2>(jumppatch::RedirectCall(site + 3, alertHooks[k]))) != nullptr;
         }
         if (g_log) g_log("Chest glow: creature aggro colours %d of 4 palette calls", hooked);
     }
     // the frame function's call staging the render instances (mov rcx, r12; call; cmp qword [r12 + 0xa38], 0)
-    if (uint8_t* site = FindUnique("49 8B CC E8 ?? ?? ?? ?? 49 83 BC 24 38 0A 00 00 00 74")) {
+    if (uint8_t* site = M.glowStage) {
         if (g_upload && jumppatch::CallTarget(site + 3) == reinterpret_cast<void*>(g_upload))
             g_stageNext = reinterpret_cast<UploadFn>(jumppatch::RedirectCall(site + 3, reinterpret_cast<void*>(&StageHook)));
         else if (g_upload) // a previous generation's redirect: chain on it
@@ -872,7 +864,7 @@ void Install() {
     }
     if (g_log) g_log("Chest glow: copies placed before staging %s", g_stageNext ? "ready" : "not found");
     if (!g_stageNext) g_proxyFinal = 0;
-    if (uint8_t* site = FindUnique("8B 53 64 E8 ?? ?? ?? ?? 0F 28 C6 0F 28 CE 0F 28 D6 0F 10 18"))
+    if (uint8_t* site = M.glowPalette)
         g_paletteNext = reinterpret_cast<ColorFn>(jumppatch::RedirectCall(site + 3, reinterpret_cast<void*>(&PaletteHook)));
     if (g_log)
         g_log("Chest glow: late copy placement %s (upload %p)", g_paletteNext ? "ready" : "not found", g_upload);
@@ -966,11 +958,11 @@ struct QuestPin {
     uint32_t row;
 };
 size_t CollectQuestPinsInner(uint8_t* client, float px, float pz, QuestPin* out, size_t cap) {
-    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
+    uint8_t* base = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
     if (!base || count == 0 || count > 10000) return 0;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     size_t n = 0;
     for (uint64_t i = 0; i < count && n < cap; ++i) {
         const uint8_t* m = base + i * 0xA0;

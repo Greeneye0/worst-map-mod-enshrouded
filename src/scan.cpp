@@ -13,6 +13,7 @@
 #include "scan.h"
 #include "greeneye.h"
 #include "jumppatch.h"
+#include "layout_table.h"
 
 namespace unlock_map_markers {
 namespace {
@@ -213,6 +214,34 @@ void* RedirectSystemCalls(const uint8_t* target, const char* const* names, int c
         redirected += previous != nullptr;
     }
     return calls > 0 && redirected == calls ? original : nullptr;
+}
+
+namespace {
+void (*g_layoutLog)(const char*, ...) = nullptr;
+void LayoutLine(const char* line) {
+    if (g_layoutLog) g_layoutLog("%s", line);
+}
+} // namespace
+
+void ResolveLayout(void (*log)(const char*, ...)) {
+    static bool resolved = false; // once per generation (each hot reload is a new copy of the DLL)
+    if (log) g_layoutLog = log;
+    if (resolved) return;
+    resolved = true;
+    layout::Source src;
+    if (const GreeneyeHost* host = greeneye::Host()) {
+        src = layout::GameSource(host, &LayoutLine);
+    } else {
+        src.base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+        auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(src.base);
+        src.size = reinterpret_cast<IMAGE_NT_HEADERS64*>(src.base + dos->e_lfanew)->OptionalHeader.SizeOfImage;
+        src.find = [](const char* pattern) { return FindUnique(pattern); };
+        src.read = [](const void* p, void* out, size_t n) { std::memcpy(out, p, n); };
+        src.log = &LayoutLine;
+    }
+    layout::Table table(src, "The Worst Map Mod");
+    map_layout::Resolve(table);
+    table.Report();
 }
 
 } // namespace unlock_map_markers

@@ -67,8 +67,10 @@
 #include <intrin.h>
 #include "find_match.h"
 #include "lang.h"
+#include "layout_table.h" // map_layout::M: the game layout found in this build
 
 namespace unlock_map_markers {
+using map_layout::M;
 namespace {
 
 // Dev builds: the time each per-frame part takes, averaged per frame and logged every 5 s (UMM_PERF(Part) at the top of
@@ -1124,46 +1126,36 @@ size_t FindSceneRenderer() {
 void ResolveUiBundle() {
     g_sceneRenderer = FindSceneRenderer();
     if (g_log) g_log("Renderer: at scene +0x%zx (from the game's scene wrappers)", g_sceneRenderer);
-    const reflect::Image image = reflect::Exe();
-    const uint8_t* bundle = reflect::Type(image, "keen::FbUiBundle");
-    if (!bundle) {
-        if (g_log) g_log("UI bundle: keen::FbUiBundle not in the game's types; the game's images stay off");
-        for (size_t* place : {&kCirclePrimitive, &kCircleOutlinePrimitive, &kSoftGlowPrimitive, &kMapPulseRingPrimitive,
-                              &kCheckmarkPrimitive, &kCompassPlayerIcon, &kFindStar, &kMapEdgeBorderStyle, &kMapEdgeStripStyle,
-                              &kBoxInnerGlowPrimitive, &kGlowBoxSmallPrimitive, &kRoundedBoxPrimitive})
-            *place = 0;
-        return;
-    }
-    struct Place { size_t* at; const char* path; int64_t extra; bool image; };
+    // Each place read by name from the game's own type tables (keen::FbUiBundle, layout_table.cpp); 0 = not in them.
+    struct Place { size_t* at; const uint64_t& found; const char* path; bool image; };
     const Place places[] = {
-        {&kPrimitivesOffset, "primitives", 0, false},
-        {&kCirclePrimitive, "primitives.circle", 0, true},
-        {&kCircleOutlinePrimitive, "primitives.circleOutline", 0, true},
-        {&kSoftGlowPrimitive, "primitives.circleSoftGlow", 0, true},
-        {&kMapPulseColorOffset, "globalColors.attentionColor", 0, false},
-        {&kMapPulseRingPrimitive, "primitives.circleOutline", 0, true},
-        {&kCheckmarkPrimitive, "menu.map.markerIcons.completed", 0, true},
-        {&kCompassPlayerIcon, "hud.compass.player", 0, true},
-        {&kFindStar, "icons.genericIcons.star5", 0, true},
-        {&kMapEdgeBorderStyle, "menu.map.frameInnerGradientNominalSize", 0, true},
-        {&kMapEdgeStripStyle, "menu.map.outerCornerNominalSize", 0, true},
-        {&kBoxInnerGlowPrimitive, "primitives.boxInnerGlow", 0, true},
-        {&kGlowBoxSmallPrimitive, "primitives.glowBoxSmall", 0, true},
-        {&kRoundedBoxPrimitive, "primitives.roundedBoxSmall", 0, true},
-        {&kSmallTextStyleOffset, "namedStyles", 0, false},
-        {&kH3StyleOffset, "namedStyles.h3", 0, false},
-        {&kMapLocationNameStyleOffset, "namedStyles.map.locationName", 0, false},
+        {&kPrimitivesOffset, M.primitives, "primitives", false},
+        {&kCirclePrimitive, M.circle, "primitives.circle", true},
+        {&kCircleOutlinePrimitive, M.circleOutline, "primitives.circleOutline", true},
+        {&kSoftGlowPrimitive, M.softGlow, "primitives.circleSoftGlow", true},
+        {&kMapPulseColorOffset, M.attentionColor, "globalColors.attentionColor", false},
+        {&kMapPulseRingPrimitive, M.circleOutline, "primitives.circleOutline", true},
+        {&kCheckmarkPrimitive, M.checkmark, "menu.map.markerIcons.completed", true},
+        {&kCompassPlayerIcon, M.compassPlayer, "hud.compass.player", true},
+        {&kFindStar, M.findStar, "icons.genericIcons.star5", true},
+        {&kMapEdgeBorderStyle, M.edgeBorder, "menu.map.frameInnerGradientNominalSize", true},
+        {&kMapEdgeStripStyle, M.edgeStrip, "menu.map.outerCornerNominalSize", true},
+        {&kBoxInnerGlowPrimitive, M.boxInnerGlow, "primitives.boxInnerGlow", true},
+        {&kGlowBoxSmallPrimitive, M.glowBoxSmall, "primitives.glowBoxSmall", true},
+        {&kRoundedBoxPrimitive, M.roundedBox, "primitives.roundedBoxSmall", true},
+        {&kSmallTextStyleOffset, M.namedStyles, "namedStyles", false},
+        {&kH3StyleOffset, M.h3Style, "namedStyles.h3", false},
+        {&kMapLocationNameStyleOffset, M.locationNameStyle, "namedStyles.map.locationName", false},
     };
     int moved = 0, missing = 0;
     for (const Place& p : places) {
-        const int64_t found = reflect::PathIn(image, bundle, p.path);
-        if (found <= 0) {
+        if (!p.found) {
             ++missing;
             if (g_log) g_log("UI bundle: %s not in the game's types; %s", p.path, p.image ? "not drawn" : "the 12-01 place kept");
             if (p.image) *p.at = 0;
             continue;
         }
-        const size_t at = static_cast<size_t>(found + p.extra);
+        const size_t at = static_cast<size_t>(p.found);
         if (at != *p.at) ++moved;
         *p.at = at;
     }
@@ -2173,7 +2165,7 @@ uint8_t* GetUiClient() {
 }
 
 uint8_t* GetClientWorld(uint8_t* client) {
-    return client ? *reinterpret_cast<uint8_t**>(client + 0x480900) : nullptr;
+    return client ? *reinterpret_cast<uint8_t**>(client + M.clientWorld) : nullptr;
 }
 // The client world's fields round its two "my client" pointers (+0x3e08, +0x3e48 in the 11-04 build), the explored
 // map (+0x3e60) and the bases (+0x3f18) moved with the 2026-12-01 update, and 1.3.59 still read the old places: the
@@ -2218,17 +2210,13 @@ int ClientWorldShift(uint8_t* client, uint8_t* clientWorld) {
     return s_shift;
 }
 
+// (the two "lea r, [r + count]" that must agree, layout_table.cpp)
 size_t ResolveHintCountAt() {
-    uint8_t* a = FindUnique("8D 81 ?? ?? ?? ?? 48 0F 45 D0 44 88 2A");
-    uint8_t* b = FindUnique("8D 86 ?? ?? ?? ?? 4D 85 FF 48 0F 45 C8");
-    int32_t da = 0, db = 0;
-    if (a) ReadCode(a + 2, &da, 4);
-    if (b) ReadCode(b + 2, &db, 4);
-    if (!a || !b || da != db || da < 0x20000 || da > 0x60000) {
+    if (!M.hints || !M.hintCount) {
         if (g_log) g_log("Key hints off: the hint list was not found in this game build");
         return 0;
     }
-    return static_cast<size_t>(da);
+    return static_cast<size_t>(M.hintCount);
 }
 uint8_t* GetHintCountPtr() {
     if (!g_hintCountAt) return nullptr;
@@ -2239,9 +2227,10 @@ uint8_t* GetHintCountPtr() {
 
 // The waypoint set on a place: the UI state keeps a copy of that marker's slot (0xA0) here, uid at +0 and position
 // at +0x10, both 0 when no waypoint is set (found 2026-11-09 by setting and clearing one on a read obelisk)
-constexpr size_t kWaypointSlotOffset = 0x14578;
+const size_t& kWaypointSlotOffset = M.waypointSlot; // (layout_table.cpp; 0x14578, 0x14020 up to 11-04)
 
 bool IsWaypointMarker(const uint8_t* m) {
+    if (!M.waypoint) return false;
     auto* g = static_cast<uint8_t*>(GetUiG());
     auto* ui = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
     if (!m || !ui || !*reinterpret_cast<void**>(ui)) return false;
@@ -2518,9 +2507,9 @@ void SetLocatorExclusions(uint8_t* client, uint8_t* mapState) {
     g_locatorKeepTick = GetTickCount64();
     float zoom = 0.0f, ox = 0.0f, oy = 0.0f, worldH = 0.0f;
     if (!client || !LevelMapView(mapState, zoom, ox, oy, worldH)) return;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
+    uint8_t* players = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t count = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     if (!players || count > 64) return;
     size_t n = 0;
     for (uint64_t i = 0; i < count && n < std::size(g_locators); ++i) {
@@ -3224,7 +3213,7 @@ void ApplyFilterChange(uint8_t* client, uint32_t typeHash, bool enable) {
         return;
     }
     uint8_t disableFlag = enable ? 0 : 1;
-    void* mgr = client ? *reinterpret_cast<void**>(client + 0x469e00) : nullptr;
+    void* mgr = client && M.quests ? *reinterpret_cast<void**>(client + M.questManager) : nullptr;
     if (g_applyTypeFilterDirect && mgr) {
         g_applyTypeFilterDirect(mgr, typeHash, disableFlag);
     } else if (g_setTypeFilter && GetUiG()) {
@@ -3254,8 +3243,8 @@ void SetSingleFilterState(uint8_t* client, uint8_t* mapState, uint32_t typeHash,
         g_oreEnabled[OreIndexOf(typeHash)] = enable;
         SaveMinimapConfig();
     } else {
-        auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-        size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+        auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+        size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
         for (size_t i = 0; i < count; ++i) {
             if (entries[i].typeHash == typeHash) {
                 entries[i].enabled = enable ? 1 : 0;
@@ -3298,8 +3287,8 @@ void SetCategoryFilterState(uint8_t* client, uint8_t* mapState, uint8_t category
         }
     }
     if (anyResource) SaveMinimapConfig();
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     for (size_t i = 0; i < count; ++i) {
         if (FilterCategory(entries[i]) == category) {
             entries[i].enabled = enable ? 1 : 0;
@@ -3328,8 +3317,8 @@ void SetAllFiltersState(uint8_t* client, uint8_t* mapState, bool enable, bool pa
         if (open(OreHash(o), kOreCategory[o])) g_oreEnabled[o] = enable;
     }
     SaveMinimapConfig();
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     for (size_t i = 0; i < count; ++i) {
         if (!open(entries[i].typeHash, FilterCategory(entries[i]))) continue;
         entries[i].enabled = enable ? 1 : 0;
@@ -3346,8 +3335,8 @@ void SetAllFiltersState(uint8_t* client, uint8_t* mapState, bool enable, bool pa
 // game keeps; called once the world is up.
 void SyncLinkedResourceRows(uint8_t* client) {
     if (!client) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     if (count == 0) return;
     for (const auto& grp : kCategoryGroups) {
         for (size_t r = 0; r < grp.rowCount; ++r) {
@@ -3380,8 +3369,8 @@ FilterSnapshot TakeFilterSnapshot(uint8_t* client) {
     s.states.emplace_back(kTownPortalTypeHash, g_townPortalsEnabled);
     s.states.emplace_back(kSpoilsTypeHash, g_spoilsEnabled);
     for (size_t o = 0; o < kOreCount; ++o) s.states.emplace_back(OreHash(o), g_oreEnabled[o]);
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     for (size_t i = 0; i < count; ++i) s.states.emplace_back(entries[i].typeHash, entries[i].enabled != 0);
     return s;
 }
@@ -3398,7 +3387,7 @@ bool SameFilterRows(const FilterSnapshot& a, const FilterSnapshot& b) {
 void RestoreFilterSnapshot(uint8_t* client, uint8_t* mapState, const FilterSnapshot& s) {
     const FilterSnapshot now = TakeFilterSnapshot(client);
     if (!SameFilterRows(now, s)) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
     const size_t fixed = 6 + kOreCount;
     for (size_t i = 0; i < s.states.size(); ++i) {
         const auto [hash, on] = s.states[i];
@@ -3744,7 +3733,7 @@ uint8_t SnapshotRowCategory(uint8_t* client, size_t i) {
     if (i == 3) return 0;          // other players
     if (i == 4) return 1;          // Town Portals
     if (i < 6 + kOreCount) return kOreCategory[i - 6];
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
     return FilterCategory(entries[i - 6 - kOreCount]);
 }
 
@@ -4012,7 +4001,7 @@ const void* GetIconRefForType(uint8_t* client, uint32_t typeHash) {
         }
     }
     if (!client || !g_getMarkerType) return nullptr;
-    void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
+    void* mgr = M.quests ? *reinterpret_cast<void**>(client + M.questManager) : nullptr;
     if (!mgr) return nullptr;
     if (typeHash == kCompletedQuestTypeHash) {
         if (uint8_t* sqType = g_getMarkerType(0xc52e92e5u, mgr)) {
@@ -4127,8 +4116,8 @@ size_t CollectActiveBuildZones(uint8_t* client, BuildZoneBox* outZones, size_t m
     }
     if (count == 0) {
         // Fallback: check Flame Altar markers in arr0 with standard 40m radius (80m x 80m x 80m)
-        uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
-        uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
+        uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
+        uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
         if (arrBase && arrCount > 0 && arrCount <= 10000) {
             for (uint64_t i = 0; i < arrCount && count < maxZones; ++i) {
                 uint8_t* m = arrBase + i * 0xA0;
@@ -4192,7 +4181,8 @@ double g_lootLeftDaySec = -1.0, g_lootJoinDaySec = -1.0, g_lootDaySec = -1.0;
 // The game's time of day in this world, in seconds into its day (it runs about 32 times real time).
 // (its daytime system: UI client +0x46a600, GameClient +0x46a7f0; +0x466ff0 before the 2026-12-01 patch)
 bool WorldTimeOfDaySec(uint8_t* client, double& outSec) {
-    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
+    if (!M.time) return false;
+    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + M.daytime);
     if (!daytime) return false;
     constexpr int64_t kDayNanoseconds = 86400000000000LL;
     const int64_t ns = *reinterpret_cast<int64_t*>(daytime + 0x48);
@@ -4213,8 +4203,8 @@ std::string GetLootedChestsPath() {
 
 void CollectAltarPositions(uint8_t* client, std::vector<std::pair<int32_t, int32_t>>& out) {
     out.clear();
-    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
-    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
+    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
+    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
     if (!arrBase || arrCount == 0 || arrCount > 10000) return;
     for (uint64_t i = 0; i < arrCount; ++i) {
         uint8_t* m = arrBase + i * 0xA0;
@@ -4564,10 +4554,12 @@ using ChatAppendFn = uint8_t* (*)(uint8_t* result, void* store, uint8_t type, ui
                                   uint32_t c, uint64_t account, uint64_t* time);
 SendCommandFn g_sendCommand = nullptr;
 // The game's UI command ids (UiDispatch). The 2026-12-01 patch inserted 4 commands at 0x12, so every id from 0x12 up
-// grew by 4 (chat 0x74 -> 0x78, waypoint 0x42 -> 0x46, custom pin 0x43 -> 0x47, ping 0x47 -> 0x4b). The dispatcher's
-// command count (cmp eax, count at UiDispatch + 0x20) names the table; commands are sent only for the one known here.
-constexpr uint8_t kCmdChat = 0x78, kCmdWaypoint = 0x46, kCmdCustomPin = 0x47, kCmdPing = 0x4b;
-constexpr uint32_t kUiCommandCount = 0x9c; // 0x98 up to the 11-04 build
+// grew by 4 (chat 0x74 -> 0x78, waypoint 0x42 -> 0x46, custom pin 0x43 -> 0x47, ping 0x47 -> 0x4b). They are read from
+// the dispatcher's own cases at start (layout_table.cpp), so they follow such a change; 0 = not found, nothing is sent.
+const uint8_t& kCmdChat = M.cmdChat;
+const uint8_t& kCmdWaypoint = M.cmdWaypoint;
+const uint8_t& kCmdCustomPin = M.cmdCustomPin;
+const uint8_t& kCmdPing = M.cmdPing;
 ChatAppendFn g_origChatAppend = nullptr;
 std::atomic<void*> g_localChatStore{nullptr}; // the local client's chat store (game client + 0xf8)
 constexpr uint8_t kChestChatType = 255;
@@ -4887,7 +4879,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     if (interactDown && !g_interactKeyWasDown) {
         g_lootPendingChest = kTotalChestCount;
         if (uint8_t* clientWorld = GetClientWorld(client)) {
-            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+            int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + M.worldPlayerPos);
             int64_t rawY = *reinterpret_cast<int64_t*>(clientWorld + 0x2c70);
             int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
             if (rawX != 0 || rawZ != 0) {
@@ -4952,8 +4944,8 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
             players[numPlayers][1] = pz;
             ++numPlayers;
         }
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
-        const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
+        uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+        const uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
         for (uint64_t i = 0; playerArray && playerCount <= 64 && i < playerCount; ++i) {
             uint8_t* pl = playerArray + i * 0x240;
             const float ox = *reinterpret_cast<float*>(pl + 0x10), oz = *reinterpret_cast<float*>(pl + 0x18);
@@ -5134,7 +5126,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
     // We distribute only the currently enabled & visible chest markers across:
     // - arr2 (client + 0x3c2020, Hollow Halls array: 6 vanilla entries, 1024 capacity -> up to 1018 chest slots)
     // - arr1 (client + 0x399ff8, Custom Pins array: 0..10 vanilla entries, 1024 capacity -> remaining chest slots)
-    constexpr size_t kOffsets[2] = { 0x3c2020, 0x399ff8 };
+    const size_t kOffsets[2] = { M.markerArrays[2], M.markerArrays[1] };
     uint8_t* bases[2]{};
     uint64_t counts[2]{};
     uint64_t caps[2]{};
@@ -5230,7 +5222,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
 
 void RemoveChestsFromUiArrays(uint8_t* client) {
     if (!client) return;
-    constexpr size_t kOffsets[2] = { 0x3c2020, 0x399ff8 };
+    const size_t kOffsets[2] = { M.markerArrays[2], M.markerArrays[1] };
     for (int a = 0; a < 2; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kOffsets[a]);
         uint64_t count = *reinterpret_cast<uint64_t*>(client + kOffsets[a] + 8);
@@ -5345,7 +5337,7 @@ uint32_t QuestPinIdForPlaceInner(uint8_t* client, uint32_t placeId) {
     if (GetTickCount64() - built > 2000) {
         built = GetTickCount64();
         pins.clear();
-        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -5376,7 +5368,7 @@ bool HiddenPinOnQuestPlaceInner(uint8_t* client, uint32_t pinId, int32_t px, int
     if (GetTickCount64() - built > 2000) {
         built = GetTickCount64();
         places.clear();
-        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -5422,10 +5414,10 @@ uint32_t QuestPinIdForPlace(uint8_t* client, uint32_t placeId) {
 // Returns 1 found, 0 not found yet, -1 not a lore rumor id.
 // The lore item and entry that list a marker id (as LoreRumorFound walks them), or false
 bool FindLoreRumorEntry(uint8_t* client, uint32_t id08, uint8_t** itemOut, uint8_t** entryOut) {
-    if (!client || id08 == 0u) return false;
+    if (!client || id08 == 0u || !M.rumors) return false;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + M.loreCount);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + M.loreGroups);
         if (!g || groups > 64) return false;
         for (uint64_t gi = 0; gi < groups; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
@@ -5434,7 +5426,7 @@ bool FindLoreRumorEntry(uint8_t* client, uint32_t id08, uint8_t** itemOut, uint8
             if (!items || nItems > 4096) continue;
             for (uint64_t ii = 0; ii < nItems; ++ii) {
                 uint8_t* item = items + ii * 0x1748;
-                const uint8_t nEntries = item[0x171c];
+                const uint8_t nEntries = item[M.loreEntryCount];
                 for (uint8_t ei = 0; ei < nEntries; ++ei) {
                     uint8_t* entry = item + 0x58 + static_cast<size_t>(ei) * 0xb8;
                     const uint8_t nIds = entry[0x78];
@@ -5456,8 +5448,8 @@ bool LoreRumorLine(uint8_t* client, uint32_t id08, char* out, size_t cap) {
     uint8_t *item = nullptr, *entry = nullptr;
     if (!FindLoreRumorEntry(client, id08, &item, &entry)) return false;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + M.loreCount);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + M.loreGroups);
         for (uint64_t gi = 0; g && gi < groups && gi < 64; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
             uint8_t* items = *reinterpret_cast<uint8_t**>(grp + 0x18);
@@ -5497,10 +5489,10 @@ bool IsLoreRumorIdCached(uint32_t id08) {
     return yes;
 }
 int LoreRumorFoundUncached(uint8_t* client, uint32_t id08) {
-    if (!client || id08 == 0u) return -1;
+    if (!client || id08 == 0u || !M.rumors) return -1;
     __try {
-        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
-        uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
+        const uint64_t groups = *reinterpret_cast<uint64_t*>(client + M.loreCount);
+        uint8_t* g = *reinterpret_cast<uint8_t**>(client + M.loreGroups);
         if (!g || groups > 64) return -1;
         for (uint64_t gi = 0; gi < groups; ++gi) {
             uint8_t* grp = g + gi * 0x22f00;
@@ -5509,7 +5501,7 @@ int LoreRumorFoundUncached(uint8_t* client, uint32_t id08) {
             if (!items || nItems > 4096) continue;
             for (uint64_t ii = 0; ii < nItems; ++ii) {
                 uint8_t* item = items + ii * 0x1748;
-                const uint8_t nEntries = item[0x171c];
+                const uint8_t nEntries = item[M.loreEntryCount];
                 for (uint8_t ei = 0; ei < nEntries; ++ei) {
                     uint8_t* entry = item + 0x58 + static_cast<size_t>(ei) * 0xb8;
                     const uint8_t nIds = entry[0x78];
@@ -5697,8 +5689,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     }
     if (!client) return;
 
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     bool spireFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xa17072beu);
     bool fastTravelFilterOn = IsFilterEnabled(filterEntries, filterCount, 0x1095684eu);
     bool mainQuestFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xa7cadc08u);
@@ -5708,8 +5700,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     bool passageFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xdb17bf33u);
     const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
 
-    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + 0x371fd0);
-    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + 0x371fd8);
+    uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
+    uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
 
     struct SpirePos2D { int32_t x; int32_t z; };
     SpirePos2D discoveredSpires[32]{};
@@ -5895,7 +5887,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
             // Hidden: completed and discovered places too), no quest objective is on it, and this character doesn't
             // have the rumor's lore entry yet; none at all while the game's client +0x467881 switch is on. With the
             // "?" row off the place shows as itself (reported by GARONNN; checked against the game's code)
-            const bool gameRumorSwapOff = client[0x467881] != 0;
+            const bool gameRumorSwapOff = !M.rumors || client[M.rumorSwapOff] != 0;
             // (rowOn: the place's own row. Off, the "?" goes with the place, as on the game's own map: Ancient Vault
             // off hid the Sunken Ancient City's "?", 2026-11-14)
             auto isSubpinRumor = [&](bool rowOn) {
@@ -6094,7 +6086,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     DevPerf(PerfSyncLoop2, qLoop);
     // Count markers in the other 3 UI marker arrays:
     // +0x399ff8 (custom pins / waypoints), +0x3c2020 (Hollow Halls), +0x3ea048 (Player Graves)
-    constexpr size_t kExtraArrayOffsets[3] = { 0x399ff8, 0x3c2020, 0x3ea048 };
+    const size_t kExtraArrayOffsets[3] = { M.markerArrays[1], M.markerArrays[2], M.markerArrays[3] };
     // (no counts asked for, the sync before the game reads its markers: only the Hollow Halls' visibility, below)
     for (size_t a = 0; a < 3; ++a) {
         if (numQueries == 0 && a != 1) continue;
@@ -6129,9 +6121,9 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
 
     int otherPlayerCount = 0;
     if (numQueries > 0) {
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
-        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
-        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
+        uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+        uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
         if (playerArray && playerCount > 0 && playerCount <= 64) {
             for (uint64_t i = 0; i < playerCount; ++i) {
                 uint8_t* p = playerArray + i * 0x240;
@@ -6182,7 +6174,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     }
 
     if (dirty) {
-        ++(*reinterpret_cast<uint32_t*>(client + 0x371fcc));
+        ++(*reinterpret_cast<uint32_t*>(client + M.markerVersion));
         if (mapState) {
             *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
             *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
@@ -7065,22 +7057,22 @@ void SetNativeFindTextFieldValue(uint8_t* dlg, const std::string& val) {
 bool ClearTextInputFlag() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    if (!owner || !*reinterpret_cast<void**>(owner) || !owner[0x303c8]) return false;
-    owner[0x303c8] = 0;
+    if (!M.typing || !owner || !*reinterpret_cast<void**>(owner) || !owner[M.textEdit]) return false;
+    owner[M.textEdit] = 0;
     return true;
 }
 
 void SetTextInputFlag() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    if (owner && *reinterpret_cast<void**>(owner)) owner[0x303c8] = 1;
+    if (M.typing && owner && *reinterpret_cast<void**>(owner)) owner[M.textEdit] = 1;
 }
 
 // True while one of the game's own text fields (a pin's name, ...) is being typed in.
 bool GameTextInputActive() {
     auto* g = static_cast<uint8_t*>(GetUiG());
     uint8_t* owner = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    return owner && *reinterpret_cast<void**>(owner) && owner[0x303c8];
+    return M.typing && owner && *reinterpret_cast<void**>(owner) && owner[M.textEdit];
 }
 // The play keys act: on the play screen (not a menu, the inventory, the map), nothing being typed (the game's chat or
 // a text field, the mod's search boxes), and no live view up (its keys are its own).
@@ -7341,8 +7333,8 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     g_findExactHidden = 0;
     if (!client) return;
 
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
 
     float refX = 5120.0f, refZ = 5120.0f;
     GetPlayerOrMapCenterWorldPos(mapState, refX, refZ);
@@ -7411,7 +7403,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     };
 
     // 1. Scan arr0, arr1, arr2, arr3 for all non-chest markers
-    constexpr size_t kArrayOffsets[4] = { 0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048 };
+    const size_t kArrayOffsets[4] = { M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3] };
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7562,9 +7554,9 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
 
     // 3. Scan Other Players in multiplayer from client + 0x467890
     {
-        uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
-        uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
-        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
+        uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+        uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+        uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
         if (playerArray && playerCount > 0 && playerCount <= 64) {
             for (uint64_t i = 0; i < playerCount; ++i) {
                 uint8_t* p = playerArray + i * 0x240;
@@ -7863,11 +7855,11 @@ void FocusMapOnWorldPositions(uint8_t* client, uint8_t* mapState, const std::vec
 
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
-            if (uint8_t* d0 = *pD0) {
+            if (uint8_t* d0 = M.recenter ? *pD0 : nullptr) {
                 // (the World Map tab builder's state: 0x140e0 / 0x31f38 before the 2026-12-01 patch, FUN_140c3b130 now)
-                d0[0x14638] = 0;
-                *reinterpret_cast<float*>(d0 + 0x324a8) = targetCanvasPos2D[0];
-                *reinterpret_cast<float*>(d0 + 0x324ac) = targetCanvasPos2D[1];
+                d0[M.recenterFlag] = 0;
+                *reinterpret_cast<float*>(d0 + M.recenterTarget) = targetCanvasPos2D[0];
+                *reinterpret_cast<float*>(d0 + (M.recenterTarget + 4)) = targetCanvasPos2D[1];
             }
         }
     }
@@ -7886,7 +7878,7 @@ bool MarkerHiddenOnMap(const uint8_t* m); // regions.inl
 // A quest / rumor pin (type 0xafce0c5f, search radius at +0x28) whose circle holds (wx, wz) while no other shown marker is
 // within reach of it: its spot (the smallest circle if several). False if none.
 bool RumorCircleAtInner(uint8_t* client, float wx, float wz, float reach, int32_t& outX, int32_t& outZ) {
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     float bestR = 1e9f;
     bool nearOther = false;
     for (size_t a = 0; a < 4; ++a) {
@@ -7923,15 +7915,15 @@ bool RumorCircleAt(uint8_t* client, float wx, float wz, float reach, int32_t& ou
 // (lore notes, ores, ...) aren't markers of the game's: knownRow is the one under the cursor.
 bool HideRowTargetAt(uint8_t* client, int32_t wx, int32_t wz, float maxDist, uint32_t knownRow, HideRowTarget& out,
                      bool gameFirst = false) {
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     // The game's markers are drawn over the mod's icons, so one near the spot wins over knownRow (small ore or chest
     // icons sit under an Ancient Spire: Alt + click on the spire went to their row, often already off)
     // (gameFirst: Alt + click; Ctrl + click marks the chest icon under the cursor)
     uint32_t h = gameFirst ? 0u : knownRow;
     if (!h) {
     float best = maxDist * maxDist;
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -7966,9 +7958,9 @@ bool HideRowTargetAt(uint8_t* client, int32_t wx, int32_t wz, float maxDist, uin
         }
     }
     // Other players: the client's player list (client + 0x467890, 0x240 apart, live position at +0x10)
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
-    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
+    uint8_t* players = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     if (g_otherPlayersEnabled && players && playerCount <= 64) {
         for (uint64_t i = 0; i < playerCount; ++i) {
             const uint8_t* p = players + i * 0x240;
@@ -8020,11 +8012,11 @@ void AnnounceMarkDone(const char* name, bool on);
 // or the map showed an empty spot. The game's marker nearest that centre within 12 m, a quest / rumor pin first
 // (filtered off ones too: their type at +0x30 is 0 then). False if nothing there or its row is already on.
 bool ShowJournalTargetRowInner(uint8_t* client, uint8_t* mapState, float wx, float wz) {
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     float best = 12.0f * 12.0f;
     uint32_t h = 0u;
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -8110,7 +8102,7 @@ bool ShowJournalTargetRow(uint8_t* client, uint8_t* mapState, float wx, float wz
 
 // The row name of the game's marker at exactly (x, z), for a place mark undone or redone
 const char* PlaceRowNameAt(uint8_t* client, int32_t x, int32_t z) {
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -8144,7 +8136,7 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32
     float best = maxDist * maxDist;
     const uint8_t* hit = nullptr;
     uint32_t hitRow = 0;
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -8254,11 +8246,11 @@ void CenterMapViewOnWorldPos(uint8_t* mapState, float playerX, float playerZ) {
 
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
-            if (uint8_t* d0 = *pD0) {
+            if (uint8_t* d0 = M.recenter ? *pD0 : nullptr) {
                 // (the World Map tab builder's state: 0x140e0 / 0x31f38 before the 2026-12-01 patch, FUN_140c3b130 now)
-                d0[0x14638] = 0;
-                *reinterpret_cast<float*>(d0 + 0x324a8) = targetCanvasPos2D[0];
-                *reinterpret_cast<float*>(d0 + 0x324ac) = targetCanvasPos2D[1];
+                d0[M.recenterFlag] = 0;
+                *reinterpret_cast<float*>(d0 + M.recenterTarget) = targetCanvasPos2D[0];
+                *reinterpret_cast<float*>(d0 + (M.recenterTarget + 4)) = targetCanvasPos2D[1];
             }
         }
     }
@@ -8326,7 +8318,7 @@ void LoadMinimapConfig();
 bool ReadGameMarkerTypeNameInner(uint32_t typeHash, char* out, size_t cap) {
     uint8_t* client = GetUiClient();
     if (!client || !g_getMarkerType || !g_locaIdToText) return false;
-    void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
+    void* mgr = M.quests ? *reinterpret_cast<void**>(client + M.questManager) : nullptr;
     if (!mgr) return false;
     const uint8_t* type = g_getMarkerType(typeHash, mgr);
     if (!type) return false;
@@ -8608,8 +8600,8 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     const bool flameOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x7b4c9e16u));
     const bool nightOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x6df85109u));
     constexpr float kIconHalf = 13.0f, kCheck = 14.0f;
@@ -8631,7 +8623,7 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     }
     // The places marked done by hand, where the map draws their marker (not the game's own completed ones: theirs is
     // drawn already)
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t arr = 0; arr < 4; ++arr) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[arr]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[arr] + 8);
@@ -8762,11 +8754,11 @@ void DrawGraveHeightsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clie
     if (!(zoom > 0.0f)) return;
     float playerY = 0.0f;
     if (!LocalPlayerY(client, playerY)) return;
-    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     if (!IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x1ad8f96eu))) return;
-    uint8_t* base = *reinterpret_cast<uint8_t**>(client + 0x3ea048);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x3ea048 + 8);
+    uint8_t* base = *reinterpret_cast<uint8_t**>(client + M.markerArrays[3]);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + M.markerArrays[3] + 8);
     if (!base || count == 0 || count > 10000) return;
     const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
                           *reinterpret_cast<float*>(mapView + 0x1d0);
@@ -8989,9 +8981,9 @@ int MapThinCell(float mapPx, float edgePx, float cell) {
 // Your position from the client's player list (client + 0x467890, 0x240 apart, live position at +0x10 / +0x18)
 bool LocalPlayerXZ(uint8_t* client, float& x, float& z) {
     if (!client) return false;
-    uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
-    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + 0x20);
+    uint8_t* players = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t count = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    const uint32_t localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     if (!players || count > 64) return false;
     for (uint64_t i = 0; i < count; ++i) {
         const uint8_t* p = players + i * 0x240;
@@ -9551,7 +9543,7 @@ std::string DungeonTitle(uint8_t* client, int d) {
     }
     if (cave) {
         const halls::Dungeon& g = halls::g_dungeons[d];
-        constexpr size_t kPlaceArrays[2] = {0x371fd0, 0x3c2020};
+        const size_t kPlaceArrays[2] = {M.markerArrays[0], M.markerArrays[2]};
         uint8_t* best = nullptr;
         float bestD = 150.0f;
         for (size_t a = 0; a < 2; ++a) {
@@ -9588,7 +9580,7 @@ std::string DungeonTitle(uint8_t* client, int d) {
         return name;
     }
     if (ex != 0.0f || ez != 0.0f) {
-        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         uint8_t* best = nullptr;
         float bestD = 150.0f;
         for (size_t a = 0; a < 4; ++a) {
@@ -9653,7 +9645,7 @@ std::string TowerTitle(uint8_t* client, int vault) {
     if (!client || vault < 0 || vault >= 6 || !g_getMarkerTitleText) return std::string();
     const int lang = static_cast<int>(umm_lang::Current());
     if (cacheLang[vault] == lang && !cache[vault].empty()) return cache[vault];
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     uint8_t* best = nullptr;
     float bestD = 30.0f;
     for (size_t a = 0; a < 4; ++a) {
@@ -12024,7 +12016,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (g_devNear[0] > 0.0f) { // dev: the markers projected within 60 UI px of a screen point
             float zz = 0, dox = 0, doy = 0, dwh = 0;
             if (LevelMapView(mapState, zz, dox, doy, dwh) && g_log) {
-                constexpr size_t kAO[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+                const size_t kAO[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
                 for (size_t a = 0; a < 4; ++a) {
                     uint8_t* base = *reinterpret_cast<uint8_t**>(client + kAO[a]);
                     const uint64_t n = *reinterpret_cast<uint64_t*>(client + kAO[a] + 8);
@@ -12557,7 +12549,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 else if (g_log && zoom > 0.0f) { // dev: what was near the click
                     const float wx = (mx - ox) / zoom, wz = worldH - (my - oy) / zoom;
                     float best = 1e12f; uint32_t bo = 0, b30 = 0; int bx = 0, bz = 0; int bh = 0;
-                    constexpr size_t kOff[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+                    const size_t kOff[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
                     for (size_t a = 0; a < 4; ++a) {
                         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kOff[a]);
                         const uint64_t n = *reinterpret_cast<uint64_t*>(client + kOff[a] + 8);
@@ -13207,8 +13199,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     }
                 }
 
-                auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-                size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+                auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+                size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
 
                 // The list scrolls under the title bar; a row is drawn (and clickable) only while fully inside it
                 const float contentTop = kTitleBarH + 6.0f + kActionRowH + kRegionRowH + kSearchRowH;
@@ -13285,7 +13277,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             catDragging = false;
                         } else if (released && catPressed == static_cast<int>(c) && !catDragging && hovCatToggle) {
                             SetCategoryFilterState(client, mapState, grp.category, !catOn);
-                            filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+                            filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
                         }
                     }
 
@@ -14198,7 +14190,7 @@ void RunQuestAt(uint8_t* client) {
     g_questAtPending = false;
     const float qx = g_questAt[0], qz = g_questAt[1];
     __try {
-            constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+            const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
             for (size_t a = 0; a < 4; ++a) {
                 uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
                 const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -14231,8 +14223,8 @@ void RunQuestAt(uint8_t* client) {
                         }
                         // the groups: their headers' game text, and which group and item this is
                         __try {
-                            const uint64_t groups = *reinterpret_cast<uint64_t*>(client + 0xb7318);
-                            uint8_t* g = *reinterpret_cast<uint8_t**>(client + 0xb7310);
+                            const uint64_t groups = *reinterpret_cast<uint64_t*>(client + M.loreCount);
+                            uint8_t* g = *reinterpret_cast<uint8_t**>(client + M.loreGroups);
                             for (uint64_t gi = 0; g && gi < groups && gi < 64; ++gi) {
                                 uint8_t* grp = g + gi * 0x22f00;
                                 uint8_t* items = *reinterpret_cast<uint8_t**>(grp + 0x18);
@@ -14945,9 +14937,9 @@ void SaveFilterLocks(uint8_t* knownClient) {
     // there (the dev bridge) kept its old locked state, which the next load put back: Dungeon Spoils off again,
     // 2026-11-29)
     uint8_t* client = knownClient ? knownClient : GetUiClient();
-    if (!client || *reinterpret_cast<uint8_t*>(client + 0x4121b0) == 0) return;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    if (!client || *reinterpret_cast<uint8_t*>(client + M.filterCount) == 0) return;
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     g_lockedStates.clear();
     for (const auto& grp : kCategoryGroups) {
         if (grp.category == 4 && IsCategoryLocked(4)) {
@@ -15064,7 +15056,7 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
     if (!client) return false;
     // 1. Primary live player world position from clientWorld (GetUiG() + 0x480af0)
     if (uint8_t* clientWorld = GetClientWorld(client)) {
-        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + 0x2c68);
+        int64_t rawX = *reinterpret_cast<int64_t*>(clientWorld + M.worldPlayerPos);
         int64_t rawZ = *reinterpret_cast<int64_t*>(clientWorld + 0x2c78);
         if (rawX != 0 || rawZ != 0) {
             float wx = static_cast<float>(static_cast<double>(rawX) * 2.3283064365386963e-10);
@@ -15080,8 +15072,8 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
     if (auto* g = static_cast<uint8_t*>(GetUiG())) {
         if (auto** pD0 = *reinterpret_cast<uint8_t***>(g + 0xd0)) {
             if (uint8_t* d0 = *pD0) {
-                int64_t rawPx = *reinterpret_cast<int64_t*>(d0 + 0x14588);
-                int64_t rawPz = *reinterpret_cast<int64_t*>(d0 + 0x14598);
+                int64_t rawPx = *reinterpret_cast<int64_t*>(d0 + M.uiPlayerPos);
+                int64_t rawPz = *reinterpret_cast<int64_t*>(d0 + M.uiPlayerPos2);
                 if (rawPx != 0 || rawPz != 0) {
                     float px = static_cast<float>(rawPx) / 65536.0f;
                     float pz = static_cast<float>(rawPz) / 65536.0f;
@@ -15095,8 +15087,8 @@ bool GetHudPlayerWorldPos(uint8_t* client, float& outX, float& outZ) {
         }
     }
     // 3. Fallback to client + 0x40 / +0x48 (world map local player float coords; +0x38 / +0x40 before the 2026-12-01 patch)
-    float cpx = *reinterpret_cast<float*>(client + 0x40);
-    float cpz = *reinterpret_cast<float*>(client + 0x48);
+    float cpx = *reinterpret_cast<float*>(client + M.uiPlayerFloatPos);
+    float cpz = *reinterpret_cast<float*>(client + M.uiPlayerFloatPos + 8);
     if (std::isfinite(cpx) && std::isfinite(cpz) &&
         cpx > 0.0f && cpx < 12000.0f && cpz > 0.0f && cpz < 12000.0f) {
         outX = cpx;
@@ -15361,7 +15353,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
     // the drawn surface, with its own icon (the game draws none in this view: its pins sit at flat-map spots). A slot's
     // type (+0x30) is what the mod's sync left it showing as (0: its filter row is off).
     {
-        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         int drawn = 0;
         for (const size_t off : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
@@ -15530,7 +15522,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         const float yaw = halls::spin::g_cam.yaw, tilt = std::max(0.3f, std::sin(halls::spin::g_cam.pitch));
         float dirX = faceX * std::cos(yaw) - faceZ * std::sin(yaw), dirZ = (faceX * std::sin(yaw) + faceZ * std::cos(yaw)) * tilt;
         if (const float len = std::hypot(dirX, dirZ); len > 0.001f) dirX /= len, dirZ /= len;
-        const uint32_t own = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x20));
+        const uint32_t own = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + M.uiPlayerId));
         float ground = py;
         const bool hasGround = halls::spin::SurfaceY(px, pz, ground);
         // (as halls::PlayerOnShownFloor)
@@ -15583,9 +15575,9 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float top = rootRect[1] + 114.0f;
     constexpr float kScale = 1.25f;
-    uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
-    const uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
-    const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
+    uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     static minimap_players::Roster roster;
     uint8_t localHidden = 0; // p[0x207]: in a hidden place (the Hollow Halls); the players in there with you
     uint32_t activeIds[64]{};
@@ -15723,19 +15715,17 @@ int GetActivePlayerWeather(uint8_t* client, float /*playerX*/, float /*playerZ*/
     static bool resolved = false;
     if (!resolved) {
         resolved = true;
-        weatherAt = reinterpret_cast<WeatherAtFn>(FindUnique(
-            "48 8B C4 48 89 58 18 48 89 48 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 20 01 00 00 "
-            "0F 29 70 B8 4D 8B E8 44 8B 42 0C"));
+        weatherAt = M.weatherOn ? reinterpret_cast<WeatherAtFn>(M.weatherAt) : nullptr; // (layout_table.cpp)
         if (g_log) g_log("Minimap weather: %s", weatherAt ? "the game's weather-at-position found" : "weather-at-position not found, weather stays Clear");
     }
     if (!client || !weatherAt) return 0;
     __try {
-        uint8_t* weatherSys = *reinterpret_cast<uint8_t**>(client + 0x46a5f8);
+        uint8_t* weatherSys = *reinterpret_cast<uint8_t**>(client + M.weather);
         uint8_t* clientWorld = GetClientWorld(client);
         if (!weatherSys || !clientWorld) return 0;
         int64_t nowNs = 0;
         if (!WeatherClockNs(weatherSys, nowNs)) return 0;
-        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + 0x2c68); // x, y, z (32.32); 0x2c18 before the 2026-12-01 patch
+        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + M.worldPlayerPos); // x, y, z (32.32); 0x2c18 before the 2026-12-01 patch
         float mix[4]{}; // clear, rain, snow, blizzard
         weatherAt(mix, weatherSys, pos, nowNs);
         // 1 rain, 2 storm (the game's blizzard), 3 snow
@@ -16003,7 +15993,7 @@ void FormatInGameTimeOfDay(uint8_t* client, float playerX, float playerZ,
     std::snprintf(outText, outCap, "12:00 PM  -  Day");
     if (!client) return;
 
-    uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
+    uint8_t* daytime = M.time ? *reinterpret_cast<uint8_t**>(client + M.daytime) : nullptr;
     if (!daytime) return;
 
     constexpr int64_t kDayNanoseconds = 86400000000000LL;
@@ -17051,10 +17041,10 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         // ------------------------------------------------------------------------
         // 2. Collect & Draw Real World Map Markers (Synced with Big Map Filters)
         // ------------------------------------------------------------------------
-        void* mgr = *reinterpret_cast<void**>(client + 0x469e00);
-        auto* filterEntries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-        size_t filterCount = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
-        const bool hideClearedOnBigMap = (client[0x467881] != 0);
+        void* mgr = M.quests ? *reinterpret_cast<void**>(client + M.questManager) : nullptr;
+        auto* filterEntries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+        size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
+        const bool hideClearedOnBigMap = M.rumors && client[M.rumorSwapOff] != 0;
         const float customScale = kMarkerScaleLevels[g_customMarkerScaleIdx];
         // Vanilla Minimap: the game's markers as its World Map shows them (every pin it has, no Completed Places: Hide)
         const bool vanillaData = VanillaMinimapData();
@@ -17066,7 +17056,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         std::vector<MinimapMarkerDraw> drawList;
         drawList.reserve(96);
 
-        constexpr size_t kMarkerArrays[4] = { 0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048 };
+        const size_t kMarkerArrays[4] = { M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3] };
         const float iconPad = 10.0f * btnScale;
 
         float graveY = 0.0f;
@@ -17503,9 +17493,9 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         // Draw other players in multiplayer from client + 0x467890 (count at +0x467898, stride 0x240); the game's
         // World Map always shows them
         if (g_otherPlayersEnabled || vanillaData) {
-            uint8_t* playerArray = *reinterpret_cast<uint8_t**>(client + 0x467890);
-            uint64_t playerCount = *reinterpret_cast<uint64_t*>(client + 0x467898);
-            uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + 0x20);
+            uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+            uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+            uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
             static minimap_players::Roster roster;
             // p[0x207] is set for players in a hidden place, such as the Hollow Halls (the game moves them to their own
             // part of the world, top left). Show the players on the same side of it as you: everyone outside, or the
@@ -17615,13 +17605,13 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
 
         // Also draw active multiplayer map pings if present (*(g + 0xd0) + 0x15688, count at +0x16088)
         if (auto* g = static_cast<uint8_t*>(GetUiG())) {
-            if (uint8_t* d0 = *reinterpret_cast<uint8_t**>(g + 0xd0)) {
-                uint8_t pingCount = d0[0x16088];
+            if (uint8_t* d0 = M.pingsOn ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr) {
+                uint8_t pingCount = d0[M.pingCount];
                 if (pingCount > 0 && pingCount <= 16) {
                     const void* pingIcon = GetIconRefForType(client, 0x83405288u);
                     if (!pingIcon) pingIcon = GetIconRefForType(client, 0x26d18a06u);
                     for (uint8_t p = 0; p < pingCount; ++p) {
-                        uint8_t* pm = d0 + 0x15688 + static_cast<size_t>(p) * 0xA0;
+                        uint8_t* pm = d0 + M.pings + static_cast<size_t>(p) * 0xA0;
                         float ox = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x14)) +
                                    static_cast<float>(*reinterpret_cast<uint16_t*>(pm + 0x10)) / 65536.0f;
                         float oz = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x24)) +
@@ -17652,7 +17642,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         s_wpOnEdge = false;
         if (auto* g = static_cast<uint8_t*>(GetUiG())) {
             uint8_t* d0 = *reinterpret_cast<uint8_t**>(g + 0xd0);
-            if (d0 && *reinterpret_cast<void**>(d0)) {
+            if (M.waypoint && d0 && *reinterpret_cast<void**>(d0)) {
                 const uint8_t* wp = d0 + kWaypointSlotOffset;
                 const int64_t rawX = *reinterpret_cast<const int64_t*>(wp + 0x10), rawZ = *reinterpret_cast<const int64_t*>(wp + 0x20);
                 if (rawX != 0 || rawZ != 0) {
@@ -17687,8 +17677,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         static const void* s_qIcon = nullptr;
         s_qOnEdge = false;
         {
-            const uint32_t tracked = *reinterpret_cast<const uint32_t*>(client + 0x371f98); // 0x36e9c8 before 2026-12-01
-            void* qmgr = *reinterpret_cast<void**>(client + 0x469e00);
+            const uint32_t tracked = M.quests ? *reinterpret_cast<const uint32_t*>(client + M.trackedQuest) : 0; // 0x36e9c8 before 2026-12-01
+            void* qmgr = M.quests ? *reinterpret_cast<void**>(client + M.questManager) : nullptr;
             // Its markers' spots, gathered once a second (a quest lookup per marker is too much for every pass)
             static std::vector<std::pair<float, float>> s_spots;
             static uint32_t s_spotsFor = 0, s_spotsHash = 0;
@@ -17708,7 +17698,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         if (q == tq || *reinterpret_cast<const uint32_t*>(q) == tracked) return true;
                         return tqObj && tqObjN < 256 && q >= tqObj && q < tqObj + tqObjN * 0x50;
                     };
-                    constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048}; // (QuestPinIdForPlaceInner's)
+                    const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]}; // (QuestPinIdForPlaceInner's)
                     for (size_t a = 0; a < 4; ++a) {
                         uint8_t* const arrA = *reinterpret_cast<uint8_t**>(client + kArrays[a]);
                         const uint64_t cntA = *reinterpret_cast<const uint64_t*>(client + kArrays[a] + 8);
@@ -17760,7 +17750,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         MmRotate(faceDirX, faceDirZ);
 
         // Your own colour, as every other player sees you (see minimap_players::ColorFor).
-        const uint32_t ownColor = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + 0x20));
+        const uint32_t ownColor = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + M.uiPlayerId));
         DrawPlayerTriangle(anchor.raw, vcx, vcy, faceDirX, faceDirZ, btnScale, ownColor, ownColor, 1.0f);
 
         if (thinBorder) {
@@ -19008,10 +18998,11 @@ constexpr float kGameNear = 0.01f;
 uint8_t* g_client = nullptr;
 bool g_clientNearSet = false;
 void SetClientNear(uint8_t* client, bool on) {
+    if (!M.clip) return;
     __try {
         float nearNow = 0.0f, farNow = 0.0f;
-        std::memcpy(&nearNow, client + 0x46a8f0, sizeof(nearNow));
-        std::memcpy(&farNow, client + 0x46a8f4, sizeof(farNow));
+        std::memcpy(&nearNow, client + M.nearFar, sizeof(nearNow));
+        std::memcpy(&farNow, client + (M.nearFar + 4), sizeof(farNow));
         g_nearSeen = nearNow;
         if (farNow != 10000.0f) return; // (not the layout this was read from: left alone)
         if (on && g_cutMode == 1 && g_trueNear && !g_leaving.load()) {
@@ -19020,7 +19011,7 @@ void SetClientNear(uint8_t* client, bool on) {
             if (n != nearNow) {
                 g_trueNearGiven[1].store(g_trueNearGiven[0].load());
                 g_trueNearGiven[0].store(n);
-                std::memcpy(client + 0x46a8f0, &n, sizeof(n));
+                std::memcpy(client + M.nearFar, &n, sizeof(n));
                 ++g_nearWrites;
             }
             g_clientNearSet = n != kGameNear;
@@ -19043,11 +19034,11 @@ void SetClientNear(uint8_t* client, bool on) {
                 if (g_cutStyle == 1) cut = std::max(1.5f, 2.6f * s);
             }
             const float n = std::max(kGameNear, g_dist - cut);
-            std::memcpy(client + 0x46a8f0, &n, sizeof(n));
+            std::memcpy(client + M.nearFar, &n, sizeof(n));
             g_clientNearSet = true;
             ++g_nearWrites;
         } else if (g_clientNearSet) {
-            std::memcpy(client + 0x46a8f0, &kGameNear, sizeof(kGameNear));
+            std::memcpy(client + M.nearFar, &kGameNear, sizeof(kGameNear));
             g_clientNearSet = false;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -19065,7 +19056,8 @@ void SetClientNear(uint8_t* client, bool on) {
 // pc::machine::GraphicsSettings lost a field (nvidiaReflexDefaultOff), so renderPreferences moved 0x90 -> 0x8c and
 // brightness +0xd4 -> +0xd0 (assuming the machine settings still start at +0x38). machine::Settings shrank by 4 too, so
 // +0x2a8 (the user settings after it) is unproven on this build: the byte checks below keep a wrong layout untouched.
-constexpr size_t kUiSettings = 0x34330, kBrightness = 0xd0;
+const size_t& kUiSettings = M.settings; // (layout_table.cpp)
+constexpr size_t kBrightness = 0xd0;
 int g_barKept = -1; // the action bar's own setting while the view holds it at "never" (-1: not held)
 // Set as this generation of the mod is about to go: nothing of the game's is held from then on. (Leave() runs beside
 // the UI thread: without this the view's own frame took the action bar again right after Leave had put it back, and the
@@ -19074,7 +19066,7 @@ bool g_hideBar = true;
 void SetBar(bool on) {
     __try {
         uint8_t* ui = UiState();
-        if (!ui || *reinterpret_cast<uint64_t*>(ui + 0x340e8) == 0) return;
+        if (!M.hud || !ui || *reinterpret_cast<uint64_t*>(ui + M.settingsValid) == 0) return;
         uint8_t* gp = ui + kUiSettings + 0x2a8;
         if (gp[0x28] > 1 || gp[0x29] > 2 || gp[0x2a] > 2 || gp[0x2b] > 2) return; // (not the layout this was read from)
         if (on && g_hideBar && !g_leaving.load()) {
@@ -19091,7 +19083,7 @@ void SetBar(bool on) {
 void BarFix(int v) {
     __try {
         uint8_t* ui = UiState();
-        if (ui && *reinterpret_cast<uint64_t*>(ui + 0x340e8) != 0 && v >= 0 && v <= 2) ui[kUiSettings + 0x2a8 + 0x2a] = static_cast<uint8_t>(v);
+        if (M.hud && ui && *reinterpret_cast<uint64_t*>(ui + M.settingsValid) != 0 && v >= 0 && v <= 2) ui[kUiSettings + 0x2a8 + 0x2a] = static_cast<uint8_t>(v);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -19104,7 +19096,7 @@ bool g_brightHeld = false;
 void SetBright(bool on) {
     __try {
         uint8_t* ui = UiState();
-        if (!ui || *reinterpret_cast<uint64_t*>(ui + 0x340e8) == 0) return;
+        if (!M.hud || !ui || *reinterpret_cast<uint64_t*>(ui + M.settingsValid) == 0) return;
         float* b = reinterpret_cast<float*>(ui + kUiSettings + kBrightness);
         if (on && g_bright != 0.0f && g_cutMode != 0 && !g_leaving.load()) {
             if (!g_brightHeld) {
@@ -19824,8 +19816,8 @@ float g_dayLight = 0.0f, g_lightDay = 700.0f; // (as by night: with the lights r
 double g_daySecSeen = -1.0;
 bool DaySeconds(uint8_t* client, double& sec) {
     __try {
-        if (!client) return false;
-        uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + 0x46a600);
+        if (!client || !M.time) return false;
+        uint8_t* daytime = *reinterpret_cast<uint8_t**>(client + M.daytime);
         if (!daytime) return false;
         constexpr int64_t kDay = 86400000000000LL;
         const int64_t ns = *reinterpret_cast<int64_t*>(daytime + 0x48);
@@ -20712,7 +20704,7 @@ float g_pickAt[3] = {};
 // table at +0x1bf8 and their count at +0x1c00), as Auto Loot's window.cpp TerrainWorld.
 void* LiveTerrain(uint8_t* gameClient) {
     __try {
-        uint8_t* world = gameClient ? *reinterpret_cast<uint8_t**>(gameClient + 0x480af0) : nullptr;
+        uint8_t* world = gameClient ? *reinterpret_cast<uint8_t**>(gameClient + (M.clientWorld + 0x1f0)) : nullptr;
         uint8_t* ecs = world ? *reinterpret_cast<uint8_t**>(world + 8) : nullptr;
         uint8_t* terrain = ecs ? *reinterpret_cast<uint8_t**>(ecs + 0xe17e38) : nullptr;
         if (!terrain || !*reinterpret_cast<void**>(terrain + 0x1bf8)) return nullptr;
@@ -20725,8 +20717,7 @@ void* LiveTerrain(uint8_t* gameClient) {
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met) {
     if (!g_terrainRayTried) {
         g_terrainRayTried = true;
-        g_terrainRay = reinterpret_cast<TerrainRayFn>(
-            FindUnique("48 8B C4 48 89 50 10 55 53 57 41 54 48 8D A8 58 FF FF FF 48 81 EC 88 01 00 00 41 0F 28 08 48 8B F9"));
+        g_terrainRay = M.liveRay ? reinterpret_cast<TerrainRayFn>(M.terrainRay) : nullptr; // (layout_table.cpp)
         if (g_log) g_log("Live view: the game's voxel ray %s", g_terrainRay ? "found" : "not found (the ground marker lies at the floor's height)");
     }
     g_pickState = 1;
@@ -21140,7 +21131,7 @@ void DrawInner(uint8_t* client, void* w) {
         }
         return false;
     };
-    constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     int drawn = 0;
     for (const size_t off : kArrays) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
@@ -21732,7 +21723,7 @@ void RefreshMapMarkers() {
 
 void RestoreGameMarkerArrays(uint8_t* client) {
     __try {
-        constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         for (size_t at : kArrays) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + at);
             uint64_t& count = *reinterpret_cast<uint64_t*>(client + at + 8);
@@ -21962,7 +21953,7 @@ bool IsBlankedMore(const uint8_t* m) {
 void BlankSameIdMarkers(uint8_t* client, const uint8_t* pin, uint32_t id) {
     g_blankedMoreCount = 0;
     if (!client || !id) return;
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4 && g_blankedMoreCount < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -22217,7 +22208,7 @@ void PickQuestPinUnderCursor() {
     if (!client || !mapState || !g_mapCursorIn || !LevelMapView(mapState, zoom, ox, oy, worldH)) return;
     constexpr float kHalf = 60.0f; // (a hovered "!" is drawn about twice its size: its whole diamond)
     float best = kHalf * kHalf;
-    constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
     for (size_t a = 0; a < 4; ++a) {
         uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
         const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -22271,30 +22262,6 @@ uint8_t g_menuNoAction = 0x5e, g_menuRemoveMarker = 0;
 // offers Remove Marker when it has one and its byte +0x19 is set ("test rax, rax; je; cmp [rax+19h], r8; je"); the
 // next action it loads is Remove Marker. Both builds checked: 11-04 "mov dl, 4Bh; call makeEntry", 12-01 makeEntry
 // inlined, "mov cl, 4Eh; ... mov word [rbp+x], 14Eh" (the first two entries load 0x4f/0x53 there, the same way).
-uint8_t ReadMenuRemoveAction(const uint8_t* builder) {
-    uint8_t code[0x400]{};
-    if (!builder) return 0;
-    ReadCode(builder, code, sizeof(code));
-    for (size_t i = 0; i + 12 < sizeof(code); ++i) {
-        // test rax, rax; je short; [REX] cmp byte [rax+19h], r8; je short
-        if (!(code[i] == 0x48 && code[i + 1] == 0x85 && code[i + 2] == 0xC0 && code[i + 3] == 0x74)) continue;
-        size_t k = i + 5;
-        if (code[k] == 0x40 || code[k] == 0x41 || code[k] == 0x44) ++k;
-        if (!(code[k] == 0x38 && (code[k + 1] & 0xC7) == 0x40 && code[k + 2] == 0x19 && code[k + 3] == 0x74)) continue;
-        for (size_t a = k + 5; a + 26 < sizeof(code) && a < k + 0x80; ++a) {
-            const uint8_t action = code[a + 1];
-            if (code[a] == 0xB2 && code[a + 2] == 0xE8) return action; // mov dl, X; call makeEntry
-            if (code[a] != 0xB1) continue;                             // mov cl, X; ... X written to the entry
-            for (size_t b = a + 2; b + 6 <= a + 26; ++b) {
-                if (code[b] == 0xC6 && code[b + 1] == 0x45 && code[b + 3] == action) return action;
-                if (code[b] == 0x66 && code[b + 1] == 0xC7 && code[b + 2] == 0x45 && code[b + 4] == action && code[b + 5] == 0x01)
-                    return action;
-            }
-        }
-        return 0;
-    }
-    return 0;
-}
 // The game puts Remove Marker on the mod's Gold / Silver Chest pins too (they sit in the marker arrays like a
 // custom pin), and a chest pin isn't the player's to remove (2026-11-12): taken off them
 using MarkerMenuBuildFn = void (*)(void* entries, void* mapState, void* marker);
@@ -22485,29 +22452,6 @@ void MenuWindowHook(uint8_t* window) {
 }
 // The list's add: the call in the menu builder to a function starting as kHead (it has a byte-identical twin elsewhere,
 // so not found by its bytes alone: Hollow Halls Progression's way)
-MenuEntryAddFn FindMenuAddEntry(const uint8_t* build) {
-    // "sub rsp, 28h; movzx eax, byte [rcx+count]": the count's place gives the list's layout (16 entries of count/16 bytes)
-    static const uint8_t kHead[] = {0x48, 0x83, 0xEC, 0x28, 0x0F, 0xB6, 0x81};
-    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
-    const uint8_t* end = image + nt->OptionalHeader.SizeOfImage;
-    for (size_t i = 0x20; build && i < 0x400; ++i) { // (past the prologue, which our own hook rewrites)
-        if (build[i] != 0xe8) continue;
-        int32_t rel = 0;
-        std::memcpy(&rel, build + i + 1, 4);
-        const uint8_t* target = build + i + 5 + rel;
-        if (target < image || target + sizeof(kHead) + 4 > end) continue;
-        if (std::memcmp(target, kHead, sizeof(kHead)) != 0) continue;
-        uint32_t count = 0;
-        std::memcpy(&count, target + sizeof(kHead), 4);
-        if (count % 16 || count / 16 < 0x40 || count / 16 > 0x80) continue;
-        g_menuEntryCount = count;
-        g_menuEntrySize = count / 16;
-        return reinterpret_cast<MenuEntryAddFn>(const_cast<uint8_t*>(target));
-    }
-    return nullptr;
-}
-
 void MarkerMenuBuildHook(void* entries, void* mapState, void* marker) {
     greeneye::Lease lease;
     // The menu (c2fb40: this builder, then the header's text d1df80) runs before the map draw's sync each frame, when
@@ -23138,8 +23082,8 @@ bool HoveredMarkerFilteredOut(const void* m) {
     if (orig == 0u || orig == 0xafce0c5fu || *reinterpret_cast<const uint32_t*>(mm + 0x30) == 0xafce0c5fu) return false;
     uint8_t* client = GetUiClient();
     if (!client) return false;
-    auto* entries = reinterpret_cast<FilterEntry*>(client + 0x412070);
-    const size_t count = *reinterpret_cast<uint8_t*>(client + 0x4121b0);
+    auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
+    const size_t count = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     return count && !IsFilterEnabled(entries, count, NormalizeFilterTypeHash(orig));
 }
 
@@ -23454,7 +23398,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         if (sscanf_s(value, "%f,%f", &qx, &qz) == 2) g_questAt[0] = qx, g_questAt[1] = qz, g_questAtPending = true;
     } else if (std::strcmp(action, "rumors") == 0 && client) {
         // dev: the markers shown as a quest / rumor "?" (type afce0c5f), their whole 0xA0 bytes as u32 words
-        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         int shown = 0;
         for (size_t a = 0; a < 4 && shown < 12; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
@@ -23476,7 +23420,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         }
     } else if (std::strcmp(action, "spires") == 0 && client) {
         // dev: every spire marker (and its twin) in the log: where, the type drawn, the flags the Alt + click lookup reads
-        constexpr size_t kArrayOffsets[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+        const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
         for (size_t a = 0; a < 4; ++a) {
             uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
             const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
@@ -23647,7 +23591,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         // dev: "x z": the game's pins within 60 m and the dungeon each opens (DungeonOfMarker), in the log
         float qx = 0.0f, qz = 0.0f;
         if (sscanf_s(value, "%f %f", &qx, &qz) == 2) {
-            constexpr size_t kArrays[4] = {0x371fd0, 0x399ff8, 0x3c2020, 0x3ea048};
+            const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
             for (const size_t off : kArrays) {
                 uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
                 const uint64_t count = *reinterpret_cast<uint64_t*>(client + off + 8);
@@ -23937,80 +23881,78 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 bool InstallMapKeyPanelHook(LogFn logger) {
     g_log = logger;
     if (g_hookInstalled) return true;
+    ResolveLayout(logger);
     ResolveUiBundle();
     icon_guard::Load();
     if (!hdpool::Init() && g_log) g_log("Hollow Halls: reusable GPU images unavailable; plain maps");
     g_hintCountAt = ResolveHintCountAt();
 
-    uint8_t* fnBeginWidget = FindUnique("40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9 45 33 C0");
-    uint8_t* fnEndWidgetTail = FindUnique("80 79 20 00 48 8B D9 74 6A 48");
-    uint8_t* fnSetSize = FindUnique("48 89 54 24 08 0F 57 C0 F3 0F 10 54 24 08");
-    uint8_t* fnUiCtx = FindUnique("48 8B 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 4C 8B 41 28");
-    uint8_t* fnImageTail = FindUnique("41 0F 10 10 33 C0 C7 44 24 30 97 69 E8 F9 48 89 44 24 34 48 8B D9 49 8B 48 08 48 8B FA 89 44 24 3C 66 48 0F 7E D0 48 0B C8 0F 10 44 24 30 0F 11 54 24 40 0F 11 44 24 50 75 ?? 48 83 C3 10 EB ?? 48 8B 43 10 48 8D 54 24 40 48 83 C3 10 45 33 C0");
-    uint8_t* fnDrawImage = FindUnique("4D 8B 09 45 8B 00 E9 ?? ?? ?? ?? CC");
-    uint8_t* fnBeginLabel = FindUnique("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC 50 48 8B DA 41 0F B6 F9");
-    uint8_t* fnEndLabel = FindUnique("40 55 56 57 48 8D 6C 24 B9 48 81 EC F0 00 00 00 0F 29 BC 24 B0 00 00 00");
-    uint8_t* fnBeginLayer = FindUnique("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 50 48 8B 05 ?? ?? ?? ?? 45 8B D9 44 8B 8C 24 80 00 00 00 41 0F B6 D8");
-    uint8_t* fnEndLayer = FindUnique("40 53 48 83 EC 20 48 89 74 24 38 48 8B D9 48 8B 35 ?? ?? ?? ?? 48 89 7C 24 40 48 8B 79 10 48 8B 09 E8");
-    uint8_t* fnNamedWidget = FindUnique("48 89 5C 24 08 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B F9 48 8B DA 45 33 C0 48 8B 52 10 48 8B 48 18 48 89 0F 48 C7 47");
-    uint8_t* fnOpaque = FindUnique("40 53 48 83 EC 20 F3 0F 10 0D ?? ?? ?? ?? 48 8B D9 48 8B 49 08 0F 28 C1 0F 14 C1 66 48 0F 7E C2 E8");
-    // drawMapFilterMenu, worldMapInput and doPlayStateUi are matched behind their prologues (the
-    // bytes a hook replaces), so they are found whichever mod hooked them first.
-    uint8_t* fnDrawMapFilterMenuTail = FindUnique("48 81 EC ?? ?? 00 00 0F 29 70 ?? 4C 8B F9 48 8B 0D");
-    uint8_t* fnWorldMapInputTail = FindUnique("48 8D AC 24 ?? F8 FF FF 48 81 EC ?? ?? 00 00 48 8B 05 ?? ?? ?? ?? 4C 8B ?? 4C 8B ?? 08 33 C9");
-    uint8_t* fnUpdateMapViewport = FindUnique("48 8B C4 48 89 58 20 55 56 57 41 56 41 57 48 8D 68 98 48 81 EC 40 01 00 00");
-    // SetTypeFilter enqueues UI command 0x48 (0x44 up to the 11-04 build: the 2026-12-01 patch inserted 4 commands at
-    // 0x12). Five other senders share its code byte for byte, so the command id is what tells them apart.
-    uint8_t* fnSetTypeFilterMid = FindUnique("8D 42 0C C6 06 48 89 47 40");
-    if (!fnSetTypeFilterMid) fnSetTypeFilterMid = FindUnique("8D 42 0C C6 06 44 89 47 40");
-    uint8_t* fnApplyTypeFilterDirect = FindUnique("85 D2 0F 84 73 01 00 00 89 54 24 10 53 48 83 EC 20 48 8B D9 48 81 C1 30");
-    uint8_t* fnGetMarkerType = FindUnique("85 C9 74 13 48 8B 42 20 48 85 C0 74 0A 8B D1 48 8B C8 E9");
-    uint8_t* fnGetMarkerTitleText = FindUnique("48 89 5C 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 70 48 8B FA 48 8B D9 48 85 D2 75 27 0F 10 05");
-    uint8_t* fnLocaIdToText = FindUnique("48 89 5C 24 10 48 89 74 24 18 55 57 41 55 41 56 41 57 48 8D AC 24 F0 F8 FF FF 48 81 EC 10 08 00");
-    uint8_t* fnCheckWidgetButton = FindUnique("40 53 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 8B DA 48 8B 49 08 48 8B 50 10 0F B6 44 24 60 88 44 24 20 8B 52 44 E8");
-    uint8_t* fnCenterMapOnPos = FindUnique("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 41 0F B6 F0 48 8B 0D ?? ?? ?? ?? 48 8B FA");
-    uint8_t* fnDialogInit = FindUnique("48 83 EC 28 0F 10 0D ?? ?? ?? ?? 48 C7 41 30 0A 00 00 00");
-    // TextDialog by the code after its prologue (reshuffled in the 2026-12-01 patch), its start from the function table.
-    uint8_t* fnTextDialog = FunctionStart(FindUnique("48 81 EC ?? ?? 00 00 48 89 ?? 18 48 8D 51 20"));
+    // Every function below was found by the layout table (layout_table.cpp), once for this game build. The "Tail"
+    // names keep the place right after each hooked prologue, as the hooks below expect.
+    using map_layout::M;
+    auto after = [](uint8_t* fn, size_t prologue) { return fn ? fn + prologue : nullptr; };
+    uint8_t* fnBeginWidget = M.beginWidget;
+    uint8_t* fnEndWidgetTail = after(M.endWidget, 15);
+    uint8_t* fnSetSize = M.setSize;
+    uint8_t* fnUiCtx = M.uiCtx;
+    uint8_t* fnImageTail = after(M.image, 15);
+    uint8_t* fnDrawImage = M.drawImage;
+    uint8_t* fnBeginLabel = M.beginLabel;
+    uint8_t* fnEndLabel = M.endLabel;
+    uint8_t* fnBeginLayer = M.beginLayer;
+    uint8_t* fnEndLayer = M.endLayer;
+    uint8_t* fnNamedWidget = M.namedWidget;
+    uint8_t* fnOpaque = M.opaque;
+    // drawMapFilterMenu, worldMapInput and doPlayStateUi are matched behind their prologues (the bytes a hook
+    // replaces), so they are found whichever mod hooked them first.
+    uint8_t* fnDrawMapFilterMenuTail = M.drawMapFilterMenu;
+    uint8_t* fnWorldMapInputTail = M.input ? after(M.worldMapInput, sizeof(kCanonicalWorldMapInputPrologue)) : nullptr;
+    uint8_t* fnUpdateMapViewport = M.updateMapViewport;
+    // SetTypeFilter: by its command's id (0x48; 0x44 up to the 11-04 build), read from the dispatcher (layout_table.cpp)
+    uint8_t* fnSetTypeFilterMid = M.setTypeFilter;
+    uint8_t* fnApplyTypeFilterDirect = M.applyTypeFilterDirect;
+    uint8_t* fnGetMarkerType = M.getMarkerType;
+    uint8_t* fnGetMarkerTitleText = M.names ? M.getMarkerTitleText : nullptr;
+    uint8_t* fnLocaIdToText = M.locaIdToText;
+    uint8_t* fnCheckWidgetButton = M.checkWidgetButton;
+    uint8_t* fnCenterMapOnPos = M.recenter ? M.centerMapOnPos : nullptr;
+    uint8_t* fnDialogInit = M.dialogInit;
+    uint8_t* fnTextDialog = M.textDialog;
     // DrawNineSlice(widget, rect, imageRef, borders[4], colour): the map key's boxes and glows.
-    uint8_t* fnNineSlice = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 57 48 83 EC 30 48 8B F2");
-    uint8_t* fnDrawInGameMapPulse = FindUnique("48 8B C4 53 48 81 EC C0 00 00 00 0F 29 70 E8 B2 83 0F 29 78 D8 66 48 0F 6E F1");
-    g_questById = reinterpret_cast<QuestByIdFn>(
-        FindUnique("48 89 6C 24 18 56 48 8B 05 ?? ?? ?? ?? 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 75 09 33 ED BE ?? ?? 01 00")); // (a UI state offset: 0x15b60 up to 11-04, 0x160b8 since)
-    uint8_t* fnGetActiveQuestForMarkerId = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 33 FF 8B D9 8B EF");
-    // By the code after its prologue (the lore list walk: groups of 0x22f00 bytes), its start from the function table.
-    uint8_t* fnIsLoreRumorMarkerId = FunctionStart(FindUnique("85 C9 0F 84 ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 74 04 48 8B 40 38 48 69 A8 ?? ?? ?? 00 00 2F 02 00"));
-    uint8_t* fnResolveAssetSpec = FindUnique("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 42 08 41 0F B6 F0 48 0B 02");
-    uint8_t* fnDrawImageSubUv = FindUnique("48 83 EC 48 48 8B 41 08 48 8B 48 50 48 8B 49 18 48 85 C9 74 36 83 79 08 04");
-    uint8_t* fnDrawWorldMapCanvas = FindUnique("40 55 53 56 57 41 55 41 56 48 8D AC 24 28 E9 FF FF B8 D8 17 00 00");
-    uint8_t* fnGetUiDrawList = FindUnique("48 85 C9 74 0E 83 79 08 04 75 08 48 8B 81 E0 6C 00 00 C3 33 C0 C3");
-    uint8_t* fnPushUiClipRect = FindUnique("48 89 5C 24 10 57 48 83 EC 60 0F 29 74 24 50 48 8B F9 48 8B 89 10 42 00 00 0F 57 E4");
-    uint8_t* fnPopUiClipRect = FindUnique("48 FF 89 B0 01 00 00 83 79 08 04 75 28 4C 8B 81 E0 6C 00 00 49 FF 48 58 49 8B 50 58 49 8B 40 50 0F B7 54 50 FE 66 41 89 90 2A 52 03 00 41 C6 80 D2 52 03 00 00 E9 ?? ?? ?? ?? CC CC CC CC CC CC");
-    uint8_t* fnPushUiOpacity = FindUnique("48 83 EC 38 83 79 08 04 0F 29 74 24 20 0F 28 F1 75 6A 48 8B 81 E0 6C 00 00 48 89 5C 24 30");
-    uint8_t* fnPopUiOpacity = FindUnique("83 79 08 04 75 0E 48 8B 81 E0 6C 00 00 48 FF 88 C0 00 00 00 C3 CC");
-    g_fogColorSite = FindUnique("66 48 0F 7E D0 F3 0F 10 55 30 66 0F 73 D8 08 C7 00 ?? ?? ?? ?? C7 40 04 ?? ?? ?? ?? C7 40 08 ?? ?? ?? ?? F3 0F 11 50 0C");
-    g_fogAlphaSite = FindUnique("C7 85 10 17 00 00 ?? ?? ?? ?? 48 8D 55 60 C7 85 14 17 00 00 ?? ?? ?? ?? 44 8B C0 4C 8B 8D 10 17 00 00 48 8B CE");
-    uint8_t* fnPlayStateUiTail = FindUnique("48 8B 05 ?? ?? ?? ?? 48 8B 88 D0 00 00 00 48 8B 01 48 85 C0 0F 84 ?? ?? ?? ?? 4D 89 73 C8 4C 8B 70 38");
-    uint8_t* fnBuildWorldMapPlayersTail = FindUnique("48 81 EC 48 01 00 00 48 8B 05 ?? ?? ?? ?? 48 8B F9 4C 8B A0 D0 00 00 00 4C 89 A5 90 00 00 00");
-    uint8_t* fnDrawWorldMapMarkerIconTail = FindUnique("80 BA 9C 00 00 00 00 49 8B D8 F3 0F 10 05 ?? ?? ?? ?? 0F 29 70 B8 0F 29 78 A8");
-    uint8_t* fnDrawPinTail = FindUnique("48 8B 7A 08 4C 8B F2 4C 8B 7A 10 4C 8B E9 44 0F 29 B4 24 B0 02 00 00 44 0F 29 BC 24 A0 02 00 00 80 7F 34");
-    uint8_t* fnRebuildPinListsTail = FindUnique("48 8B 05 ?? ?? ?? ?? 4C 8B E9 48 8B 90 D0 00 00 00 48 8B 02 48 85 C0 75 05 45 33 E4 EB 04");
-    uint8_t* fnDrawWorldMapMarkerPlateTail = FindUnique("F3 0F 10 42 20 49 8B F8 F3 0F 10 4A 1C 48 8B F1 F3 0F 5C 42 28 F3 0F 5C 4A 24");
+    uint8_t* fnNineSlice = M.nineSlice;
+    uint8_t* fnDrawInGameMapPulse = M.minimap ? M.drawInGameMapPulse : nullptr;
+    g_questById = M.quests ? reinterpret_cast<QuestByIdFn>(M.questById) : nullptr;
+    uint8_t* fnGetActiveQuestForMarkerId = M.quests ? M.activeQuestForMarker : nullptr;
+    uint8_t* fnIsLoreRumorMarkerId = M.rumors ? M.isLoreRumor : nullptr;
+    uint8_t* fnResolveAssetSpec = M.resolveAssetSpec;
+    uint8_t* fnDrawImageSubUv = M.drawImageSubUv;
+    uint8_t* fnDrawWorldMapCanvas = M.drawWorldMapCanvas;
+    uint8_t* fnGetUiDrawList = M.getUiDrawList;
+    uint8_t* fnPushUiClipRect = M.pushClip;
+    uint8_t* fnPopUiClipRect = M.popClip;
+    uint8_t* fnPushUiOpacity = M.pushOpacity;
+    uint8_t* fnPopUiOpacity = M.popOpacity;
+    g_fogColorSite = M.fog ? M.fogColorSite : nullptr;
+    g_fogAlphaSite = M.fog ? M.fogAlphaSite : nullptr;
+    uint8_t* fnPlayStateUiTail = M.minimap ? after(M.playStateUi, sizeof(kCanonicalPlayStatePrologue)) : nullptr;
+    uint8_t* fnBuildWorldMapPlayersTail = M.players ? after(M.buildWorldMapPlayers, sizeof(kCanonicalBuildWorldMapPlayersPrologue)) : nullptr;
+    uint8_t* fnDrawWorldMapMarkerIconTail = M.icons ? after(M.drawMarkerIcon, sizeof(kCanonicalDrawWorldMapMarkerIconPrologue)) : nullptr;
+    uint8_t* fnDrawPinTail = M.questPins ? after(M.drawPin, sizeof(kCanonicalDrawPinPrologue)) : nullptr;
+    uint8_t* fnRebuildPinListsTail = M.questPins ? after(M.rebuildPinLists, sizeof(kCanonicalRebuildPinListsPrologue)) : nullptr;
+    uint8_t* fnDrawWorldMapMarkerPlateTail = M.names ? after(M.drawMarkerPlate, sizeof(kCanonicalDrawWorldMapMarkerPlatePrologue)) : nullptr;
 
-    if (!fnBeginWidget || !fnEndWidgetTail || !fnSetSize || !fnUiCtx || !fnImageTail || !fnDrawImage ||
+    if (!M.map || !fnBeginWidget || !fnEndWidgetTail || !fnSetSize || !fnUiCtx || !fnImageTail || !fnDrawImage ||
         !fnBeginLabel || !fnEndLabel || !fnBeginLayer || !fnEndLayer || !fnNamedWidget || !fnOpaque ||
         !fnDrawMapFilterMenuTail || !fnSetTypeFilterMid || !fnGetMarkerType) {
-        if (g_log) g_log("MapKeyPanel: One or more UI signatures not found.");
+        if (g_log) g_log("MapKeyPanel: the map's game code or fields were not all found in this game build (see the layout lines above).");
         return false;
     }
 
     // Its start from the exe's function table: the 2026-12-01 patch added a push (the tail moved from +20 to +22).
-    uint8_t* fnDrawMapFilterMenu = FunctionStart(fnDrawMapFilterMenuTail);
+    uint8_t* fnDrawMapFilterMenu = fnDrawMapFilterMenuTail;
 
-    // Read through the loader: the game's bytes even if another mod hooked BeginWidget.
-    int32_t gDisp = 0;
-    ReadCode(fnBeginWidget + 9, &gDisp, 4);
-    g_uiRoot = reinterpret_cast<void**>(fnBeginWidget + 13 + gDisp);
+    // BeginWidget's "mov rax, [rip+x]" (read through the loader: the game's bytes even if another mod hooked it)
+    g_uiRoot = M.uiRoot;
 
     g_beginWidget = reinterpret_cast<BeginWidgetFn>(fnBeginWidget);
     g_endWidget = reinterpret_cast<EndWidgetFn>(fnEndWidgetTail - 15);
@@ -24024,7 +23966,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     g_endLayer = reinterpret_cast<EndLayerFn>(fnEndLayer);
     g_namedWidget = reinterpret_cast<NamedWidgetFn>(fnNamedWidget);
     g_opaque = reinterpret_cast<OpaqueFn>(fnOpaque);
-    g_setTypeFilter = reinterpret_cast<SetTypeFilterFn>(FunctionStart(fnSetTypeFilterMid));
+    g_setTypeFilter = reinterpret_cast<SetTypeFilterFn>(fnSetTypeFilterMid);
     g_applyTypeFilterDirect = reinterpret_cast<ApplyTypeFilterDirectFn>(fnApplyTypeFilterDirect);
     g_getMarkerType = reinterpret_cast<GetMarkerTypeFn>(fnGetMarkerType);
     g_getMarkerTitleText = reinterpret_cast<GetMarkerTitleTextFn>(fnGetMarkerTitleText);
@@ -24047,11 +23989,8 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     g_popUiClipRect = reinterpret_cast<PopUiClipRectFn>(fnPopUiClipRect);
     g_pushUiOpacity = reinterpret_cast<PushUiOpacityFn>(fnPushUiOpacity);
     g_popUiOpacity = reinterpret_cast<PopUiOpacityFn>(fnPopUiOpacity);
-    if (fnGetActiveQuestForMarkerId && fnGetActiveQuestForMarkerId[0x36] == 0xE8) {
-        int32_t rel = 0;
-        ReadCode(fnGetActiveQuestForMarkerId + 0x37, &rel, 4);
-        g_getQuestByMarkerId = reinterpret_cast<GetQuestByMarkerIdFn>(fnGetActiveQuestForMarkerId + 0x3B + rel);
-    }
+    if (fnGetActiveQuestForMarkerId && M.questByMarkerId)
+        g_getQuestByMarkerId = reinterpret_cast<GetQuestByMarkerIdFn>(M.questByMarkerId);
     if (!g_nineSlice && g_log) {
         g_log("MapKeyPanel: nine-slice signature not found; the map key draws flat boxes.");
     }
@@ -24110,17 +24049,10 @@ bool InstallMapKeyPanelHook(LogFn logger) {
 
     // Shared looted chests: the game's chat command sender and its chat-entry append (the receive side).
     // Same functions and prologue length as Embervale Teleport, which hooks the append too; the loader chains both.
-    g_sendCommand = reinterpret_cast<SendCommandFn>(
-        FindUnique("4C 8B DC 55 56 57 49 8D AB ?? ?? FF FF 48 81 EC ?? ?? 00 00 0F B6 02 48 8B F2 FF"));
-    if (g_sendCommand) {
-        uint32_t count = 0;
-        ReadCode(reinterpret_cast<uint8_t*>(g_sendCommand) + 0x20, &count, 4);
-        if (count != kUiCommandCount) {
-            if (g_log) g_log("Looted chests, shared pins, waypoint and ping off: unknown UI command table (count 0x%x)", count);
-            g_sendCommand = nullptr;
-        }
-    }
-    if (uint8_t* fnChatAppend = FindUnique("40 55 56 41 54 41 55 41 57 48 83 EC 30 49 8B 41 08 33 ED")) {
+    // (UiDispatch; the command numbers are read from its own cases, layout_table.cpp)
+    g_sendCommand = M.chat ? reinterpret_cast<SendCommandFn>(M.dispatch) : nullptr;
+    if (!g_sendCommand && g_log) g_log("Looted chests, shared pins, waypoint and ping off: the UI commands were not found in this game build");
+    if (uint8_t* fnChatAppend = M.chat ? M.chatAppend : nullptr) {
         g_origChatAppend = reinterpret_cast<ChatAppendFn>(
             InstallHook(fnChatAppend, reinterpret_cast<void*>(&ChatAppendHook), 13));
     }
@@ -24201,7 +24133,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     // The hovered marker's name (Map Key > Region > Hide drops it for hidden markers); 14 bytes: mov [rsp+10h], rbx;
     // mov [rsp+18h], rdi; push rbp; mov rbp, rsp
     // The fog cleared round you (FogRevealHook); 15 bytes: push rbx / rsi / rdi / r14 / r15; sub rsp, 80h
-    if (uint8_t* fnFogReveal = FindUnique("40 53 56 57 41 56 41 57 48 81 EC 80 00 00 00 48 8B 79 08 4C 8B F1 F3 0F 10 05 ?? ?? ?? ?? 44 8B CF")) {
+    if (uint8_t* fnFogReveal = M.fog ? M.fogReveal : nullptr) {
         if (auto* orig = reinterpret_cast<FogRevealFn>(InstallHook(fnFogReveal, reinterpret_cast<void*>(&FogRevealHook), 15)))
             g_origFogReveal = orig;
     }
@@ -24215,34 +24147,26 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     // Taken from the map's call to it (mov rdx, rsi; call build; movups xmm1, [rip+x]; lea rax, [rbp+x]): its own
     // prologue changed in the 2026-12-01 patch. Hooked over "mov [rsp+10h], rbx; push rbp/rsi/rdi/r12/r14;
     // lea rbp, [rsp-x]" (17 bytes; 14 before that patch), checked first.
-    uint8_t* fnMenu = nullptr;
-    if (uint8_t* site = FindUnique("48 8B D6 E8 ?? ?? ?? ?? 0F 10 0D ?? ?? ?? ?? 48 8D 85 ?? 00 00 00")) {
-        int32_t rel = 0;
-        ReadCode(site + 4, &rel, 4);
-        fnMenu = site + 8 + rel;
-    }
+    uint8_t* fnMenu = M.menuBuild;
     static const uint8_t kMenuBuildPrologue[16] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x55, 0x56, 0x57,
                                                    0x41, 0x54, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24};
     if (fnMenu && StartsAsExpected(fnMenu, kMenuBuildPrologue, sizeof(kMenuBuildPrologue))) {
-        g_menuRemoveMarker = ReadMenuRemoveAction(fnMenu);
+        g_menuRemoveMarker = M.menu ? M.menuRemoveMarker : 0;
         if (!g_menuRemoveMarker && g_log) g_log("Chest pins keep Remove Marker: its action wasn't found in this game build");
         if (auto* orig = reinterpret_cast<MarkerMenuBuildFn>(InstallHook(fnMenu, reinterpret_cast<void*>(&MarkerMenuBuildHook), 17)))
             g_origMarkerMenuBuild = orig;
     }
     if (!g_origMarkerMenuBuild && g_log) g_log("MapKeyPanel: the marker menu's builder was not found; chest pins keep Remove Marker");
     // "Dungeon Map" in a dungeon pin's menu: the entry maker, the list's add, the entry draw and the menu window
-    g_menuMakeEntry = reinterpret_cast<MenuEntryMakeFn>(FindUnique("40 53 48 83 EC ?? 45 33 D2 66 C7 01 ?? 00"));
-    if (g_menuMakeEntry) {
-        // makeEntry writes its default (no-input) action first: mov word [rcx], action (0x5b, 0x5e since 12-01)
-        uint8_t noAction = 0;
-        ReadCode(reinterpret_cast<uint8_t*>(g_menuMakeEntry) + 12, &noAction, 1);
-        if (noAction >= 0x40) g_menuNoAction = noAction;
-        else g_menuMakeEntry = nullptr;
-    }
-    g_menuAddEntry = FindMenuAddEntry(fnMenu);
-    if (uint8_t* fn = FindUnique("40 55 53 57 48 8D AC 24 C0 FD FF FF 48 81 EC 40 03 00 00"))
+    // makeEntry writes its default (no-input) action first: mov word [rcx], action (0x5b, 0x5e since 12-01). The
+    // list's add gives the entries' size (0x48 up to 11-04, 0x50 since) and their count's place.
+    g_menuMakeEntry = M.dungeonEntry ? reinterpret_cast<MenuEntryMakeFn>(M.menuMakeEntry) : nullptr;
+    if (g_menuMakeEntry) g_menuNoAction = M.menuNoAction;
+    g_menuAddEntry = M.dungeonEntry && fnMenu ? reinterpret_cast<MenuEntryAddFn>(M.menuAddEntry) : nullptr;
+    if (g_menuAddEntry) g_menuEntryCount = M.menuEntryCount, g_menuEntrySize = M.menuEntrySize;
+    if (uint8_t* fn = M.dungeonEntry ? M.menuButton : nullptr)
         g_origMenuButton = reinterpret_cast<MenuButtonFn>(InstallHook(fn, reinterpret_cast<void*>(&MenuButtonHook), 19));
-    if (uint8_t* fn = FindUnique("48 8B C4 57 48 81 EC A0 00 00 00 48 8B 91 B0 00 00 00"))
+    if (uint8_t* fn = M.dungeonEntry ? M.menuWindow : nullptr)
         g_origMenuWindow = reinterpret_cast<MenuWindowFn>(InstallHook(fn, reinterpret_cast<void*>(&MenuWindowHook), 18));
     if (!g_origMenuButton || !g_origMenuWindow) g_menuMakeEntry = nullptr; // never offer what can't be picked
     if (g_log) g_log("MapKeyPanel: Dungeon Map menu entry %s", g_menuMakeEntry && g_menuAddEntry ? "ready" : "unavailable");

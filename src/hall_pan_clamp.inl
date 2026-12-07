@@ -46,7 +46,7 @@ uint8_t* NearPage(uint8_t* close) {
 // that returns at once while the switch is on; the game's own target is kept at +0x108 (see Install)
 void InstallTerrainSkip(uint8_t* page) {
     // mov rdx, r13 / lea rcx, [rbp+0x150] / call FUN_140d67fc0 / mov dl, 0x81 / lea rcx, [rbp+...]
-    uint8_t* hit = FindUnique("49 8B D5 48 8D 8D ?? 01 00 00 E8 ?? ?? ?? ?? B2 81 48 8D 8D");
+    uint8_t* hit = M.panTerrain; // (layout_table.cpp)
     if (!hit) {
         if (g_log) g_log("Dungeon map: the World Map's terrain call was not found; the overworld shows under the menu bars");
         return;
@@ -100,8 +100,7 @@ void InstallCanvasFree(uint8_t* page) {
     // movups xmm2,[rsp+40] / minss xmm0,xmm3 / shufps xmm2,xmm2,d2 / movss [rsi+20],xmm1
     const uint8_t original[27] = {0xF3, 0x41, 0x0F, 0x5F, 0xC9, 0xF3, 0x41, 0x0F, 0x5F, 0xC1, 0xF3, 0x0F, 0x5D, 0xCA,
                                   0x0F, 0x10, 0x54, 0x24, 0x40, 0xF3, 0x0F, 0x5D, 0xC3, 0x0F, 0xC6, 0xD2, 0xD2};
-    uint8_t* hit = FindUnique("F3 0F 10 4E 20 F3 0F 10 46 24 F3 41 0F 5F C9 F3 41 0F 5F C1 F3 0F 5D CA 0F 10 54 24 40 "
-                              "F3 0F 5D C3 0F C6 D2 D2 F3 0F 11 4E 20");
+    uint8_t* hit = M.deskPan ? M.panCanvas : nullptr; // (layout_table.cpp)
     if (!hit) hit = FindUnique("F3 0F 10 4E 20 F3 0F 10 46 24 E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
                                "90 90 90 90 90 90 90 F3 0F 11 4E 20"); // an earlier generation's patch
     if (!hit) {
@@ -172,11 +171,9 @@ void InstallCanvasFree(uint8_t* page) {
 // displacement and the global's address are kept in the page (+0x110 / +0x118) from the first install, so a later
 // generation that finds the block already patched rebuilds the same stub.
 bool InstallSingleClamp() {
-    static const char* kBlock = "F3 0F 10 4E 20 48 8D 95 ?? ?? ?? ?? F3 0F 10 56 24 F3 41 0F 5F C8 48 8B 0D ?? ?? ?? ?? "
-                                "F3 41 0F 5F D1 0F 28 C6 F3 41 0F 58 C0 F3 0F 5D C8 0F 28 C7 F3 41 0F 58 C1 F3 0F 11 4E 20 "
-                                "F3 0F 5D D0 F3 0F 11 56 24";
+    // (the block: "movss xmm1, [rsi+20h]; lea rdx, [rbp+x]; movss xmm2, [rsi+24h]; ... movss [rsi+24h], xmm2", layout_table.cpp)
     constexpr size_t kBlockSize = 0x44;
-    uint8_t* site = FindUnique(kBlock);
+    uint8_t* site = M.hallPan ? M.panClampBlock : nullptr;
     const bool fresh = site != nullptr;
     if (!site) // an earlier generation's patch: jmp to the stub, nops to the block's end, then the game's call
         site = FindUnique("E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
@@ -279,7 +276,7 @@ bool InstallSingleClamp() {
 
 bool Install() {
     // movups [rsi+0x1c8], xmm2 / call FUN_140a412f0 / movss xmm0, [rsi+0x1c8] (+0x1b8 before the game's 2026-11-02 patch)
-    uint8_t* hit = FindUnique("0F 11 96 C8 01 00 00 E8 ?? ?? ?? ?? F3 0F 10 86 C8 01 00 00");
+    uint8_t* hit = M.hallPan ? M.panClampOld : nullptr; // (layout_table.cpp)
     if (!hit && InstallSingleClamp()) return true; // the 2026-12-01 build's one clamp
     if (!hit) {
         // The 2026-12-01 patch rewrote the World Map view's update (its clamp now takes a copy of the position, the

@@ -82,7 +82,7 @@ std::string Path() { return greeneye::DataPath("shared_pins.ini"); }
 uint8_t* Registry(uint8_t* gameClient) {
     if (!gameClient) return nullptr;
     __try {
-        uint8_t* ecs = *reinterpret_cast<uint8_t**>(gameClient + 0x480af0);
+        uint8_t* ecs = *reinterpret_cast<uint8_t**>(gameClient + (M.clientWorld + 0x1f0));
         return ecs ? *reinterpret_cast<uint8_t**>(ecs + 0x3ed0) : nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
@@ -304,9 +304,9 @@ uint64_t Digest() {
 // Another player is in this world (the game's player list, UI client +0x467890: 0x240 a player, id first)
 bool OthersHere(uint8_t* client) {
     __try {
-        const uint8_t* players = *reinterpret_cast<uint8_t**>(client + 0x467890);
-        const uint64_t count = *reinterpret_cast<uint64_t*>(client + 0x467898);
-        const uint32_t self = *reinterpret_cast<uint32_t*>(client + 0x20);
+        const uint8_t* players = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+        const uint64_t count = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+        const uint32_t self = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
         if (!players || count > 64) return false;
         for (uint64_t i = 0; i < count; ++i) {
             const uint32_t id = *reinterpret_cast<const uint32_t*>(players + i * 0x240);
@@ -318,7 +318,7 @@ bool OthersHere(uint8_t* client) {
 }
 uint32_t LocalId(uint8_t* client) {
     __try {
-        return *reinterpret_cast<uint32_t*>(client + 0x20);
+        return *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
@@ -539,14 +539,12 @@ void Update(uint8_t* client, const std::string& world) {
 }
 
 void Install() {
-    if (uint8_t* add = FindUnique("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 20 4C 8B F1 41 8B D9 48 8D 4A 40"))
+    // (layout_table.cpp)
+    if (uint8_t* add = M.sharedPins ? M.pinAdd : nullptr)
         g_origAdd = reinterpret_cast<AddFn>(InstallHook(add, reinterpret_cast<void*>(&AddHook), 15));
-    if (uint8_t* remove = FindUnique("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 8B FA 48 8B D9 8B C2 83 E7 3F 48 C1 E8 06"))
+    if (uint8_t* remove = M.sharedPins ? M.pinRemove : nullptr)
         g_origRemove = reinterpret_cast<RemoveFn>(InstallHook(remove, reinterpret_cast<void*>(&RemoveHook), 15));
-    if (uint8_t* check = FindUnique("80 BF ?? ?? ?? ?? 00 75 ?? 80 7A 01 04")) {
-        const int32_t disp = *reinterpret_cast<const int32_t*>(check + 2);
-        if (disp > 0 && disp <= 0x800000) g_chatAllowed = disp;
-    }
+    if (M.chatAllowed) g_chatAllowed = static_cast<int32_t>(M.chatAllowed);
     if (g_log)
         g_log("Shared pins: %s (add %s, remove %s, chat flag %s)", g_origAdd && g_origRemove && g_sendCommand ? "ready" : "unavailable",
               g_origAdd ? "hooked" : "not found", g_origRemove ? "hooked" : "not found", g_chatAllowed ? "found" : "not found");

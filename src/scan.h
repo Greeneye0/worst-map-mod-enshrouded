@@ -41,4 +41,8 @@ uint8_t* SystemFunction(const char* name);
 void* RedirectSystemCalls(const uint8_t* target, const char* const* names, int count, void* detour, int& calls,
                           int& systems);
 
+// Every game function and value the map uses, found once in this build (layout_table.cpp; map_layout::M): through
+// the loader's find and read, or straight from memory standalone. A feature whose values are missing stays off.
+void ResolveLayout(void (*log)(const char*, ...));
+
 } // namespace unlock_map_markers

@@ -62,7 +62,7 @@ void WaterViewInitHook(void* iter, void* view, uint32_t size) {
 }
 
 void InstallBuiltWaterHooks() {
-    uint8_t* viewInit = FindUnique("48 89 5C 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 60");
+    uint8_t* viewInit = M.water ? M.waterViewInit : nullptr; // (layout_table.cpp)
     if (!viewInit) {
         if (g_log) g_log("Built water: ViewInit not found; wells and barrels players build are not shown");
         return;

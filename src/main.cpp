@@ -19,6 +19,7 @@
 #include "scan.h"
 #include "greeneye.h"
 #include "async_io.h"
+#include "layout_table.h"
 
 #ifndef UMM_VERSION // build.bat / build-dev.bat pass mod.json's version
 #define UMM_VERSION "dev"
@@ -268,8 +269,8 @@ static void RaiseMapTextureBudget(bool firstStart) {
         LogMessage("Map textures: PotatoPC=true, the game's texture memory left as it is (128 MiB)");
         return;
     }
-    uint8_t* p = unlock_map_markers::FindUnique(
-        "48 C7 85 A8 00 00 00 ?? ?? ?? ?? 48 C7 85 B0 00 00 00 00 00 40 00 48 C7 85 B8 00 00 00 00 00 B0 04");
+    unlock_map_markers::ResolveLayout(&LogMessage); // the game layout, found once (layout_table.cpp)
+    uint8_t* p = map_layout::M.heap ? map_layout::M.textureHeap : nullptr;
     if (!p) {
         LogMessage("Map textures: the heap size was not found (game update?); left at the game's");
         return;

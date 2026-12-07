@@ -14,7 +14,7 @@ constexpr size_t kMapBindingSize = 0xc4;
 uint8_t* MapHintRecord(uint8_t action) {
     auto* g = static_cast<uint8_t*>(GetUiG());
     auto* ui = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-    return ui ? ui + 0xf58c + action * kMapBindingSize : nullptr; // 0xf58c before the 2026-12-01 patch
+    return ui ? ui + (M.bindings + 0x10) + action * kMapBindingSize : nullptr; // 0xf58c before the 2026-12-01 patch
 }
 
 // Embervale Teleport's Travel binding if that mod is installed, read from its own ini as it does (padCount and keyCount 0
@@ -217,15 +217,14 @@ bool MapHintBarWorks() {
 }
 
 void InstallNativeMapHints() {
-    auto* bar = FindUnique("48 89 5C 24 20 55 56 57 41 54 41 55 48 8D 6C 24 C9 48 81 EC B0 00 00 00");
+    // (the bar, doActionHint and the entry size from the bar's loop: layout_table.cpp)
+    auto* bar = M.hints ? M.hintBar : nullptr;
     // doActionHint by the code after its prologue, its start from the function table. Since the 2026-12-01 patch:
     // push rbp, rbx, rsi, rdi; lea rbp, [rsp-1F8h] (13 bytes; it was 15 before).
-    auto* one = FunctionStart(FindUnique("48 81 EC ?? ?? 00 00 F6 41 1A 04"));
-    const uint8_t* step = FindUnique("48 FF C6 49 83 C6 ?? 49 3B 74 24 08");
-    if (!bar || !one || !step) { if (g_log) g_log("Map hints off: native signatures unavailable"); return; }
-    uint8_t size = 0;
-    ReadCode(step + 6, &size, 1);
-    if (size < 0x40 || size > kMaxMapHintSize || size % 8) { if (g_log) g_log("Map hints off: unexpected entry size 0x%x", size); return; }
+    auto* one = M.hints ? M.hintEntry : nullptr;
+    if (!bar || !one) { if (g_log) g_log("Map hints off: native signatures unavailable"); return; }
+    const uint64_t size = M.hintEntrySize;
+    if (size < 0x40 || size > kMaxMapHintSize || size % 8) { if (g_log) g_log("Map hints off: unexpected entry size 0x%x", unsigned(size)); return; }
     kMapHintSize = size;
     g_originalMapHint = reinterpret_cast<MapHintFn>(InstallHook(one, reinterpret_cast<void*>(&MapHintHook), 13));
     if (g_originalMapHint)

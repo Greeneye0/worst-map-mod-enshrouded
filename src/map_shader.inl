@@ -192,11 +192,11 @@ void Install() {
          "89 44 24 38 48 8B 81 ?? 07",
          13, reinterpret_cast<void*>(&Make<2, 0x00, 0x08, 2>)},
     };
-    uint8_t* fn = FindUnique(sites[0].pattern);
+    uint8_t* fn = M.shader ? M.shaderMaker : nullptr; // (layout_table.cpp: sites[0].pattern)
     if (fn) g_orig[2] = reinterpret_cast<MakeFn>(InstallHook(fn, sites[0].detour, sites[0].length));
 #ifdef UMM_DEV_BRIDGE
     // (dev: maker A too, for the brick shader's compute modules; push rdi; push r14; sub rsp, 88h; cmp qword [rdx + 18h], 0)
-    uint8_t* fnA = FindUnique("40 57 41 56 48 81 EC 88 00 00 00 48 83 7A 18 00 48 8D B9 ?? 16 00 00 4C 8B F2 75 0D 33 C0");
+    uint8_t* fnA = M.shaderMakerA;
     if (fnA) g_orig[0] = reinterpret_cast<MakeFn>(InstallHook(fnA, reinterpret_cast<void*>(&Make<0, 0x10, 0x18, 1>), 16)); // (whole instructions, 12 at least)
     if (g_log) g_log("Brick shader: maker A hook %s", g_orig[0] ? "ready" : "not found");
 #endif
