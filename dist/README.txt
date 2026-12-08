@@ -418,6 +418,14 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.62
+- Sturdier against game updates: if an update changes something the mod uses, only the
+  features that need it switch off, the rest of the map keeps working, and the log says
+  which ones are off.
+Reported bugs fixed:
+  - Steam Deck and Linux (Proton): the game crashed as soon as a dungeon map showed (Hollow
+    Halls, Ancient Vaults, caves and the rest) (reported by Frag31337).
+
 1.3.61
 Reported bugs fixed:
   - The GROUND layers (roads, water and the rest), the Map Desk and the detailed dungeon maps
