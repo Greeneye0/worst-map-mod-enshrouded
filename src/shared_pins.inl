@@ -369,7 +369,7 @@ char Parse(const char* s, Pin& p) {
     } else {
         return 0;
     }
-    if (!(std::fabs(p.x) < 20000.0f && std::fabs(p.y) < 5000.0f && std::fabs(p.z) < 20000.0f) || colour > 15) return 0;
+    if (!(std::fabs(p.x) < 20000.0f && std::fabs(p.y) < 5000.0f && std::fabs(p.z) < 20000.0f) || colour > 15 || t == LLONG_MAX) return 0;
     p.time = t, p.type = type, p.colour = static_cast<uint8_t>(colour);
     return kind;
 }
@@ -482,7 +482,7 @@ void Update(uint8_t* client, const std::string& world) {
         e.pin.alive = e.added;
         // the player's own change is newer than any known one, whatever the clocks say (another player's running
         // ahead would otherwise win over it)
-        if (const Pin* k = Known(e.pin); k && k->time >= e.pin.time) e.pin.time = k->time + 1;
+        if (const Pin* k = Known(e.pin); k && k->time >= e.pin.time) e.pin.time = k->time < LLONG_MAX ? k->time + 1 : LLONG_MAX;
         // a removal of a pin nobody shared stays private (Take refuses it)
         if (Take(gameClient, e.pin, false)) {
             if (g_peerHeard.load()) Queue(e.pin); // (else told when a player with the mod asks)

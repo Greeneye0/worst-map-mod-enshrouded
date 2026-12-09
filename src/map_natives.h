@@ -105,7 +105,7 @@ inline void CheckCrashGuard(const GreeneyeHost* host) {
     g_armed = true;
     if (!same) return;
     const bool running = std::strstr(line, " running ") != nullptr, again = std::strstr(line, " again ") != nullptr;
-    if (host->generation > 1) { // a reload: the record is this session's own
+    if (host && host->generation > 1) { // a reload: the record is this session's own
         g_guardWritten = running || again;
         return;
     }

@@ -22238,7 +22238,8 @@ void SafePickQuestPinUnderCursor() {
 
 // The icon the game draws enlarged (its hover), near the cursor: over 1.12 times the smallest of its type this frame
 const FrameIcon* GameEnlargedIcon() {
-    std::unordered_map<uint32_t, float> smallest;
+    static std::unordered_map<uint32_t, float> smallest;
+    smallest.clear();
     for (const FrameIcon& f : g_frameIcons) {
         auto it = smallest.find(f.type);
         if (it == smallest.end() || f.half < it->second) smallest[f.type] = f.half;
@@ -24223,9 +24224,12 @@ void UseKeptState(KeptState* kept) {
 
 uint64_t g_reloadAskedAt = 0;
 bool MapKeyPanelReloadReady() {
-    return chest_glow::g_proxyCount == 0 || GetTickCount64() - g_reloadAskedAt > 2000ULL;
+    return (chest_glow::g_proxyCount == 0 && desk::Idle()) || GetTickCount64() - g_reloadAskedAt > 2000ULL;
 }
-void ResumeMapKeyPanelAfterFailedReload() { InterlockedExchange(&chest_glow::g_dropProxies, 0); }
+void ResumeMapKeyPanelAfterFailedReload() {
+    InterlockedExchange(&chest_glow::g_dropProxies, 0);
+    desk::Resume();
+}
 
 void PrepareMapKeyPanelForReload() {
     InterlockedExchange(&chest_glow::g_dropProxies, 1); // G G's creature copies go with this generation
@@ -24234,6 +24238,7 @@ void PrepareMapKeyPanelForReload() {
 #ifdef UMM_DEV_BRIDGE
     live_view::Leave();
 #endif
+    desk::Stop();
     desk::g_edgeStopping = true;
     desk::HideGameEdge(false); // the game's map edge back
     vein_surface::Stop();
@@ -24254,6 +24259,8 @@ void PrepareMapKeyPanelForReload() {
     }
     SetMinimapMouseControl(false, nullptr);
     ReleaseTownPortalSource();
+    halls::ReleaseHhpBlock();
+    minimap_players::ReleasePortalColours();
     if (g_findDialogOpen) {
         CloseNativeFindDialog();
     }

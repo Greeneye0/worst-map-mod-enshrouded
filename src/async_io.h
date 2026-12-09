@@ -38,9 +38,8 @@ inline bool g_closed = false; // Stop() ran (a hot reload is unloading this copy
 
 // Past 10 MB: name.log -> name.old.log (the one before goes), and fp is null for a new name.log. Checked as the file
 // opens too, so a session's first lines start the new log.
-inline void RollIfFull(FILE*& fp, const std::string& path) {
-    static bool rollFailed = false; // the file is open elsewhere: tried again next start
-    if (!fp || rollFailed) return;
+inline void RollIfFull(FILE*& fp, const std::string& path, std::unordered_map<std::string, bool>* failed) {
+    if (!fp || (failed && (*failed)[path])) return;
     _fseeki64(fp, 0, SEEK_END); // "a" reports 0 until the first write
     if (_ftelli64(fp) <= kRollBytes) return;
     std::fclose(fp);
@@ -48,10 +47,10 @@ inline void RollIfFull(FILE*& fp, const std::string& path) {
     std::string old = path;
     const size_t dot = old.rfind(".log");
     old.insert(dot == std::string::npos ? old.size() : dot, ".old");
-    if (!MoveFileExA(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) rollFailed = true;
+    if (!MoveFileExA(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING) && failed) (*failed)[path] = true;
 }
 
-inline void Do(const Job& j, std::unordered_map<std::string, FILE*>* open) {
+inline void Do(const Job& j, std::unordered_map<std::string, FILE*>* open, std::unordered_map<std::string, bool>* failed = nullptr) {
     if (j.ini) {
         WritePrivateProfileStringA(j.section.c_str(), j.key.c_str(), j.erase ? nullptr : j.text.c_str(), j.path.c_str());
         return;
@@ -60,7 +59,7 @@ inline void Do(const Job& j, std::unordered_map<std::string, FILE*>* open) {
     FILE*& fp = open ? (*open)[j.path] : once;
     if (!fp) {
         fp = _fsopen(j.path.c_str(), "a", _SH_DENYNO);
-        RollIfFull(fp, j.path);
+        if (open) RollIfFull(fp, j.path, failed);
         if (!fp) fp = _fsopen(j.path.c_str(), "a", _SH_DENYNO);
     }
     if (fp) std::fputs(j.text.c_str(), fp);
@@ -69,6 +68,7 @@ inline void Do(const Job& j, std::unordered_map<std::string, FILE*>* open) {
 
 inline void Run() {
     std::unordered_map<std::string, FILE*> open; // appended files stay open
+    std::unordered_map<std::string, bool> rollFailed;
     std::unique_lock<std::mutex> lk(g_lock);
     for (;;) {
         g_wake.wait(lk, [] { return (g_stop || !g_jobs.empty()) && !g_flushing; });
@@ -77,11 +77,11 @@ inline void Run() {
         batch.swap(g_jobs);
         g_busy = true;
         lk.unlock();
-        for (const Job& j : batch) Do(j, &open);
+        for (const Job& j : batch) Do(j, &open, &rollFailed);
         for (auto& [path, fp] : open) {
             if (!fp) continue;
             std::fflush(fp);
-            RollIfFull(fp, path);
+            RollIfFull(fp, path, &rollFailed);
         }
         lk.lock();
         g_busy = false;

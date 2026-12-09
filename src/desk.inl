@@ -81,8 +81,20 @@ std::vector<std::vector<uint32_t>> Cut(const std::vector<uint32_t>& img, int w, 
     return tiles;
 }
 
+std::atomic<bool> g_stopping{false};
+std::atomic<int> g_activeThreads{0};
+
 void LoadProps(const std::string& dir); // desk_props.inl
 void LoadNow() {
+    struct ActiveGuard {
+        ActiveGuard() { g_activeThreads.fetch_add(1, std::memory_order_relaxed); }
+        ~ActiveGuard() { g_activeThreads.fetch_sub(1, std::memory_order_release); }
+    } active;
+    greeneye::Lease lease;
+    if (!lease || g_stopping.load(std::memory_order_acquire)) {
+        g_state = 0;
+        return;
+    }
     const std::string dir = greeneye::DataPath("desk\\");
     float L = 0, T = 0, R = 0, B = 0;
     int hi = 3, hiCols = 0, hiRows = 0;
@@ -155,6 +167,7 @@ void LoadNow() {
 }
 
 bool Ready() {
+    if (g_stopping.load(std::memory_order_acquire)) return false;
     int expected = 0;
     if (g_state.compare_exchange_strong(expected, 1)) std::thread(LoadNow).detach();
     return g_state == 2;
@@ -162,7 +175,7 @@ bool Ready() {
 
 // ---- hi tiles: read on demand, a thread at a time
 struct HiTile {
-    std::vector<uint32_t> px; // empty while reading, or for a tile with no file (all clear)
+    std::shared_ptr<const std::vector<uint32_t>> px; // empty vector = all-clear tile
     uint64_t lastUse = 0;
     bool ready = false;
 };
@@ -174,12 +187,34 @@ std::vector<int> g_hiQueue;
 int g_hiWorkers = 0; // reading threads running (up to 3)
 constexpr size_t kHiKeep = 160;
 
+void Stop() {
+    g_stopping.store(true, std::memory_order_release);
+    std::lock_guard lock(g_hiLock);
+    g_hiQueue.clear();
+}
+// The reload failed: this generation goes on. Tiles whose reading Stop dropped are forgotten,
+// so the next look asks for them again.
+void Resume() {
+    std::lock_guard lock(g_hiLock);
+    for (auto i = g_hi.begin(); i != g_hi.end();)
+        i = i->second.ready ? std::next(i) : g_hi.erase(i);
+    g_stopping.store(false, std::memory_order_release);
+}
+bool Idle() {
+    return g_activeThreads.load(std::memory_order_acquire) == 0;
+}
+
 void HiWorker() {
+    struct ActiveGuard {
+        ActiveGuard() { g_activeThreads.fetch_add(1, std::memory_order_relaxed); }
+        ~ActiveGuard() { g_activeThreads.fetch_sub(1, std::memory_order_release); }
+    } active;
+    greeneye::Lease lease;
     for (;;) {
         int id = -1;
         {
             std::lock_guard lock(g_hiLock);
-            if (g_hiQueue.empty()) {
+            if (!lease || g_stopping.load(std::memory_order_acquire) || g_hiQueue.empty()) {
                 --g_hiWorkers;
                 return;
             }
@@ -189,7 +224,7 @@ void HiWorker() {
         const char* prefix = ((id >> 20) & 15) == kOver ? "o" : "";
         const char* dir = kLevelDir[(id >> 24) & 1];
         const int r = (id >> 10) & 1023, c = id & 1023;
-        std::vector<uint32_t> px;
+        auto px = std::make_shared<std::vector<uint32_t>>();
         int w = 0, h = 0;
         bool ok = false;
         // the language's own tile first (where its sheets lie), else the desk's
@@ -200,13 +235,13 @@ void HiWorker() {
                 char name[40];
                 std::snprintf(name, sizeof(name), "%s\\%s%d_%d.%s", dir, prefix, r, c, ext);
                 if (GetFileAttributesA((root + name).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-                ok = halls::DecodePng(Wide(root + name), px, w, h);
+                ok = halls::DecodePng(Wide(root + name), *px, w, h);
                 found = true;
                 break;
             }
         }
-        if (!ok || w != kTile || h != kTile) px.clear(); // no file: an all-clear tile
-        else Premultiply(px);
+        if (!ok || w != kTile || h != kTile) px->clear(); // no file: an all-clear tile
+        else Premultiply(*px);
         std::lock_guard lock(g_hiLock);
         auto it = g_hi.find(id);
         if (it != g_hi.end()) {
@@ -217,7 +252,8 @@ void HiWorker() {
 }
 
 // The hi tile's pixels if read (nullptr: not yet; an empty one is all clear); asks for it otherwise
-const std::vector<uint32_t>* HiTileAt(int level, int layer, int r, int c, uint64_t use) {
+std::shared_ptr<const std::vector<uint32_t>> HiTileAt(int level, int layer, int r, int c, uint64_t use) {
+    if (g_stopping.load(std::memory_order_acquire)) return nullptr;
     const int id = level << 24 | layer << 20 | r << 10 | c;
     std::lock_guard lock(g_hiLock);
     auto it = g_hi.find(id);
@@ -236,7 +272,7 @@ const std::vector<uint32_t>* HiTileAt(int level, int layer, int r, int c, uint64
         }
     }
     it->second.lastUse = use;
-    return it->second.ready ? &it->second.px : nullptr;
+    return it->second.ready ? it->second.px : nullptr;
 }
 
 // The map square on screen: world x 0 at x0, world north edge at y0, side metres * zoom
@@ -438,15 +474,18 @@ void DrawUnder(uint8_t* mapState, const float* screen) {
     const float mx = (clip[0] + clip[2]) * 0.5f, my = (clip[1] + clip[3]) * 0.5f;
     struct Fine {
         int level, r, c;
-        const std::vector<uint32_t>* px;
+        std::shared_ptr<const std::vector<uint32_t>> px;
     };
+    static std::vector<Fine> fine;
+    static std::vector<std::pair<float, int>> order;
+    static std::vector<std::pair<int, int>> cells;
+    static std::vector<Fine> got;
     auto drawLayer = [&](int layer, const float* at, int budget) {
         g_thumbId = g_thumb[layer].empty() ? 0
                     : hdpool::Request(w.raw, g_thumb[layer].data(), (g_keyBase ^ (0x7468756d62ull + layer) * 0x9e3779b97f4a7c15ull) | 1, 1);
-        std::vector<uint8_t> needLo(static_cast<size_t>(g_cols) * g_rows, 1);
-        std::vector<Fine> fine;
+        fine.clear();
         if (zoomedIn) {
-            std::vector<std::pair<float, int>> order; // the 1x tiles in view with something drawn, nearest the middle first
+            order.clear(); // the 1x tiles in view with something drawn, nearest the middle first
             for (int r = r0; r <= r1; ++r)
                 for (int c = c0; c <= c1; ++c) {
                     if (g_tiles[layer][static_cast<size_t>(r) * g_cols + c].empty()) continue;
@@ -460,7 +499,7 @@ void DrawUnder(uint8_t* mapState, const float* screen) {
                 for (int level = bestLevel; level >= 0; --level) {
                     const int k = kLevelScale[level];
                     const float fts = ts / k;
-                    std::vector<std::pair<int, int>> cells;
+                    cells.clear();
                     for (int r = lr * k; r < (lr + 1) * k; ++r)
                         for (int c = lc * k; c < (lc + 1) * k; ++c) {
                             const float sx0 = dx + c * fts, sy0 = dy + r * fts;
@@ -469,12 +508,12 @@ void DrawUnder(uint8_t* mapState, const float* screen) {
                         }
                     if (used + static_cast<int>(cells.size()) > budget) continue; // over budget: a coarser level
                     used += static_cast<int>(cells.size());
-                    std::vector<Fine> got;
+                    got.clear();
                     for (auto [r, c] : cells)
-                        if (const std::vector<uint32_t>* px = HiTileAt(level, layer, r, c, g_use)) got.push_back({level, r, c, px});
+                        if (auto px = HiTileAt(level, layer, r, c, g_use)) got.push_back({level, r, c, std::move(px)});
                     if (got.size() == cells.size()) { // all read: drawn from them, over the 1x tile (which shows until
                         // they are on the GPU, so there is never a hole)
-                        fine.insert(fine.end(), got.begin(), got.end());
+                        fine.insert(fine.end(), std::make_move_iterator(got.begin()), std::make_move_iterator(got.end()));
                         break;
                     }
                 }
@@ -484,18 +523,19 @@ void DrawUnder(uint8_t* mapState, const float* screen) {
         for (int r = r0; r <= r1; ++r)
             for (int c = c0; c <= c1 && drawn < 48; ++c) {
                 const auto& t = g_tiles[layer][static_cast<size_t>(r) * g_cols + c];
-                if (!needLo[static_cast<size_t>(r) * g_cols + c] || t.empty()) continue;
+                if (t.empty()) continue;
                 const uint64_t key = (g_keyBase ^ (static_cast<uint64_t>(layer * 4096 + r * 64 + c + 1) * 0xd6e8feb86659fd93ull)) | 1;
                 DrawTile(w.raw, t.data(), key, dx, dy, s, static_cast<float>(c * kTile), static_cast<float>(r * kTile), static_cast<float>(kTile), at);
                 ++drawn;
             }
         for (const Fine& f : fine) {
-            if (f.px->empty()) continue; // all clear
+            if (!f.px || f.px->empty()) continue; // all clear
             const float tilePx = static_cast<float>(kTile) / kLevelScale[f.level]; // in desk.png pixels
             const uint64_t key = (g_keyBase ^ 0x9e3779b97f4a7c15ull ^
                                   (static_cast<uint64_t>(f.level << 24 | layer << 20 | f.r << 10 | f.c) + 1) * 0xc2b2ae3d27d4eb4full) | 1;
             DrawTile(w.raw, f.px->data(), key, dx, dy, s, f.c * tilePx, f.r * tilePx, tilePx, at, 2);
         }
+        fine.clear();
     };
     // Under the map (sub-layer 0x80, after the game's dark backdrop: under the map and under the key hints, their key
     // caps too, so the desk runs on beneath them)

@@ -1,0 +1,2 @@
+- More stable: fixes for rare crashes and leaks in the Map Desk, the 3D dungeon view, the detailed dungeon maps, shared pins and the log files.
+- If a future game update moves something the chest glow uses (G G and Find's glow through walls), only the glow switches off instead of the whole mod.

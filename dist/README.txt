@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.61
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.63
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -418,6 +418,12 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.63
+- More stable: fixes for rare crashes and leaks in the Map Desk, the 3D dungeon view, the
+  detailed dungeon maps, shared pins and the log files.
+- If a future game update moves something the chest glow uses (G G and Find's glow through
+  walls), only the glow switches off instead of the whole mod.
+
 1.3.62
 - Sturdier against game updates: if an update changes something the mod uses, only the
   features that need it switch off, the rest of the map keeps working, and the log says

@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -239,10 +240,12 @@ inline std::wstring SettingsPath() {
 
 // The game's interact keys, read again when the file changes (checked at most every 2 s).
 inline Keys GameInteractKeys() {
+    static std::mutex lock;
     static Keys keys{{'E', 0}, 1, false};
     static uint64_t checkedAt = 0;
     static FILETIME seen{};
     static std::wstring path;
+    std::lock_guard guard(lock);
     const uint64_t now = GetTickCount64();
     if (checkedAt && now - checkedAt < 2000) return keys;
     checkedAt = now;

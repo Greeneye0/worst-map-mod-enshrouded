@@ -79,7 +79,7 @@ struct Model {
 };
 // The fine picture of the area the view's middle is over
 struct Fine {
-    const Model* of = nullptr;
+    std::shared_ptr<const Model> of;
     std::vector<std::vector<uint32_t>> tiles; // [tz * tilesX + tx]
 };
 std::mutex g_lock;
@@ -249,12 +249,12 @@ void BuildModel(std::shared_ptr<const DetailSet> set, int area, uint32_t epoch) 
         g_modelPending.erase(area);
     }
 }
-void BuildFine(std::shared_ptr<const Model> model) {
+void BuildFine(std::shared_ptr<const Model> model, uint32_t epoch) {
     greeneye::Lease lease;
     if (lease) {
         const uint64_t t0 = GetTickCount64();
         auto f = std::make_shared<Fine>();
-        f->of = model.get();
+        f->of = model;
         f->tiles.resize(static_cast<size_t>(model->tilesX) * model->tilesZ);
         InParallel(f->tiles.size(), [&](size_t i) {
             if (model->lod[0].tileSolid[i] > 0) // (as the coarse ones: only where there is ground)
@@ -262,7 +262,7 @@ void BuildFine(std::shared_ptr<const Model> model) {
         });
         if (g_log) g_log("Dev: spin view: fine pictures of an area: %zu tiles in %llu ms", f->tiles.size(), GetTickCount64() - t0);
         std::lock_guard<std::mutex> lock(g_lock);
-        g_fine = f;
+        if (epoch == g_modelEpoch) g_fine = f;
     }
     g_building = false;
 }
@@ -699,9 +699,9 @@ void Draw(void* widgetRaw, float left, float top, float right, float bottom) {
     std::shared_ptr<const Model> midModel;
     for (const Seen& sn : seen)
         if (sn.area == mid && sn.model) midModel = sn.model;
-    if (fine && fine->of != midModel.get()) fine.reset();
+    if (fine && fine->of != midModel) fine.reset();
     for (int i = 0; i < launches; ++i) std::thread(BuildModel, g_set, launch[i], epoch).detach();
-    if (midModel && !fine && !g_building.exchange(true)) std::thread(BuildFine, midModel).detach();
+    if (midModel && !fine && !g_building.exchange(true)) std::thread(BuildFine, midModel, epoch).detach();
     const bool whole = toBuild < 0 && (fine || !midModel);
 #ifdef UMM_DEV_BRIDGE
     {

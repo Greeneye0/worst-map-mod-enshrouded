@@ -25,17 +25,21 @@ if not exist build mkdir build
 echo Compiling unlock-map-markers.dll...
 rem The version in the log: mod.json's
 for /f "tokens=2 delims=:, " %%v in ('findstr /c:"\"version\"" mod.json') do set "UMM_VER=%%~v"
-cl /nologo /std:c++20 /O2 /EHsc /MT /LD /W4 /utf-8 /DUMM_VERSION=\"%UMM_VER%\" /I "%GREENEYE_COMMON%" ^
+cl /nologo /std:c++20 /O2 /Zi /EHsc /Gy /Zc:inline /MT /LD /W4 /utf-8 /DUMM_VERSION=\"%UMM_VER%\" /I "%GREENEYE_COMMON%" ^
     src\main.cpp src\map_key_panel.cpp src\scan.cpp src\lang.cpp src\layout_table.cpp ^
     /Fo:build\ ^
     /Fe:bin\loader\unlock-map-markers.dll ^
-    /link /INCREMENTAL:NO /IMPLIB:build\unlock-map-markers.lib user32.lib psapi.lib
+    /Fd:build\ ^
+    /link /INCREMENTAL:NO /DEBUG /OPT:REF /OPT:ICF /PDB:bin\unlock-map-markers.pdb /MAP:bin\unlock-map-markers.map /IMPLIB:build\unlock-map-markers.lib user32.lib psapi.lib
 if errorlevel 1 exit /b 1
 copy /y mod.json bin\loader\mod.json >nul
 if errorlevel 1 exit /b 1
 copy /y data\veins.bin bin\loader\veins.bin >nul
+if errorlevel 1 exit /b 1
 copy /y data\ground.bin bin\loader\ground.bin >nul
+if errorlevel 1 exit /b 1
 copy /y data\halls.bin bin\loader\halls.bin >nul
+if errorlevel 1 exit /b 1
 if not exist bin\loader\detail mkdir bin\loader\detail
 copy /y data\detail\* bin\loader\detail\ >nul
 if errorlevel 1 exit /b 1
@@ -56,8 +60,12 @@ copy /y data\desk\hi\* bin\loader\desk\hi\ >nul
 if errorlevel 1 exit /b 1
 if not exist bin\loader\desk\mid mkdir bin\loader\desk\mid
 copy /y data\desk\mid\* bin\loader\desk\mid\ >nul
+if errorlevel 1 exit /b 1
 rem the survivor sheets in each language (tools\resources\desk_langs.py)
-if exist data\desk\lang xcopy /e /i /y /q data\desk\lang bin\loader\desk\lang >nul
+if exist data\desk\lang (
+    xcopy /e /i /y /q data\desk\lang bin\loader\desk\lang >nul
+    if errorlevel 1 exit /b 1
+)
 rem the props the mod draws itself (tools\resources\desk_props.py)
 if exist data\desk\props xcopy /e /i /y /q data\desk\props bin\loader\desk\props >nul
 if errorlevel 1 exit /b 1

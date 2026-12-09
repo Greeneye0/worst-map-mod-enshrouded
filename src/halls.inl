@@ -2832,11 +2832,14 @@ bool DetailPixel(const Detail& d, float wx, float wz, float ppm, uint32_t& out) 
     }
     // light and materials: between the cells' middles
     const float gx = std::max(0.0f, lx - 0.5f), gz = std::max(0.0f, lz - 0.5f);
-    const int ix = std::min(static_cast<int>(gx), d.w - 2), iz = std::min(static_cast<int>(gz), d.h - 2);
-    const float ax = std::min(1.0f, gx - ix), az = std::min(1.0f, gz - iz);
-    const size_t at = static_cast<size_t>(iz) * d.w + ix;
+    const int ix = d.w >= 2 ? std::min(static_cast<int>(gx), d.w - 2) : 0;
+    const int iz = d.h >= 2 ? std::min(static_cast<int>(gz), d.h - 2) : 0;
+    const int ix1 = std::min(ix + 1, d.w - 1), iz1 = std::min(iz + 1, d.h - 1);
+    const float ax = d.w >= 2 ? std::min(1.0f, gx - ix) : 0.0f;
+    const float az = d.h >= 2 ? std::min(1.0f, gz - iz) : 0.0f;
     const float wts[4] = {(1 - ax) * (1 - az), ax * (1 - az), (1 - ax) * az, ax * az};
-    const size_t idx[4] = {at, at + 1, at + d.w, at + d.w + 1};
+    const size_t idx[4] = {static_cast<size_t>(iz) * d.w + ix, static_cast<size_t>(iz) * d.w + ix1,
+                           static_cast<size_t>(iz1) * d.w + ix, static_cast<size_t>(iz1) * d.w + ix1};
     // (a wall's or empty cell's light isn't the floor's: the floor's own, of the cells that are floor)
     float sun = 0.0f, mul = 0.0f, lit = 0.0f;
     for (int a = 0; a < 4; ++a)
@@ -3411,13 +3414,13 @@ struct HhpLink {          // 20 bytes, as Hollow Halls Progression lays it out
 };
 static_assert(sizeof(HhpLink) == 20, "Hollow Halls Progression link layout");
 
+HhpLink* g_hhpBlock = nullptr;
+uint64_t g_hhpNextTry = 0;
 HhpLink* HhpBlock() {
-    static HhpLink* block = nullptr;
-    static uint64_t nextTry = 0;
-    if (block) return block;
+    if (g_hhpBlock) return g_hhpBlock;
     const uint64_t now = GetTickCount64();
-    if (now < nextTry) return nullptr;
-    nextTry = now + 2000;
+    if (now < g_hhpNextTry) return nullptr;
+    g_hhpNextTry = now + 2000;
     wchar_t name[64];
     swprintf_s(name, L"Local\\HollowHallsProgression.%lu", static_cast<unsigned long>(GetCurrentProcessId()));
     HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
@@ -3428,8 +3431,15 @@ HhpLink* HhpBlock() {
         UnmapViewOfFile(view);
         view = nullptr;
     }
-    block = view;
-    return block;
+    g_hhpBlock = view;
+    return g_hhpBlock;
+}
+void ReleaseHhpBlock() {
+    if (g_hhpBlock) {
+        UnmapViewOfFile(g_hhpBlock);
+        g_hhpBlock = nullptr;
+    }
+    g_hhpNextTry = 0;
 }
 
 // The number a Hollow Halls beacon is shown with: halls.bin keeps Hollow Halls Progression's stored order (its saved

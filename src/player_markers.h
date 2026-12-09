@@ -61,20 +61,32 @@ inline unsigned SlotFor(uint32_t id) { return (id * 2654435761u) % 64; }
 // palette colour it granted a player in place of their join colour, shared in
 // "Local\GreeneyePortalColours-<process id>" = {u32 'GPC1', u8 slot + 1 per player id 0..64}.
 // Looked for every 3 s until Town Portal has made it; null without Town Portal.
+inline const uint8_t* g_portalColoursView = nullptr;
+inline uint64_t g_portalColoursRetryAt = 0;
 inline const uint8_t* PortalColours() {
-    static const uint8_t* view = nullptr;
-    static uint64_t retryAt = 0;
-    if (view) return view;
+    if (g_portalColoursView) return g_portalColoursView;
     const uint64_t now = GetTickCount64();
-    if (now < retryAt) return nullptr;
-    retryAt = now + 3000;
+    if (now < g_portalColoursRetryAt) return nullptr;
+    g_portalColoursRetryAt = now + 3000;
     wchar_t name[64];
     swprintf_s(name, L"Local\\GreeneyePortalColours-%lu", GetCurrentProcessId());
     if (HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name)) {
-        view = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 128));
-        if (view && std::memcmp(view, "GPC1", 4) != 0) view = nullptr;
+        const uint8_t* view = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 128));
+        CloseHandle(map);
+        if (view && std::memcmp(view, "GPC1", 4) != 0) {
+            UnmapViewOfFile(view);
+            view = nullptr;
+        }
+        g_portalColoursView = view;
     }
-    return view;
+    return g_portalColoursView;
+}
+inline void ReleasePortalColours() {
+    if (g_portalColoursView) {
+        UnmapViewOfFile(g_portalColoursView);
+        g_portalColoursView = nullptr;
+    }
+    g_portalColoursRetryAt = 0;
 }
 inline uint32_t ColorFor(uint32_t id) {
     if (id >= 1 && id <= 64)

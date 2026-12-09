@@ -118,8 +118,9 @@ float g_proxyNear = 1.5f; // metres from the eye at the least (dev bridge: map a
 // The player's feet (game thread, each frame): the copies stand 1 m on the eye's side of the player, not right at the
 // eye. The walls that hide creatures are past the player; the further from the eye the copy, the less a camera error
 // moves it on screen (2026-11-11: at 1.5 m the copies still jumped when the camera stopped turning).
+SRWLOCK g_playerLock = SRWLOCK_INIT;
 float g_playerPos[3] = {};
-volatile LONG g_havePlayer = 0;
+bool g_havePlayer = false;
 // Which camera places the copies: 1 the client's view matrix (client + 0x1d20, this frame's camera, as the screen
 // markers use), 0 the renderer's camera (renderer + 0x40 -> +0x8d0: last frame's while the model systems run, so the
 // copies trailed behind a turning camera). Dev bridge: map action proxyeye.
@@ -173,9 +174,15 @@ bool PerspectiveProxy(const double eye[3], const double forward[3], Spatial& out
     // The copy's nearest point g_proxyNear metres from the eye. Close to the eye it clears every wall but magnifies the
     // camera's movement within the frame (Find used 0.15 m: the copy bounced whenever the player moved).
     double nearest = g_proxyNear;
-    if (g_havePlayer) {
+    float playerPos[3]{};
+    bool havePlayer = false;
+    AcquireSRWLockShared(&g_playerLock);
+    havePlayer = g_havePlayer;
+    if (havePlayer) std::memcpy(playerPos, g_playerPos, sizeof(playerPos));
+    ReleaseSRWLockShared(&g_playerLock);
+    if (havePlayer) {
         double d2 = 0;
-        for (int j = 0; j < 3; ++j) d2 += (g_playerPos[j] + (j == 1 ? 1.0 : 0.0) - eye[j]) * (g_playerPos[j] + (j == 1 ? 1.0 : 0.0) - eye[j]);
+        for (int j = 0; j < 3; ++j) d2 += (playerPos[j] + (j == 1 ? 1.0 : 0.0) - eye[j]) * (playerPos[j] + (j == 1 ? 1.0 : 0.0) - eye[j]);
         nearest = std::max(nearest, std::min(std::sqrt(d2) - 1.0, 12.0));
     }
     const double factor = std::min(1.0, nearest / (depth - radius));
@@ -843,29 +850,34 @@ void Install() {
     g_bind = reinterpret_cast<BindFn>(M.glowBind);
     g_upload = reinterpret_cast<UploadFn>(M.glowUpload);
     // the palette's group1 / group2 colours (two places each): red and amber for the creature copies
+    // Through the loader (it keeps the original call for reloads). A site that is no call (E8) is
+    // skipped here: the loader would refuse it and turn the whole map mod off for one glow hook.
+    auto redirectCall = [](uint8_t* callSite, void* hook) -> void* {
+        if (!callSite || *callSite != 0xE8) return nullptr;
+        if (auto* h = greeneye::Host(); h && h->redirectCall) return h->redirectCall(callSite, hook);
+        return jumppatch::RedirectCall(callSite, hook);
+    };
     {
         void* fightHooks[2] = {reinterpret_cast<void*>(&FightColourHook<0>), reinterpret_cast<void*>(&FightColourHook<1>)};
         void* alertHooks[2] = {reinterpret_cast<void*>(&AlertColourHook<0>), reinterpret_cast<void*>(&AlertColourHook<1>)};
         int hooked = 0;
         for (int k = 0; k < 2; ++k) {
             if (uint8_t* site = M.glowFight[k])
-                hooked += (g_fightNext[k] = reinterpret_cast<ColorFn2>(jumppatch::RedirectCall(site + 3, fightHooks[k]))) != nullptr;
+                hooked += (g_fightNext[k] = reinterpret_cast<ColorFn2>(redirectCall(site + 3, fightHooks[k]))) != nullptr;
             if (uint8_t* site = M.glowAlert[k])
-                hooked += (g_alertNext[k] = reinterpret_cast<ColorFn2>(jumppatch::RedirectCall(site + 3, alertHooks[k]))) != nullptr;
+                hooked += (g_alertNext[k] = reinterpret_cast<ColorFn2>(redirectCall(site + 3, alertHooks[k]))) != nullptr;
         }
         if (g_log) g_log("Chest glow: creature aggro colours %d of 4 palette calls", hooked);
     }
     // the frame function's call staging the render instances (mov rcx, r12; call; cmp qword [r12 + 0xa38], 0)
     if (uint8_t* site = M.glowStage) {
-        if (g_upload && jumppatch::CallTarget(site + 3) == reinterpret_cast<void*>(g_upload))
-            g_stageNext = reinterpret_cast<UploadFn>(jumppatch::RedirectCall(site + 3, reinterpret_cast<void*>(&StageHook)));
-        else if (g_upload) // a previous generation's redirect: chain on it
-            g_stageNext = reinterpret_cast<UploadFn>(jumppatch::RedirectCall(site + 3, reinterpret_cast<void*>(&StageHook)));
+        if (g_upload)
+            g_stageNext = reinterpret_cast<UploadFn>(redirectCall(site + 3, reinterpret_cast<void*>(&StageHook)));
     }
     if (g_log) g_log("Chest glow: copies placed before staging %s", g_stageNext ? "ready" : "not found");
     if (!g_stageNext) g_proxyFinal = 0;
     if (uint8_t* site = M.glowPalette)
-        g_paletteNext = reinterpret_cast<ColorFn>(jumppatch::RedirectCall(site + 3, reinterpret_cast<void*>(&PaletteHook)));
+        g_paletteNext = reinterpret_cast<ColorFn>(redirectCall(site + 3, reinterpret_cast<void*>(&PaletteHook)));
     if (g_log)
         g_log("Chest glow: late copy placement %s (upload %p)", g_paletteNext ? "ready" : "not found", g_upload);
     if (g_log && !ProxiesReady())
@@ -1078,12 +1090,15 @@ void UpdateKey(uint8_t* client, bool appFocused) {
     g_proxyClient.store(client, std::memory_order_relaxed);
     RefreshCreatureAggro();
     float px = 0.0f, py = 0.0f, pz = 0.0f;
-    if (client && LocalPlayerXZ(client, px, pz) && LocalPlayerY(client, py)) {
+    const bool gotPlayer = client && LocalPlayerXZ(client, px, pz) && LocalPlayerY(client, py);
+    AcquireSRWLockExclusive(&g_playerLock);
+    if (gotPlayer) {
         g_playerPos[0] = px, g_playerPos[1] = py, g_playerPos[2] = pz;
-        InterlockedExchange(&g_havePlayer, 1);
+        g_havePlayer = true;
     } else {
-        InterlockedExchange(&g_havePlayer, 0);
+        g_havePlayer = false;
     }
+    ReleaseSRWLockExclusive(&g_playerLock);
     vein_surface::Tick(client);
     static bool wasDown = false;
     static uint64_t firstTick = 0;

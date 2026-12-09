@@ -131,6 +131,7 @@ void Tick(void* scene) {
             if(g_log)g_log("Hollow Halls GPU pool: upload failed; plain maps, no retry");
             return;
         }
+        std::vector<uint32_t>().swap(g_pixels[i]); // release 256 KB CPU staging buffer once uploaded to GPU
         ++uploaded;
     }
     static uint64_t logged=0;
@@ -310,6 +311,7 @@ bool Init() {
     g_state=static_cast<State*>(host->keep("halls.gpu-pool.v2",sizeof(State)));
     if(!g_state)return false;
     // Transient upload buffers belong to the old DLL. Keep only finished GPU contents.
+    g_state->error=0;
     for(auto& slot:g_state->slots){slot.queued=false;slot.pending=0;}
     g_wanted=g_state->ticket!=0;
     g_tick=reinterpret_cast<TickFn>(host->hook(map_natives::At(native::sceneTick.rva),reinterpret_cast<void*>(TickHook),16,nullptr,0));

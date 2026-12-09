@@ -14,7 +14,7 @@ namespace xpress {
 // XPRESS Huffman (MS-XCA 2.2.4): per 64 KB of output a 256-byte table of 512 4-bit code lengths (literals, then
 // matches), then the bit stream in 16-bit words
 inline bool HuffDecode(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) {
-    std::vector<uint16_t> table(1u << 15); // symbol | length << 9, by the next 15 bits
+    thread_local std::vector<uint16_t> table(1u << 15); // symbol | length << 9, by the next 15 bits
     size_t inPos = 0, outPos = 0;
     while (outPos < outSize) {
         if (inPos + 256 + 4 > inSize) return false;
@@ -33,23 +33,29 @@ inline bool HuffDecode(const uint8_t* in, size_t inSize, uint8_t* out, size_t ou
         size_t pos = inPos + 256;
         auto read16 = [&](size_t at) -> uint32_t { return at + 1 < inSize ? in[at] | in[at + 1] << 8 : 0u; };
         uint32_t bits = read16(pos) << 16 | read16(pos + 2);
+        int validBits = (pos + 2 <= inSize ? 16 : 0) + (pos + 4 <= inSize ? 16 : 0);
         pos += 4;
         int extra = 16;
-        auto consume = [&](unsigned n) {
+        auto consume = [&](unsigned n) -> bool {
+            if (static_cast<int>(n) > validBits) return false;
             bits = n ? bits << n : bits;
             extra -= static_cast<int>(n);
+            validBits -= static_cast<int>(n);
             if (extra < 0) {
-                bits |= read16(pos) << -extra;
+                if (pos + 2 <= inSize) {
+                    bits |= read16(pos) << -extra;
+                    validBits += 16;
+                }
                 extra += 16;
                 pos += 2;
             }
+            return true;
         };
         const size_t blockEnd = (std::min)(outSize, outPos + 65536);
         while (outPos < blockEnd) {
             const uint16_t e = table[bits >> 17];
             const unsigned len = e >> 9, sym = e & 511;
-            if (!len) return false;
-            consume(len);
+            if (!len || !consume(len)) return false;
             if (sym < 256) {
                 out[outPos++] = static_cast<uint8_t>(sym);
                 continue;
@@ -60,9 +66,11 @@ inline bool HuffDecode(const uint8_t* in, size_t inSize, uint8_t* out, size_t ou
                 if (pos >= inSize) return false;
                 matchLen = in[pos++];
                 if (matchLen == 255) {
+                    if (pos + 2 > inSize) return false;
                     matchLen = read16(pos);
                     pos += 2;
                     if (matchLen == 0) { // a longer one: 32 bits
+                        if (pos + 4 > inSize) return false;
                         matchLen = read16(pos) | static_cast<size_t>(read16(pos + 2)) << 16;
                         pos += 4;
                     }
@@ -73,7 +81,7 @@ inline bool HuffDecode(const uint8_t* in, size_t inSize, uint8_t* out, size_t ou
             }
             matchLen += 3;
             const size_t offset = (offBits ? bits >> (32 - offBits) : 0u) + (size_t(1) << offBits);
-            consume(offBits);
+            if (!consume(offBits)) return false;
             if (offset > outPos || matchLen > outSize - outPos) return false;
             for (size_t k = 0; k < matchLen; ++k, ++outPos) out[outPos] = out[outPos - offset];
         }
@@ -93,7 +101,8 @@ inline bool Unpack(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSiz
     ULONG ws = 0, fws = 0, got = 0;
     if (ownUsed) *ownUsed = false;
     if (inSize <= ULONG_MAX && outSize <= ULONG_MAX && decompress && workSize && workSize(kXpressHuff, &ws, &fws) == 0) {
-        std::vector<uint8_t> work(ws);
+        thread_local std::vector<uint8_t> work;
+        if (work.size() < ws) work.resize(ws);
         if (decompress(kXpressHuff, out, static_cast<ULONG>(outSize), const_cast<PUCHAR>(in), static_cast<ULONG>(inSize),
                        &got, work.data()) == 0 && got == outSize)
             return true;

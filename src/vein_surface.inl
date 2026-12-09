@@ -299,7 +299,7 @@ size_t g_nodeStride = 0;
 
 void* g_source = nullptr; // the world's voxel source, the one at the origin
 std::mutex g_sourceMutex;
-uint64_t g_markedEpoch = 0;
+std::atomic<uint64_t> g_markedEpoch{0};
 
 uint8_t MeshReadHook(RegionSpan* regions, void* source) {
     UMM_COUNT(HcMeshRead);
@@ -637,7 +637,8 @@ void DrawPass(void* scope, uint8_t* state) {
         size_t index;
         float z;
     };
-    std::vector<Sort> order;
+    thread_local std::vector<Sort> order;
+    order.clear();
     order.reserve(mesh->triangles.size());
     auto viewZ = [&](V p) { return p.x * view[2] + p.y * view[6] + p.z * view[10] + view[14]; };
     for (size_t i = 0; i < mesh->triangles.size(); ++i) {
@@ -659,8 +660,10 @@ void DrawPass(void* scope, uint8_t* state) {
     struct Item {
         uint32_t index, piece;
     };
-    std::vector<Item> items;
-    std::vector<Piece> pieces;
+    thread_local std::vector<Item> items;
+    thread_local std::vector<Piece> pieces;
+    items.clear();
+    pieces.clear();
     items.reserve(order.size());
     PlayerMask mask;
     if (havePlayer) mask = MakeMask(view, proj, player, width, height);
