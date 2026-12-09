@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.63
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.64
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -418,6 +418,13 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.64
+- Fixed for Kiln users: looted chests, settings and other saved map data could seem lost
+  after updating the mod. When your own copy of the mod is in greeneye\, Kiln runs it from
+  a new folder for every version, so each update started fresh. Saved files are now always
+  kept in the mod's folder in greeneye\, whichever folder runs it, and what was saved in
+  Kiln's older version folders is taken back in once.
+
 1.3.63
 - More stable: fixes for rare crashes and leaks in the Map Desk, the 3D dungeon view, the
   detailed dungeon maps, shared pins and the log files.

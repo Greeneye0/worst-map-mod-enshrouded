@@ -246,7 +246,7 @@ const void* DepositIcon(size_t d) {
 
 void SaveManualBosses() {
     if (g_bossCharacter.empty()) return;
-    const std::string path = greeneye::DataPath("defeated_bosses.ini");
+    const std::string path = greeneye::SavePath("defeated_bosses.ini");
     const std::string section = "Character_" + g_bossCharacter;
     auto save = [&](const char* key, const char* legacyKey, const std::unordered_set<uint16_t>& set) {
         std::vector<uint16_t> spots(set.begin(), set.end());
@@ -341,7 +341,7 @@ void UpdateManualBosses(uint8_t* client) {
     if (name.empty() || name == g_bossCharacter) return;
     g_bossCharacter = name;
     async_io::Flush(); // the writer's queue on disk before reading
-    const std::string path = greeneye::DataPath("defeated_bosses.ini");
+    const std::string path = greeneye::SavePath("defeated_bosses.ini");
     const std::string section = "Character_" + name;
     bool legacy = false;
     auto load = [&](const char* key, const char* legacyKey, bool (*isKind)(size_t), std::unordered_set<uint16_t>& set) {

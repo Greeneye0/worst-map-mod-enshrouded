@@ -819,7 +819,7 @@ size_t NodeStride(const GreeneyeHost* h, uint8_t* markDirty) {
 
 // Each hook goes through the loader, so Town Portal can share the upscale call
 void Install() {
-    if (!GetPrivateProfileIntA("General", "GGVeinSurfaces", 1, greeneye::DataPath("minimap_config.ini"))) return;
+    if (!GetPrivateProfileIntA("General", "GGVeinSurfaces", 1, greeneye::SavePath("minimap_config.ini"))) return;
     const GreeneyeHost* h = greeneye::Host();
     map_natives::Ensure(h, g_log);
     if (!h || !h->read || !h->redirectCall || !map_natives::At(kRvaUploadRange) || !map_natives::At(kRvaAddPass) || !map_natives::At(kRvaBufferHandle) || !map_natives::At(kRvaNewCommandBlock) || !map_natives::At(kRvaVertexLayout) || !map_natives::At(kRvaUpscaled) || !map_natives::At(kRvaUpscaleCall) || !map_natives::At(kRvaUpscale) || !map_natives::At(kRvaMeshReadCall) || !map_natives::At(kRvaMeshRead) || !map_natives::At(kRvaProcessCall) || !map_natives::At(kRvaProcess) || !map_natives::At(kRvaMarkDirty)) {

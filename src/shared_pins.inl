@@ -76,7 +76,7 @@ bool Same(const Pin& p, float x, float y, float z, uint32_t type) {
     return p.type == type && std::fabs(p.x - x) <= 1.5f && std::fabs(p.z - z) <= 1.5f && std::fabs(p.y - y) <= 4.0f;
 }
 
-std::string Path() { return greeneye::DataPath("shared_pins.ini"); }
+std::string Path() { return greeneye::SavePath("shared_pins.ini"); }
 
 // ---- the registry (reg = *(ecs + 0x3ed0), ecs = *(gameClient + 0x480af0))
 uint8_t* Registry(uint8_t* gameClient) {

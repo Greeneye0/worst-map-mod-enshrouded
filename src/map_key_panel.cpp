@@ -3542,7 +3542,7 @@ bool ReplayMark(uint8_t* client, const MarkStep& s) {
 // The history is kept in filter_history.txt, so Ctrl+Z still reaches back after a hot reload or a restart: the rows'
 // hashes once, then each snapshot as one 0/1 per row (the last one seen, the undo steps oldest first, the redo steps).
 // A file for other rows (another world, a build with new rows) starts the history over like a world change.
-std::string FilterHistoryPath() { return greeneye::DataPath("filter_history.txt"); }
+std::string FilterHistoryPath() { return greeneye::SavePath("filter_history.txt"); }
 
 void SaveFilterHistory() {
     if (g_filterLastSeen.states.empty()) return;
@@ -4199,7 +4199,7 @@ size_t g_lootPendingChest = kTotalChestCount; // chest the interact key was pres
 uint64_t g_lootPendingTick = 0;
 
 std::string GetLootedChestsPath() {
-    return greeneye::DataPath("looted_chests.ini");
+    return greeneye::SavePath("looted_chests.ini");
 }
 
 void CollectAltarPositions(uint8_t* client, std::vector<std::pair<int32_t, int32_t>>& out) {
@@ -14564,7 +14564,7 @@ void SetMinimapMouseControl(bool enable, HWND hwnd) {
 
 // The mod's folder, not the DLL's: a hot-reloaded generation runs from a shadow copy in .hot\.
 std::string GetMinimapConfigPath() {
-    return greeneye::DataPath("minimap_config.ini");
+    return greeneye::SavePath("minimap_config.ini");
 }
 
 // [Keys] from the file; writeMissing (the first read) adds the ones it lacks, so they can be found there.

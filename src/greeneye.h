@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstddef>
 #include <cwchar>
+#include <cstring>
+#include <string>
 
 // The host's API. 3 (loader 1.2.4) only adds GreeneyeHost::loader, so mods keep "api": 2 in
 // mod.json and still load under API 2 hosts (older loaders, Kiln's adapter).
@@ -140,6 +142,104 @@ inline const char* DataPath(const char* file)
         from = game;
     }
     WideCharToMultiByte(CP_ACP, 0, from, -1, dir, sizeof(dir), nullptr, nullptr);
+    snprintf(path, sizeof(path), "%s%s", dir, file);
+    return path;
+}
+
+// Where files the player makes (settings, looted chests, logs) are kept: the mod's folder in the game's greeneye\
+// folder, whichever folder the mod runs from. Kiln runs a mod from its Library (a new folder for every version) when
+// the player's own copy is in greeneye\, so files saved beside the DLL there were lost at each update. Empty: the
+// data folder (standalone, or before SetSaveDir).
+inline wchar_t* SaveDirBuffer()
+{
+    static wchar_t dir[MAX_PATH] = L"";
+    return dir;
+}
+
+// The same file or folder on disk, however the two paths are spelled (case, short names, junctions, links): compared by
+// volume and file id; by the full path text only when either can't be opened.
+inline bool SameOnDisk(const std::wstring& a, const std::wstring& b)
+{
+    auto id = [](const std::wstring& p, BY_HANDLE_FILE_INFORMATION* info) {
+        HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        const bool ok = GetFileInformationByHandle(h, info) != 0;
+        CloseHandle(h);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION x{}, y{};
+    if (id(a, &x) && id(b, &y))
+        return x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+    wchar_t fa[MAX_PATH]{}, fb[MAX_PATH]{};
+    GetFullPathNameW(a.c_str(), MAX_PATH, fa, nullptr);
+    GetFullPathNameW(b.c_str(), MAX_PATH, fb, nullptr);
+    return _wcsicmp(fa, fb) == 0;
+}
+
+// The mod.json in dir names this id ("id": "<id>").
+inline bool FolderHoldsMod(const std::wstring& dir, const char* id)
+{
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (dir + L"mod.json").c_str(), L"rb") || !f) return false;
+    char text[4096]{};
+    const size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = 0;
+    const char* key = strstr(text, "\"id\"");
+    if (!key) return false;
+    const char* colon = strchr(key + 4, ':');
+    const char* open = colon ? strchr(colon, '"') : nullptr;
+    const char* close = open ? strchr(open + 1, '"') : nullptr;
+    return close && size_t(close - open - 1) == strlen(id) && _strnicmp(open + 1, id, strlen(id)) == 0;
+}
+
+// modDir in <game>\greeneye\: kept as is (Greeneye Loader, or Kiln's own copy there). Elsewhere (Kiln's Library): the
+// folder in <game>\greeneye\ whose mod.json is this mod (the player's own install, under any name), else
+// <game>\greeneye\<id>\, made when missing. Returns true when that is not modDir.
+inline bool SetSaveDir(const wchar_t* modDir, const char* id)
+{
+    wchar_t game[MAX_PATH];
+    GameDir(game, MAX_PATH);
+    const std::wstring root = std::wstring(game) + L"greeneye\\";
+    wchar_t full[MAX_PATH]{};
+    if (!modDir || !*modDir || !GetFullPathNameW(modDir, MAX_PATH, full, nullptr) || !*game) return false;
+    if (_wcsnicmp(full, root.c_str(), root.size()) == 0) {
+        wcsncpy_s(SaveDirBuffer(), MAX_PATH, full, _TRUNCATE);
+        return false;
+    }
+    std::wstring dir;
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileW((root + L"*").c_str(), &fd);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            const std::wstring d = root + fd.cFileName + L"\\";
+            if (FolderHoldsMod(d, id)) {
+                dir = d;
+                break;
+            }
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    if (dir.empty()) {
+        wchar_t wide[64]{};
+        MultiByteToWideChar(CP_UTF8, 0, id, -1, wide, 64);
+        dir = root + wide + L"\\";
+        CreateDirectoryW(root.c_str(), nullptr);
+        CreateDirectoryW(dir.c_str(), nullptr);
+    }
+    wcsncpy_s(SaveDirBuffer(), MAX_PATH, dir.c_str(), _TRUNCATE);
+    return !SameOnDisk(dir, modDir); // the same folder reached by another path: nothing to take in
+}
+
+// Absolute path of a file the player's game makes (see SaveDirBuffer); DataPath's folder before SetSaveDir.
+inline const char* SavePath(const char* file)
+{
+    if (!*SaveDirBuffer()) return DataPath(file);
+    static thread_local char path[MAX_PATH * 3];
+    char dir[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_ACP, 0, SaveDirBuffer(), -1, dir, sizeof(dir), nullptr, nullptr);
     snprintf(path, sizeof(path), "%s%s", dir, file);
     return path;
 }

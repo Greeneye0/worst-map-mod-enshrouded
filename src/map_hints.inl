@@ -24,7 +24,7 @@ const inp::Binding& EmbervaleTravelBinding() {
     static inp::FileWatch iniWatch;
     static uint64_t checkedAt = 0;
     static bool installed = false;
-    const std::string dir = greeneye::DataPath("..\\map-teleport\\");
+    const std::string dir = greeneye::SavePath("..\\map-teleport\\");
     const std::string ini = dir + "map-teleport.ini";
     const uint64_t now = GetTickCount64();
     if (!checkedAt || now - checkedAt >= 2000) {

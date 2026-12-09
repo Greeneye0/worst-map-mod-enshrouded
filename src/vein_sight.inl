@@ -308,7 +308,7 @@ void ZoneFillHook(uint32_t* header, uint8_t* storage, uint8_t* frame, uint8_t* m
 
 void InstallZoneHook() {
     g_enabled = GetPrivateProfileIntA("General", "GGVeinOutlines", 1,
-                                     greeneye::DataPath("minimap_config.ini")) != 0;
+                                     greeneye::SavePath("minimap_config.ini")) != 0;
     if (!g_enabled) {
         if (g_log) g_log("Vein sight: mining outlines disabled; GG chest glow unchanged");
         return;

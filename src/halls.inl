@@ -247,7 +247,7 @@ const std::vector<float>& StepAlphas() {
     return alphas;
 }
 
-std::string StepsPath(const std::string& world) { return greeneye::DataPath(("hall_steps_" + world + ".bin").c_str()); }
+std::string StepsPath(const std::string& world) { return greeneye::SavePath(("hall_steps_" + world + ".bin").c_str()); }
 
 void SaveSteps() {
     g_stepsDirty = false;

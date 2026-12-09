@@ -47,12 +47,12 @@ void LogMessage(const char* fmt, ...) {
     char line[1100];
     std::snprintf(line, sizeof(line), "[%04u-%02u-%02u %02u:%02u:%02u.%03u] %s\n", st.wYear, st.wMonth, st.wDay,
                   st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, message);
-    async_io::Append(greeneye::DataPath("unlock_map_markers.log"), line);
+    async_io::Append(greeneye::SavePath("unlock_map_markers.log"), line);
 }
 
 void WriteStatusFile(const char* state) {
     FILE* fp = nullptr;
-    if (fopen_s(&fp, greeneye::DataPath("UnlockMapMarkers.status"), "w") == 0 && fp) {
+    if (fopen_s(&fp, greeneye::SavePath("UnlockMapMarkers.status"), "w") == 0 && fp) {
         std::fprintf(fp, "state=%s\n", state);
         std::fprintf(fp, "patched=%d\n", g_patchesApplied ? 1 : 0);
         std::fprintf(fp, "image_base=0x%llx\n", static_cast<unsigned long long>(g_imageBase));
@@ -287,6 +287,8 @@ static void RaiseMapTextureBudget(bool firstStart) {
     LogMessage("Map textures: UI texture heap raised from 128 to 256 MiB%s", firstStart ? "" : " (from the next start)");
 }
 
+#include "save_move.inl"
+
 // Greeneye Loader (greeneye\unlock-map-markers\unlock-map-markers.dll). With the loader's API 2
 // every hook goes through the loader, so the mod can be hot reloaded while the game runs.
 GREENEYE_MOD_START
@@ -299,6 +301,7 @@ GREENEYE_MOD_START
     if (!greeneye::ClaimProcess(L"UnlockMapMarkers", host)) {
         return false;
     }
+    if (greeneye::SetSaveDir(host->modDir, "unlock-map-markers")) save_move::Run(host->modDir);
     if (greeneye::Host()) {
         unlock_map_markers::UseKeptState(static_cast<unlock_map_markers::KeptState*>(
             host->keep("unlock-map-markers.state", sizeof(unlock_map_markers::KeptState))));
