@@ -813,6 +813,20 @@ const Row kTable[] = {
      "清除路径点", "清除航點", "ล้างจุดอ้างอิง"},
     {"Send Ping", "Ping senden", "Envoyer un ping", "Invia Ping", "Enviar ubicación", "Enviar Localização", "Wyślij sygnał",
      "Отправить метку", "Відправити мітку", "İşaret Gönder", "場所を発信", "핑 보내기", "发送标记", "傳送標記位置", "ส่งสัญญาณ"},
+    // PlayerArrow: Settings > Minimap, which way your own arrow points on the minimap and the dungeon maps (Offshade)
+    {"Player Arrow", "Spielerpfeil", "Flèche du joueur", "Freccia del giocatore", "Flecha del jugador", "Seta do jogador",
+     "Strzałka gracza", "Стрелка игрока", "Стрілка гравця", "Oyuncu oku", "プレイヤーの矢印", "플레이어 화살표", "玩家箭头",
+     "玩家箭頭", "ลูกศรผู้เล่น"},
+    // ArrowCharacter: Player Arrow's first choice, the way the character faces
+    {"Character", "Charakter", "Personnage", "Personaggio", "Personaje", "Personagem", "Postać", "Персонаж", "Персонаж",
+     "Karakter", "キャラクター", "캐릭터", "角色", "角色", "ตัวละคร"},
+    // ArrowCamera: Player Arrow's second choice, the way the camera looks (the word as in CameraUp)
+    {"Camera", "Kamera", "Caméra", "Camera", "Cámara", "Câmera", "Kamera", "Камера", "Камера", "Kamera", "カメラ", "카메라",
+     "镜头", "鏡頭", "กล้อง"},
+    // LevelNumbers: Settings > World Map, under Level Areas: the level badges on the areas (off: tint and borders only)
+    {"Level Numbers", "Levelzahlen", "Numéros de niveau", "Numeri di livello", "Números de nivel", "Números de nível",
+     "Numery poziomów", "Номера уровней", "Номери рівнів", "Seviye sayıları", "レベルの数字", "레벨 숫자", "等级数字",
+     "等級數字", "ตัวเลขเลเวล"},
 };
 // clang-format on
 

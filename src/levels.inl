@@ -144,7 +144,7 @@ void DrawLevelBordersOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapS
 // The levels: a dark badge per area piece, on its point deepest inside, its frame in the area's colour. Drawn after the
 // mod's icons (with the borders, under them, wooden chests covered the numbers, 2026-11-14)
 void DrawLevelBadgesOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
-    if (!g_levelAreas || !widgetRaw) return;
+    if (!g_levelAreas || !g_levelNumbers || !widgetRaw) return; // (Settings > Level Numbers off: tint and borders only)
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float left = rootRect[0], top = rootRect[1];

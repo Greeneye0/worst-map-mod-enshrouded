@@ -1,0 +1,2 @@
+- Settings > Minimap > Player Arrow: Character or Camera. With Camera, your arrow on the minimap and the dungeon maps points the way the camera looks instead of the way your character faces. Requested by Offshade and SwampyDan.
+- Settings > World Map > Level Numbers, under Level Areas: turn it off to keep the areas' tint and borders without the level badges. Requested by HadToRegister.

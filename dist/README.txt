@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.64
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.65
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -226,6 +226,9 @@ ignore the keyboard.
   100% (100% at first). While you hold Shift+Alt to use the minimap it is drawn solid.
 - Minimap Rotation: NORTH UP, FACING UP (the minimap turns with your character; the N
   shows where north is), or CAMERA UP (it turns with the camera, so what's ahead on screen is up).
+- Player Arrow: CHARACTER (as before) or CAMERA: your arrow on the minimap and the dungeon maps
+  points the way the camera looks instead of the way your character faces. With NORTH UP the
+  map stays still and only the arrow turns with the camera.
 - Off the minimap: your waypoint and the quest you track in the Journal show on the minimap's
   edge, pointing their way, until they come into range (with FACING UP, the N rides the edge too).
 - Time Format: 1:00 PM or 13:00 for the minimap's clock (at first it follows Windows).
@@ -262,6 +265,8 @@ ignore the keyboard.
   between them and each area's level in a badge. Read from the levels the game gives its
   spawners, loot and props. Tint Strength, under it, sets how strongly the colors cover the map
   (10% to 80%, 50% at first); the borders and badges stay.
+- Level Numbers, under Level Areas, on at first: off hides the level badges and leaves the tint
+  and the borders.
 - Vanilla World Map (LOOK), off at first: the world map exactly as the game draws it, as your
   friends without the mod see it (the game's markers, fog, zoom and filter menu; no Map Key or
   added pins). The minimap stays, and its cog (hold Shift + Alt so the cursor appears) is then
@@ -418,6 +423,13 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.65
+- Settings > Minimap > Player Arrow: Character or Camera. With Camera, your arrow on the
+  minimap and the dungeon maps points the way the camera looks instead of the way your
+  character faces. Requested by Offshade and SwampyDan.
+- Settings > World Map > Level Numbers, under Level Areas: turn it off to keep the areas' tint
+  and borders without the level badges. Requested by HadToRegister.
+
 1.3.64
 - Fixed for Kiln users: looted chests, settings and other saved map data could seem lost
   after updating the mod. When your own copy of the mod is in greeneye\, Kiln runs it from

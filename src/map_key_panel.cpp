@@ -422,6 +422,7 @@ size_t TownPortalCount();
 bool g_minimapShowTerrain = true;
 bool g_minimapThinBorder = false; // a thin line instead of the ornate frame
 int g_minimapRotMode = 0;          // Minimap Rotation: 0 North Up, 1 Facing Up, 2 Camera Up (HeadingUp=0/1/2)
+bool g_minimapArrowCamera = false; // Settings > Player Arrow: your arrow points the way the camera looks, not the character (ArrowCamera=1)
 bool g_minimapHeadingUp = false;  // Settings > Minimap Rotation: the map turns so the way you face is up (HeadingUp=1)
 // This frame's minimap turn (identity when north is up): MmRotate takes a world offset or direction (x east, z north)
 // to the minimap's view (x right, z up), MmUnrotate back
@@ -441,6 +442,7 @@ bool g_regionFilterEnabled = false; // Settings > Advanced: the Map Key's Region
 bool g_levelAreas = false;          // Settings > Advanced: the World Map in level areas (levels.inl)
 int g_fogRevealPct = 100;          // Settings > Fog Reveal Radius, 50 to 500 % of the game's (FogRevealPct; izisot)
 int g_minimapOpacityPct = 100;     // Settings > Minimap Opacity, 20 to 100 % (MinimapOpacity; Meagermean)
+bool g_levelNumbers = true;         // Level Areas' level badges; off leaves the tint and the borders alone (LevelNumbers=0)
 int g_levelTintPct = 50;            // its tint's strength, 10 to 80 % (requested by dremen); borders and badges stay
 bool g_hoverPanels = false;        // Settings: the dark panel behind hover names on the World Map (HoverPanels=1; off at first: rakeri1)
 bool g_regionNames = true;          // Settings > Advanced: the regions' names on the World Map (regions.inl)
@@ -9979,7 +9981,7 @@ float SettingsSegWidth() {
     float w0 = std::max(TextWidth(T(Str::SunMoon)), TextWidth(T(Str::Weather))) + 36.0f;
     float w1 = std::max({TextWidth(T(Str::Hide)), TextWidth(T(Str::GreyedOut)), TextWidth(T(Str::Show))}) + 36.0f;
     float w2 = std::max({TextWidth(T(Str::BorderOrnate)), TextWidth(T(Str::BorderThin)), TextWidth(T(Str::NorthUp)),
-                         TextWidth(T(Str::HeadingUp))}) + 36.0f;
+                         TextWidth(T(Str::HeadingUp)), TextWidth(T(Str::ArrowCharacter)), TextWidth(T(Str::ArrowCamera))}) + 36.0f;
     float w3 = TextWidth(T(Str::RemoveAllLocks)) + 36.0f;
     return std::max(118.0f, std::max({w0, w1, w2, w3}));
 }
@@ -9999,6 +10001,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::LootedChests)) * 1.6f, // drawn wider than the estimate; its two buttons share the row
         TextWidth(T(Str::MinimapBorder)),
         TextWidth(T(Str::MinimapRotation)),
+        TextWidth(T(Str::PlayerArrow)),
         TextWidth(T(Str::MinimapInfoBar)),
         TextWidth(T(Str::CompletedPlaces)),
         TextWidth(T(Str::ChestsOnWorldMap)),
@@ -10009,6 +10012,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::RegionFilter)),
         TextWidth(T(Str::LevelAreas)),
         TextWidth(T(Str::LevelTint)) + 14.0f, // indented under Level Areas
+        TextWidth(T(Str::LevelNumbers)) + 14.0f, // the same
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
         TextWidth(T(Str::VanillaWorldMap)),
@@ -10619,6 +10623,25 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    // Row A3d: Level Numbers, under Level Areas and only with it [ON / OFF]: off shows the tint and the borders
+    // without the level badges
+    if (SetRowShown(secOpen, T(Str::LevelNumbers))) {
+        const bool usable = g_levelAreas;
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 26.0f, ry, cardW - 50.0f - OnOffBadgeWidth(), kRowH, T(Str::LevelNumbers),
+                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && g_levelNumbers);
+        if (clicked && hovRow) {
+            g_levelNumbers = !g_levelNumbers;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Section: the minimap
     sectionBar(1, Str::SecMinimap);
 
@@ -10760,6 +10783,32 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
             changed = true;
         }
         ry += kRowH * 2.0f;
+    }
+
+    // Row 4a3: Player Arrow: [Character] | [Camera] (your arrow on the minimap and the dungeon maps: the way the
+    // character faces, or the way the camera looks. "the minimap itself to stay static while the arrow that represents
+    // my character moves with the camera", Offshade; SwampyDan, 2026-12-10)
+    if (SetRowShown(secOpen, T(Str::PlayerArrow))) {
+        const float segH = 22.0f, gap = 4.0f;
+        const float btn1X = ctrlRight - segW;
+        const float btn0X = btn1X - gap - segW;
+        const float by = ry + (kRowH - segH) * 0.5f;
+        DrawLabelAbs(sx + 12.0f, ry, btn0X - (sx + 12.0f) - 10.0f, kRowH, T(Str::PlayerArrow), 0xffd6e6eeu, 0.96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        const bool hov0 = isHov(btn0X, by, segW, segH), hov1 = isHov(btn1X, by, segW, segH);
+        const bool act0 = !g_minimapArrowCamera, act1 = g_minimapArrowCamera;
+        DrawKeyButtonAbs(widgetRaw, btn0X, by, segW, segH, hov0, act0);
+        DrawLabelAbs(btn0X, by, segW, segH, T(Str::ArrowCharacter), act0 ? kActiveText : (hov0 ? kText : kTextMuted),
+                     act0 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
+        DrawKeyButtonAbs(widgetRaw, btn1X, by, segW, segH, hov1, act1);
+        DrawLabelAbs(btn1X, by, segW, segH, T(Str::ArrowCamera), act1 ? kActiveText : (hov1 ? kText : kTextMuted),
+                     act1 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
+        if (clicked && (hov0 || hov1) && g_minimapArrowCamera != hov1) {
+            g_minimapArrowCamera = hov1;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
     }
 
     // Row 4: Minimap Icon: [Sun / Moon] | [Weather]
@@ -14716,6 +14765,7 @@ void LoadMinimapConfig() {
     g_minimapOpacityPct = std::max(20, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MinimapOpacity", 100, cfg.c_str())) / 10 * 10));
     g_levelTintPct = static_cast<int>(GetPrivateProfileIntA("MinimapV2", "LevelTint", 50, cfg.c_str())) / 10 * 10;
     g_levelTintPct = std::max(10, std::min(80, g_levelTintPct));
+    g_levelNumbers = GetPrivateProfileIntA("MinimapV2", "LevelNumbers", 1, cfg.c_str()) != 0;
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -14805,6 +14855,7 @@ void LoadMinimapConfig() {
     g_minimapThinBorder = (thinBorder != 0);
     g_minimapRotMode = std::max(0, std::min(2, headingUp));
     g_minimapHeadingUp = (g_minimapRotMode != 0);
+    g_minimapArrowCamera = GetPrivateProfileIntA("MinimapV2", "ArrowCamera", 0, cfg.c_str()) != 0;
     g_minimapInfoBar = (infoBar != 0);
     g_minimapVisible = showMinimap != 0 || g_vanillaWorldMap; // Vanilla World Map: the minimap's cog leads to Settings
     g_minimapClockWeatherMode = (clockWeather != 0);
@@ -14984,12 +15035,14 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "ShowTerrain", buf, cfg.c_str());
     async_io::IniWrite("MinimapV2", "ThinBorder", g_minimapThinBorder ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "HeadingUp", g_minimapRotMode == 2 ? "2" : g_minimapRotMode == 1 ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "ArrowCamera", g_minimapArrowCamera ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "InfoBar", g_minimapInfoBar ? "1" : "0", cfg.c_str());
     std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(g_fogRevealMode));
     async_io::IniWrite("MinimapV2", "FogRevealMode", buf, cfg.c_str());
     async_io::IniWrite("MinimapV2", "ShowPosition", g_minimapShowPosition ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "RegionFilter", g_regionFilterEnabled ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelAreas", g_levelAreas ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "LevelNumbers", g_levelNumbers ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -15520,6 +15573,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
     if (havePlayer && halls::NearDungeon(px, pz, halls::g_mapDungeon)) {
         float camDirX = 0.0f, camDirZ = 1.0f, faceX = 0.0f, faceZ = 1.0f;
         GetHudPlayerFacingDirs(client, px, pz, camDirX, camDirZ, faceX, faceZ);
+        if (g_minimapArrowCamera) faceX = camDirX, faceZ = camDirZ; // (Settings > Player Arrow > Camera)
         const float yaw = halls::spin::g_cam.yaw, tilt = std::max(0.3f, std::sin(halls::spin::g_cam.pitch));
         float dirX = faceX * std::cos(yaw) - faceZ * std::sin(yaw), dirZ = (faceX * std::sin(yaw) + faceZ * std::cos(yaw)) * tilt;
         if (const float len = std::hypot(dirX, dirZ); len > 0.001f) dirX /= len, dirZ /= len;
@@ -15634,6 +15688,7 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
     float camDirX = 0.0f, camDirZ = 1.0f, faceDirX = 0.0f, faceDirZ = 1.0f;
     GetHudPlayerFacingDirs(client, px, pz, camDirX, camDirZ, faceDirX, faceDirZ);
+    if (g_minimapArrowCamera) faceDirX = camDirX, faceDirZ = camDirZ; // (Settings > Player Arrow > Camera)
     const float sx = originX + px * zoom, sy = originY + (mapWorldH - pz) * zoom;
     if (sy < top) return;
     const uint32_t ownColor = minimap_players::ColorFor(localPlayerId);
@@ -17748,6 +17803,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         UMM_FN_LAP(PerfMmQuest);
         // Draw local Player Marker at exact center (vcx, vcy) as a clean, compact directional triangle (facing read above;
         // with the map turning it points up, give or take the easing)
+        // (Settings > Player Arrow > Camera: the way the camera looks instead; the map's own turn above keeps its mode)
+        if (g_minimapArrowCamera) faceDirX = camDirX, faceDirZ = camDirZ;
         MmRotate(faceDirX, faceDirZ);
 
         // Your own colour, as every other player sees you (see minimap_players::ColorFor).
