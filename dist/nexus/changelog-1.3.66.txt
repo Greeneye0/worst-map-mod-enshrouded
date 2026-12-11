@@ -1,0 +1,3 @@
+- HD Map: Settings > World Map > HD Map draws the World Map and the minimap as a photo of Embervale taken from straight above. The pictures are a separate, optional download: HD Map and Mini Map - The Worst Addon (https://www.nexusmods.com/enshrouded/mods/515). Without it the setting is grayed out, and clicking it offers to open that page.
+- Place names are no longer drawn across the World Map: towns, settlements and other places show their icon only.
+- Roads and Surface Water no longer flicker while you zoom the World Map.

@@ -6,7 +6,7 @@
 // fine for the Ground rows' 10 m pixels, so they are painted at three levels of detail (10, 5 and 2.5 m a pixel: 4 x 4,
 // 8 x 8 and 16 x 16 tiles of 256 px over the world), water under roads in one image per tile, and the level drawn is the
 // finest that is worth it whose tiles in view fit the image pool. Only the tiles in view are painted (four a frame) and
-// kept, the latest 64.
+// kept, the latest 96.
 namespace roads {
 constexpr int kLevels = 3, kTilePx = 256;
 constexpr int kTilesAt[kLevels] = {4, 8, 16};
@@ -71,7 +71,7 @@ struct Tile {
     std::vector<uint32_t> rgba;
 };
 std::vector<Tile> g_tiles; // the latest painted, up to kKeep
-constexpr size_t kKeep = 64;
+constexpr size_t kKeep = 96; // (two levels in view while a zoom changes the level)
 uint64_t g_use = 0;
 
 uint64_t ViewKey() {
@@ -198,26 +198,53 @@ void Draw(void* widgetRaw, float x0, float yNorth, float ppm, float left, float 
     const int tx1 = std::min(n - 1, static_cast<int>(std::floor((right - x0) / tileScreen)));
     const int tz0 = std::max(0, static_cast<int>(std::floor((top - yNorth) / tileScreen)));
     const int tz1 = std::min(n - 1, static_cast<int>(std::floor((bottom - yNorth) / tileScreen)));
+    auto keyOf = [&](int lv, int kx, int kz) {
+        // (salted: the thinner roads' tiles, not the image pool's older ones)
+        return (view ^ 0x7d1c000000000000ull ^ (static_cast<uint64_t>((lv * 64 + kz) * 64 + kx + 1) * 0x9e3779b97f4a7c15ull)) | 1;
+    };
+    // A tile of any level that is painted and on the GPU, drawn over its part of the view; false when it is not ready
+    auto drawReady = [&](int lv, int kx, int kz, float cl, float ct, float cr, float cb) {
+        Tile* t = Find(keyOf(lv, kx, kz));
+        if (!t) return false;
+        const float ts = 10240.0f / kTilesAt[lv] * ppm, sx0 = x0 + kx * ts, sy0 = yNorth + kz * ts;
+        const float cx0 = std::max(sx0, cl), cx1 = std::min(sx0 + ts, cr), cy0 = std::max(sy0, ct), cy1 = std::min(sy0 + ts, cb);
+        if (cx1 <= cx0 || cy1 <= cy0) return true;
+        const uint32_t id = hdpool::Request(widgetRaw, t->rgba.data(), t->key, 8);
+        if (!id || !g_drawImageSubUv) return false;
+        t->lastUse = g_use;
+        float rect[4] = {cx0, cy0, cx1 - cx0, cy1 - cy0};
+        g_drawImageSubUv(widgetRaw, rect, id, PackXY((cx0 - sx0) / ts, (cy0 - sy0) / ts), PackXY((cx1 - sx0) / ts, (cy1 - sy0) / ts), colour);
+        return true;
+    };
     for (int tz = tz0; tz <= tz1; ++tz)
         for (int tx = tx0; tx <= tx1; ++tx) {
             const float sx0 = x0 + tx * tileScreen, sx1 = sx0 + tileScreen;
             const float sy0 = yNorth + tz * tileScreen, sy1 = sy0 + tileScreen;
             const float cx0 = std::max(sx0, left), cx1 = std::min(sx1, right), cy0 = std::max(sy0, top), cy1 = std::min(sy1, bottom);
             if (cx1 <= cx0 || cy1 <= cy0) continue;
-            // (salted: the thinner roads' tiles, not the image pool's older ones)
-            const uint64_t key = (view ^ 0x7d1c000000000000ull ^ (static_cast<uint64_t>((level * 64 + tz) * 64 + tx + 1) * 0x9e3779b97f4a7c15ull)) | 1;
+            const uint64_t key = keyOf(level, tx, tz);
             Tile* t = Find(key);
-            if (!t) {
-                if (painted >= 4) continue;
+            if (!t && painted < 4) {
                 Tile& s = Slot();
                 s.key = key;
                 Compose(s, level, tx, tz);
                 ++painted;
                 t = &s;
             }
-            t->lastUse = g_use;
-            const uint32_t id = hdpool::Request(widgetRaw, t->rgba.data(), t->key, 8);
-            if (!id) continue;
+            uint32_t id = 0;
+            if (t) {
+                t->lastUse = g_use;
+                id = hdpool::Request(widgetRaw, t->rgba.data(), t->key, 8);
+            }
+            if (!id) {
+                // Not painted or not on the GPU yet (a zoom changed the level): the tiles of the level shown before stand
+                // in, the coarser one over this tile or the four finer ones under it, so the roads never blink off.
+                bool done = false;
+                for (int lv = level - 1; lv >= 0 && !done; --lv) done = drawReady(lv, tx >> (level - lv), tz >> (level - lv), cx0, cy0, cx1, cy1);
+                if (!done && level + 1 < kLevels)
+                    for (int q = 0; q < 4; ++q) drawReady(level + 1, tx * 2 + (q & 1), tz * 2 + (q >> 1), cx0, cy0, cx1, cy1);
+                continue;
+            }
             const float fu0 = (cx0 - sx0) / tileScreen, fu1 = (cx1 - sx0) / tileScreen;
             const float fv0 = (cy0 - sy0) / tileScreen, fv1 = (cy1 - sy0) / tileScreen;
             float rect[4] = {cx0, cy0, cx1 - cx0, cy1 - cy0};

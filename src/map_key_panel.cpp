@@ -9,6 +9,7 @@
 #pragma comment(lib, "ole32.lib")
 #include <ctime>
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <xinput.h>
@@ -19,6 +20,7 @@
 #include <deque>
 #include <utility>
 #include <atomic>
+#include <set>
 #include <thread>
 #include <wincodec.h>
 #include <memory>
@@ -468,7 +470,7 @@ bool g_hideCompletedPlaces = false;     // places the game shows with a check ma
 int g_clockFormat = -1;                 // -1 by language, 0 12-hour (1:00 PM), 1 24-hour (13:00)
 int g_customMarkerScaleIdx = 2;         // Default 1.0x
 PinRevealMode g_pinRevealMode = PinRevealMode::RevealAll;
-bool g_settingsOpen = false;
+bool g_settingsOpen = false, g_hdTipOpen = false;
 // Esc on the World Map with Settings open: the card closes (in the next map frame), the map stays
 volatile bool g_escClosesSettings = false, g_escHeldAfterSettings = false, g_escUpSeen = false;
 // A dungeon map opened from its pin's menu ("Dungeon Map"): Esc goes back to the overworld map there, not out of the map
@@ -911,6 +913,9 @@ bool g_nearCreaturesHideMap = false;
 // Nearby Creatures Only switched on with every creature row off shows nothing: a notice says so, once until dismissed for
 // good ([MinimapV2] NearbyCreaturesTipOff; MaZyGer saw no creatures, 2026-11-14)
 bool g_creatureTipOpen = false, g_creatureTipOff = false;
+// The HD Map row clicked without the add-on's pictures installed: a notice over the Settings card offering its web page.
+// (Nexus mod 515, "HD Map and Mini Map - The Worst Addon")
+constexpr char kHdMapPage[] = "https://www.nexusmods.com/enshrouded/mods/515";
 // (unless Find is looking for them: the creature rows among its results show while it is open and for 60 s after,
 // g_findShownOres, set in the World Map frame)
 std::vector<uint8_t> g_findShownOres;
@@ -2575,6 +2580,7 @@ bool g_skipDraws = false;
 #ifdef UMM_DEV_BRIDGE
 float g_devCursor[2] = {-1.0f, -1.0f}; // dev: a stand-in cursor for the mod's World Map hover (map op "cursor")
 HWND g_devCursorHwnd = nullptr;
+bool g_devClick = false; // dev: one left click at the stand-in cursor (map op "click")
 #endif
 const uint32_t* IconImage(const void* iconRef16); // below: an icon's UI image, looked up once a UI pass
 bool UiDrawPass(const void* widgetRaw) {
@@ -6542,7 +6548,7 @@ bool g_padTipZone = false; // the Nearby Creatures notice's buttons being laid o
 void PadTargetSeen(float x, float y, float w, float h) {
     if (!g_padKeyFocus || w < 6.0f || h < 6.0f || h > 44.0f) return; // not the panel's whole box, the scroll track
     // The Nearby Creatures notice up: its OK and Don't show again only, not the card and Map Key behind it (Ykses)
-    if (g_creatureTipOpen && !g_padTipZone) return;
+    if ((g_creatureTipOpen || g_hdTipOpen) && !g_padTipZone) return;
     for (const PadTarget& t : g_padTargetsNow)
         if (std::fabs(t.x - x) < 0.5f && std::fabs(t.y - y) < 0.5f && std::fabs(t.w - w) < 0.5f && std::fabs(t.h - h) < 0.5f) return;
     g_padTargetsNow.push_back({x, y, w, h});
@@ -6656,6 +6662,9 @@ bool PadKeyFrame(bool allowed, float& mx, float& my, bool& clicked, float& scrol
         g_padSelY = g_lastPanelY + 120.0f;
         g_padColX = 0.0f;
         g_padTargets.clear();
+    } else if ((in.pressed & XINPUT_GAMEPAD_B) && g_hdTipOpen) {
+        g_hdTipOpen = false; // (B: the HD Map notice's Cancel)
+        g_padTargets.clear();
     } else if ((in.pressed & XINPUT_GAMEPAD_B) && g_creatureTipOpen) {
         // B steps back one layer, as Esc does: the Nearby Creatures notice first (as its OK) ...
         g_creatureTipOpen = false;
@@ -6664,7 +6673,7 @@ bool PadKeyFrame(bool allowed, float& mx, float& my, bool& clicked, float& scrol
     } else if ((in.pressed & XINPUT_GAMEPAD_B) && g_settingsOpen && !g_hudSettingsPadNow) {
         // ... then the World Map's Settings card, the pad staying in the Map Key (B left the Map Key with the card open;
         // 2026-11-16)
-        g_settingsOpen = false;
+        g_settingsOpen = false, g_hdTipOpen = false;
         if (g_log) g_log("Controllers: B closed Settings; still in the Map Key");
         g_padSelX = g_lastPanelX + 60.0f, g_padSelY = g_lastPanelY + 120.0f;
         g_padTargets.clear();
@@ -8543,6 +8552,7 @@ extern bool g_on; // dungeon_spin.inl
 #include "hd_pool.inl"
 #include "halls.inl"
 #include "ground_areas.inl"
+#include "hd_world.inl"
 #include "roads.inl"
 void DrawUnderRing(void* widget); // the mod's icons from over the player's ring (desk.inl calls it)
 #include "desk.inl"
@@ -10013,6 +10023,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::LevelAreas)),
         TextWidth(T(Str::LevelTint)) + 14.0f, // indented under Level Areas
         TextWidth(T(Str::LevelNumbers)) + 14.0f, // the same
+        TextWidth(T(Str::HdMap)),
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
         TextWidth(T(Str::VanillaWorldMap)),
@@ -10141,7 +10152,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     const float cardW = SettingsCardWidth();
     const float segW = SettingsSegWidth();
     const bool clickedIn = clicked;
-    if (g_creatureTipOpen) clicked = false; // (the notice over the card takes the click)
+    if (g_creatureTipOpen || g_hdTipOpen) clicked = false; // (the notice over the card takes the click)
 
     bool changed = false;
     auto isHov = [&](float rx, float ry, float rw, float rh) -> bool {
@@ -10642,6 +10653,29 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    // Row A3e: HD Map [ON / OFF]: the photo-like map on the World Map and the minimap (hd_world.inl); only with its
+    // pictures installed (hdworld.pak)
+    if (SetRowShown(secOpen, T(Str::HdMap))) {
+        const bool usable = hdworld::Load();
+        const bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH); // (greyed without the add-on: a click offers its page)
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::HdMap),
+                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.42f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && hdworld::g_on.load() != 0, usable ? 1.0f : 0.45f);
+        if (clicked && hovRow && !usable) {
+            g_hdTipOpen = true;
+            g_padTargets.clear();
+            changed = true;
+        } else if (clicked && hovRow) {
+            hdworld::g_on = hdworld::g_on.load() ? 0 : 1;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Section: the minimap
     sectionBar(1, Str::SecMinimap);
 
@@ -11108,6 +11142,38 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
                 g_creatureTipOff = true;
                 SaveMinimapConfig();
             }
+            changed = true;
+        }
+    } else if (g_hdTipOpen) {
+        // The HD Map notice: [Open Page] [Cancel]
+        const float boxW = cardW - 40.0f, textW = boxW - 36.0f;
+        const auto lines = WrapUiText(T(Str::HdMapGet), textW);
+        constexpr float kLineH = 24.0f, kBtnH = 26.0f;
+        const float boxH = 22.0f + lines.size() * kLineH + 14.0f + kBtnH + 18.0f;
+        const float bx = sx + 20.0f, by = sy + (SettingsCardH() - boxH) * 0.4f;
+        DrawSolidRectAbs(widgetRaw, sx, sy, cardW, SettingsCardH(), 0xff000000u, 0.45f);
+        DrawFramedBoxAbs(widgetRaw, bx, by, boxW, boxH, kPanelFill, 1.0f, kGold, 1.0f, 8.0f);
+        float ty = by + 18.0f;
+        for (const std::string& line : lines) {
+            DrawLabelAbs(bx + 18.0f, ty, textW, kLineH, line.c_str(), 0xffd6e6eeu, 0.98f, TextAlignH::Left, TextAlignV::Center);
+            ty += kLineH;
+        }
+        const float openW = umm_lang::TextWidth(T(Str::OpenPage)) * 1.45f + 30.0f;
+        const float cancelW = umm_lang::TextWidth(T(Str::Cancel)) * 1.45f + 30.0f;
+        const float btnY = ty + 14.0f;
+        const float openX = bx + (boxW - (openW + 10.0f + cancelW)) * 0.5f, cancelX = openX + openW + 10.0f; // (centred)
+        g_padTipZone = true;
+        const bool hovOpen = isHov(openX, btnY, openW, kBtnH), hovCancel = isHov(cancelX, btnY, cancelW, kBtnH);
+        g_padTipZone = false;
+        DrawKeyButtonAbs(widgetRaw, openX, btnY, openW, kBtnH, hovOpen, false);
+        DrawLabelAbs(openX, btnY, openW, kBtnH, T(Str::OpenPage), hovOpen ? kActiveText : kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
+        DrawKeyButtonAbs(widgetRaw, cancelX, btnY, cancelW, kBtnH, hovCancel, false);
+        DrawLabelAbs(cancelX, btnY, cancelW, kBtnH, T(Str::Cancel), hovCancel ? kActiveText : kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
+        if (clickedIn && (hovOpen || hovCancel)) {
+            g_hdTipOpen = false;
+            if (g_log) g_log("HD Map notice: %s", hovOpen ? "open the page" : "cancel");
+            // (off the game thread: the shell can take a moment to hand the address to the browser)
+            if (hovOpen) std::thread([] { ShellExecuteA(nullptr, "open", kHdMapPage, nullptr, nullptr, SW_SHOWNORMAL); }).detach();
             changed = true;
         }
     }
@@ -11816,7 +11882,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             g_escClosesSettings = false;
             g_escHeldAfterSettings = !g_escUpSeen;
             if (g_settingsOpen) {
-                g_settingsOpen = false;
+                g_settingsOpen = false, g_hdTipOpen = false;
                 if (g_log) g_log("Map: Settings closed by Esc; the map stays");
             }
         }
@@ -11909,6 +11975,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
 
     bool leftDown = focused && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
     bool clicked = leftDown && !g_leftWasDown;
+#ifdef UMM_DEV_BRIDGE
+    clicked = clicked || g_devClick;
+    g_devClick = false;
+#endif
 
     static const UiText kLayerName = MakeUiText("mapKeyFilterLayer");
     alignas(16) uint8_t layer[0x400]{};
@@ -14398,6 +14468,20 @@ void DrawUnderRing(void* widget) {
         return;
     }
     ++g_uiPassSerial; // (the map layer's pass: its own image lookups)
+    // dev: the HD world map photo, in the game's own map layer at sub-layer 0x81: over the game's terrain (0x80), under
+    // its fog of war (0x82), its markers, the roads and the key hints. (From the overlay it covered every game marker.)
+    if (hdworld::g_on.load() && g_lastMapState && !halls::MapActive()) {
+        void* uiCtx = *reinterpret_cast<void**>(widget);
+        void* drawList = uiCtx && g_getUiDrawList ? g_getUiDrawList(uiCtx) : nullptr;
+        if (uiCtx) {
+            const uint16_t saved = *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(uiCtx) + 0x6ce8);
+            const uint16_t savedDl = drawList ? *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(drawList) + 0x35214) : 0;
+            desk::SetSubLayer(uiCtx, drawList, saved, static_cast<uint8_t>(hdworld::g_subLayer.load()));
+            hdworld::DrawOnMap(widget, g_overlayRootRect, g_lastMapState);
+            *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(uiCtx) + 0x6ce8) = saved;
+            if (drawList) *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(drawList) + 0x35214) = savedDl;
+        }
+    }
     g_ringDrawing.swap(g_ringQueue);
     g_ringQueue.clear();
     g_ringReplay = g_ringReplayFlag = true;
@@ -14766,6 +14850,7 @@ void LoadMinimapConfig() {
     g_levelTintPct = static_cast<int>(GetPrivateProfileIntA("MinimapV2", "LevelTint", 50, cfg.c_str())) / 10 * 10;
     g_levelTintPct = std::max(10, std::min(80, g_levelTintPct));
     g_levelNumbers = GetPrivateProfileIntA("MinimapV2", "LevelNumbers", 1, cfg.c_str()) != 0;
+    hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -15043,6 +15128,7 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "RegionFilter", g_regionFilterEnabled ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelAreas", g_levelAreas ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelNumbers", g_levelNumbers ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "HdMap", hdworld::g_on.load() ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -16426,6 +16512,15 @@ void DrawMinimapTerrain(uint8_t* client, void* widgetRaw,
                     stage = 3;
                     g_drawWorldMapCanvas(widgetRaw, dummyMapView);
                     stage = 4;
+                    // The HD world map's photos over the game's terrain (sub-layer 0x81: under its fog of war at 0x82
+                    // and everything the minimap draws after), inside the same clip, so the turn takes them along
+                    if (drawList && hdworld::g_on.load()) {
+                        const uint16_t key = *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(uiCtx) + 0x6ce8);
+                        desk::SetSubLayer(uiCtx, drawList, key, static_cast<uint8_t>(hdworld::g_subLayer.load()));
+                        hdworld::DrawView(widgetRaw, vx, vy, vx + vw, vy + vh, originX, originY, zoom, kWorldSize);
+                        desk::SetSubLayer(uiCtx, drawList, key, static_cast<uint8_t>(key & 0xff));
+                    }
+                    stage = 5;
                 } __finally {
                     if (clipPushed) g_popUiClipRect(uiCtx);
                     std::memcpy(anchorNode + 0x114, savedAnchorRect, sizeof(savedAnchorRect));
@@ -18415,6 +18510,45 @@ bool LevelDescription(const uint32_t* desc, uint32_t* mine) {
         return false;
     }
 }
+// The HD world map's capture (dev op "live ortho <metres>", the picture's half height on the ground; 0 off). A view
+// from 1,500 m with a 20 degree angle still showed a 480 m step as 1,276 to 1,660 pixels with the ground's height (the
+// 3x3 block, 2026-12-10: "this stitching, looks stitched"): a parallel projection has one scale at every height. Given
+// to the renderer as the level cut is, a kind-4 description. Depth runs from 1 m to twice the view's distance, so
+// the ground reads 0.5, and the client's near is set to half the distance: the passes that take a pixel's distance
+// as near / depth get the true one on the ground and within a tenth of it 150 m over or under.
+float g_ortho = 0.0f;
+int g_orthoDone = 0;
+bool OrthoDescription(const uint32_t* desc, uint32_t* mine) {
+    __try {
+        if (desc[0] != 0) return false; // (not a plain view)
+        float nearZ, farZ;
+        std::memcpy(&nearZ, desc + 2, sizeof(nearZ));
+        std::memcpy(&farZ, desc + 3, sizeof(farZ));
+        if (!NearIsOurs(nearZ) || farZ != 10000.0f) return false; // (not the player's own view)
+        alignas(16) uint32_t plain[0x14];
+        std::memcpy(plain, desc, sizeof(plain));
+        std::memcpy(plain + 2, &kGameNearEarly, sizeof(float));
+        plain[0x11] = 0;
+        alignas(16) float m[16] = {};
+        g_renderProjNext(m, plain);
+        if (!(std::fabs(m[0]) > 1e-4f) || !(std::fabs(m[5]) > 1e-4f) || !std::isfinite(m[0] + m[5] + m[8] + m[9])) return false;
+        const float half = g_ortho, n = 1.0f, f = 2.0f * std::max(50.0f, g_dist) + n;
+        alignas(16) float given[16] = {};
+        given[0] = (m[0] < 0 ? -1.0f : 1.0f) * std::fabs(m[0] / m[5]) / half;
+        given[5] = (m[5] < 0 ? -1.0f : 1.0f) / half;
+        given[12] = m[8], given[13] = m[9];   // (the frame's sub-pixel shift, should there be one)
+        given[10] = 1.0f / (f - n), given[14] = -n / (f - n); // (handed over unreversed, as LevelDescription's)
+        given[15] = 1.0f;
+        std::memcpy(mine, desc, 0x50);
+        mine[0] = 4;
+        std::memcpy(mine + 1, given, sizeof(given));
+        g_trueNearWant.store(std::max(50.0f, g_dist) * 0.5f);
+        ++g_orthoDone;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 // Where the voxel world's detail is taken from. The renderer hands the scene's brick tree (model scene + 0xa80) its
 // focus each frame (exe + 0x5afa0 (x, tree, parameters), called once, at exe + 0x12e693: parameters + 0 the focus, a
 // 32.32 fixed position, written to tree + 0x160; + 0x4c / + 0x50 the detail threshold's parts): the camera's place.
@@ -18990,7 +19124,9 @@ uint8_t* CullCameraStub(void* next) {
 void* g_cullCameraNext = nullptr;
 const uint32_t* RenderProjPrepare(float* out, const uint32_t* desc) {
     greeneye::Lease lease;
-    if (lease && g_on && g_cutMode == 1 && out && desc && g_levelDesc && g_renderProjNext && !g_leaving.load()) {
+    if (lease && g_on && g_ortho > 0.0f && out && desc && g_levelDesc && g_renderProjNext && !g_leaving.load()) {
+        if (OrthoDescription(desc, g_levelDesc)) return g_levelDesc;
+    } else if (lease && g_on && g_cutMode == 1 && out && desc && g_levelDesc && g_renderProjNext && !g_leaving.load()) {
         if (LevelDescription(desc, g_levelDesc)) {
             ++g_levelDone;
             return g_levelDesc;
@@ -19055,6 +19191,104 @@ constexpr float kGameNear = 0.01f;
 // write to the camera's copy never held). The cut writes the client's.
 uint8_t* g_client = nullptr;
 bool g_clientNearSet = false;
+// (dev op "live fov <degrees>", 0: the game's own. The HD world map's capture: a narrow view from far up is nearly a
+// plan view, things lean less toward the picture's edges. The client keeps its view angle (radians, up and down)
+// right after near and far; seen 2026-12-10: 0.01, 10000, 1.13446 = 65 degrees with proj[5] = 1 / tan(half of it).
+// The game's own number, so every pass works from the same view. Put back when the view goes or the angle is 0.)
+// (dev op "live shroud 0|1": the Shroud's fog cloud off for the HD world map's capture, 2026-12-10. The fog system keeps
+// a parameter block made from keen::VolumetricFog3Resource; every frame it reads the block's "camera fade out" pair
+// (block + 0xc8, + 0xcc; the game's 0.002655, 0.05) into the ray march: density factor = saturate(distance * A + B) ^
+// power. 0, 0 = no cloud anywhere; sky, water and light stay. A data write, no hook; put back when the view goes.
+// The block is found once by its dangerous material (extinction 0.35, colour 8bc4e2ff, density 1.0 at block + 0x40) in
+// the game's writable memory, on a thread of its own. NOT the Fog render feature (FogFeature above: crashed), and not
+// the materials (uploaded once: zeroing them changes nothing).)
+std::atomic<float*> g_fogFade{nullptr};
+std::atomic<int> g_fogScan{0}; // 0 not run, 1 running, 2 found, 3 not found
+bool g_shroudOff = false, g_fogFadeTaken = false;
+float g_fogFadeKept[2] = {0.0026552691f, 0.05f};
+bool FogBlockAt(const uint8_t* at) { // at = the dangerous material
+    static const uint8_t kMaterial[12] = {0x33, 0x33, 0xb3, 0x3e, 0x8b, 0xc4, 0xe2, 0xff, 0x00, 0x00, 0x80, 0x3f};
+    __try {
+        if (std::memcmp(at, kMaterial, sizeof(kMaterial)) != 0) return false;
+        float power;
+        std::memcpy(&power, at - 0x40 + 0xd0, 4);
+        return power > 0.05f && power < 8.0f && at[-0x40 + 0x54] == 0xcd && at[-0x40 + 0x64] == 0xff; // (deadly, cloud colours)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+const uint8_t* FogScanRegion(const uint8_t* base, size_t size) {
+    __try {
+        for (size_t i = 0x40; i + 0x120 <= size; i += 4)
+            if (base[i] == 0x33 && base[i + 4] == 0x8b && base[i + 5] == 0xc4 && FogBlockAt(base + i)) return base + i;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return nullptr;
+}
+void FogScan() {
+    const DWORD t0 = GetTickCount();
+    MEMORY_BASIC_INFORMATION m{};
+    size_t looked = 0;
+    for (uint8_t* a = reinterpret_cast<uint8_t*>(0x10000); VirtualQuery(a, &m, sizeof(m)) == sizeof(m); a = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {
+        if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE || m.Type != MEM_PRIVATE) continue;
+        looked += m.RegionSize;
+        if (const uint8_t* hit = FogScanRegion(static_cast<const uint8_t*>(m.BaseAddress), m.RegionSize)) {
+            g_fogFade.store(reinterpret_cast<float*>(const_cast<uint8_t*>(hit) - 0x40 + 0xc8));
+            g_fogScan.store(2);
+            if (g_log) g_log("Live view: Shroud fog block at %p (%zu MB looked through, %lu ms)", hit - 0x40, looked >> 20, GetTickCount() - t0);
+            return;
+        }
+    }
+    g_fogScan.store(3);
+    if (g_log) g_log("Live view: Shroud fog block not found (%zu MB looked through, %lu ms)", looked >> 20, GetTickCount() - t0);
+}
+void FogScanStart() { std::thread(FogScan).detach(); }
+bool FogFadeWrite(float* fade, bool off) {
+    __try {
+        if (!FogBlockAt(reinterpret_cast<uint8_t*>(fade) - 0xc8 + 0x40)) return false;
+        if (off) {
+            if (!g_fogFadeTaken && fade[0] > 0.0f && fade[0] < 0.1f && fade[1] >= 0.0f && fade[1] <= 1.0f) g_fogFadeKept[0] = fade[0], g_fogFadeKept[1] = fade[1];
+            g_fogFadeTaken = true;
+            if (fade[0] != 0.0f || fade[1] != 0.0f) fade[0] = fade[1] = 0.0f;
+        } else if (g_fogFadeTaken || (fade[0] == 0.0f && fade[1] == 0.0f)) { // (the second: left off by a build since reloaded)
+            fade[0] = g_fogFadeKept[0], fade[1] = g_fogFadeKept[1];
+            g_fogFadeTaken = false;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void ShroudFog(bool viewOn) {
+    const bool off = viewOn && g_shroudOff;
+    float* fade = g_fogFade.load();
+    if (!fade) {
+        int none = 0;
+        if (off && g_fogScan.compare_exchange_strong(none, 1)) FogScanStart();
+        return;
+    }
+    if (!off && !g_fogFadeTaken) return;
+    if (!FogFadeWrite(fade, off)) g_fogFade.store(nullptr), g_fogScan.store(0), g_fogFadeTaken = false; // (the block went: look again)
+}
+float g_fovWant = 0.0f, g_fovKept = 0.0f;
+void SetClientFov(uint8_t* client, bool on) {
+    ShroudFog(on && !g_leaving.load());
+    if (!M.nearFar || !client) return;
+    __try {
+        float farNow = 0.0f, fovNow = 0.0f;
+        std::memcpy(&farNow, client + (M.nearFar + 4), sizeof(farNow));
+        std::memcpy(&fovNow, client + (M.nearFar + 8), sizeof(fovNow));
+        if (farNow != 10000.0f || !(fovNow > 0.01f && fovNow < 3.0f)) return; // (not the layout this was read from)
+        if (on && g_fovWant > 0.0f && !g_leaving.load()) {
+            if (g_fovKept == 0.0f) g_fovKept = fovNow;
+            if (fovNow != g_fovWant) std::memcpy(client + (M.nearFar + 8), &g_fovWant, sizeof(g_fovWant));
+        } else if (g_fovKept != 0.0f) {
+            std::memcpy(client + (M.nearFar + 8), &g_fovKept, sizeof(g_fovKept));
+            g_fovKept = 0.0f;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 void SetClientNear(uint8_t* client, bool on) {
     if (!M.clip) return;
     __try {
@@ -19063,7 +19297,7 @@ void SetClientNear(uint8_t* client, bool on) {
         std::memcpy(&farNow, client + (M.nearFar + 4), sizeof(farNow));
         g_nearSeen = nearNow;
         if (farNow != 10000.0f) return; // (not the layout this was read from: left alone)
-        if (on && g_cutMode == 1 && g_trueNear && !g_leaving.load()) {
+        if (on && (g_cutMode == 1 || g_ortho > 0.0f) && g_trueNear && !g_leaving.load()) {
             const float want = g_trueNearWant.load();
             const float n = want > 0.02f ? want : kGameNear;
             if (n != nearNow) {
@@ -19398,8 +19632,8 @@ bool HookCamera() {
     const GreeneyeHost* h = greeneye::Host();
     auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
     if (!h || !h->redirectCall || !exe) return false;
-    uint8_t* call = exe + 0x2b7a32;
-    uint8_t* transform = exe + 0xe98ea0;
+    uint8_t* call = exe + 0x2baa12;      // (2026-12-09 build; 0x2b7a32 in the 11-04 one)
+    uint8_t* transform = exe + 0xeb9e20; // (0xe98ea0 in the 11-04 build)
     // (the call after cvtpd2ps xmm8, xmm0; the distance and shoulder reads in its callee)
     static const uint8_t kSite[] = {0x66, 0x44, 0x0f, 0x5a, 0xc0, 0xe8};
     static const uint8_t kDistanceRead[] = {0xf3, 0x0f, 0x10, 0xa3, 0xa4, 0x14, 0x00, 0x00};
@@ -19413,7 +19647,7 @@ bool HookCamera() {
     }
     if (ok) g_camNext = reinterpret_cast<TransformFn>(h->redirectCall(call, reinterpret_cast<void*>(&CameraDetour)));
     if (g_camNext && !g_camNext2) {
-        uint8_t* call2 = exe + 0x3af4e5; // (after mov dword ptr [rsp + 0x90], 1.0f)
+        uint8_t* call2 = exe + 0x3b4075; // (0x3af4e5 in the 11-04 build) (after mov dword ptr [rsp + 0x90], 1.0f)
         static const uint8_t kSite2[] = {0xc7, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0xe8};
         bool ok2 = false;
         __try {
@@ -19425,7 +19659,7 @@ bool HookCamera() {
         if (g_log) g_log("Live view: draw snapshot hook %s", g_camNext2 ? "installed" : "unavailable");
     }
     if (g_camNext && !g_renderProjNext) {
-        uint8_t* site = exe + 0x12d36d; // (after lea rdx, [rbp + 0x29b0]; lea rcx, [rbp + 0x5a0])
+        uint8_t* site = exe + 0x12ed10; // (0x12d36d in the 11-04 build) (after lea rdx, [rbp + 0x29b0]; lea rcx, [rbp + 0x5a0])
         static const uint8_t kRenderSite[] = {0x48, 0x8d, 0x8d, 0xa0, 0x05, 0x00, 0x00, 0xe8};
         bool okr = false;
         __try {
@@ -19480,7 +19714,7 @@ bool HookCamera() {
         if (g_log) g_log("Live view: culling camera hook %s", g_cullCameraNext ? "installed" : "unavailable");
     }
     if (g_camNext && !g_mesherNext) {
-        uint8_t* site = exe + 0x12c8bf; // (after mov rcx, [rdi + 0x978])
+        uint8_t* site = exe + 0x12e252; // (0x12c8bf in the 11-04 build) (after mov rcx, [rdi + 0x978])
         static const uint8_t kMesherSite[] = {0x48, 0x8b, 0x8f, 0x78, 0x09, 0x00, 0x00, 0xe8};
         bool okm = false;
         __try {
@@ -19504,7 +19738,7 @@ bool HookCamera() {
         if (g_log) g_log("Live view: culling sub-view hook %s", g_cullViewNext ? "installed" : "unavailable");
     }
     if (g_camNext && !g_brickFocusNext) {
-        uint8_t* site = exe + 0x12e693; // (after mov rdx, [rax + 0xa80])
+        uint8_t* site = exe + 0x130036; // (0x12e693 in the 11-04 build) (after mov rdx, [rax + 0xa80])
         static const uint8_t kFocusSite[] = {0x48, 0x8b, 0x90, 0x80, 0x0a, 0x00, 0x00, 0xe8};
         bool okf = false;
         __try {
@@ -19855,6 +20089,11 @@ struct FillShare {
     double position[kFillMax][3];
 };
 FillShare* g_fill = nullptr;
+// (dev op "live clean 0|1": the HD world map's capture. Nothing of the view's own is drawn over the game's picture: no
+// pins, pointer, plates or key hints; the camera work, the detail focus and the cut stay. "live capinfo" logs what a
+// capture script needs to place the picture on the map.)
+bool g_clean = false;
+int g_capInfo = 0;
 bool g_lights = true;
 // (400 / 30 m / 2.4 m, just under the level cut: at intensity 55, radius 18 and 1.8 m the rooms of a cut floor stayed
 // dim at an overcast dawn, mean brightness 38 of 255 against 11 with no lights; evidence\live-view-level-cut, 2026-11-27)
@@ -20025,14 +20264,27 @@ void LightReach(uint8_t* uiClient, bool raise) {
 uint32_t g_featClear = 0, g_featTaken = 0, g_featSeen = 0;
 uint32_t* FeatureWord(uint8_t* client) {
     __try {
-        uint8_t* scene = client ? *reinterpret_cast<uint8_t**>(client + 0x188) : nullptr;
-        uint8_t* state = scene ? *reinterpret_cast<uint8_t**>(scene + 0xa0) : nullptr;
-        if (!state) return nullptr;
-        uint32_t* word = reinterpret_cast<uint32_t*>(state + 0x10);
-        // (the world's view: culling, shadows, effects, fog, bloom, distance fields and the brick renderer's kin)
-        if (((*word | g_featTaken) & 0x7ff) != 0x7ff) return nullptr;
-        g_viewState.store(state);
-        return word;
+        // (found again with a read-only scan, 2026-12-10; the place that held is logged once)
+        static int s_logged = 0;
+        for (const size_t at : {size_t(0xa8), size_t(0xa0)}) { // (the state in the scene: + 0xa8 in the 2026-12-09 build, + 0xa0 before)
+            uint8_t* scene = client ? *reinterpret_cast<uint8_t**>(client + 0x188) : nullptr;
+            if (reinterpret_cast<uintptr_t>(scene) < 0x10000 || (reinterpret_cast<uintptr_t>(scene) & 7)) continue;
+            uint8_t* state = nullptr;
+            uint32_t now = 0;
+            __try {
+                state = *reinterpret_cast<uint8_t**>(scene + at);
+                if (reinterpret_cast<uintptr_t>(state) < 0x10000 || (reinterpret_cast<uintptr_t>(state) & 7)) continue;
+                now = *reinterpret_cast<uint32_t*>(state + 0x10);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                continue;
+            }
+            // (the world's view: culling, shadows, effects, fog, bloom, distance fields and the brick renderer's kin)
+            if (((now | g_featTaken) & 0x7ff) != 0x7ff || (now >> 30)) continue;
+            if (!s_logged && g_log) s_logged = 1, g_log("Live view: view features 0x%08x found, the scene's state at + 0x%zx", now, at);
+            g_viewState.store(state);
+            return reinterpret_cast<uint32_t*>(state + 0x10);
+        }
+        return nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
@@ -20651,7 +20903,58 @@ void SendSpot(uint8_t* client, uint8_t code, float x, float y, float z, bool ena
     if (g_log) g_log("Live view: %s at %.0f %.0f %.0f", code == kCmdPing ? "ping" : enable ? "waypoint set" : "waypoint cleared", x, y, z);
 }
 const char* LiveChestName(size_t c) { return umm_lang::T(IsWoodChest(c) ? umm_lang::Str::WoodChest : IsGoldChest(c) ? umm_lang::Str::GoldChest : umm_lang::Str::SilverChest); }
+// (dev, 2026-12-10: where the world's view state is now. Every pointer near the UI client's start is followed as
+// scene -> + 0xa0 state -> + 0x10 features; read only, each step guarded.)
+bool FeatureProbe(uint8_t* base, ptrdiff_t at, uint32_t* word) {
+    __try {
+        uint8_t* scene = *reinterpret_cast<uint8_t**>(base + at);
+        if (reinterpret_cast<uintptr_t>(scene) < 0x10000 || (reinterpret_cast<uintptr_t>(scene) & 7)) return false;
+        uint8_t* state = *reinterpret_cast<uint8_t**>(scene + 0xa0);
+        if (reinterpret_cast<uintptr_t>(state) < 0x10000 || (reinterpret_cast<uintptr_t>(state) & 7)) return false;
+        *word = *reinterpret_cast<uint32_t*>(state + 0x10);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The HD world map's capture without the Shroud's fog (dev op "live fog 0|1"; 2026-12-10). The fog is the view's
+// render feature Fog (keen::RenderFeature bit 3), but the passes are built when the view is made or changed: clearing
+// the bit in the built view's own word (FeatureWord) changed nothing on screen. The game changes a view through one
+// function, as it does when the graphics settings change (11-04: FUN_1400f46f0 (view, description) -> tp_viewUpdate;
+// 12-09 build: exe + 0xf5c40). The view (game client + 0x188) keeps the description it was last given at + 0x10
+// (features, then the picture's size...): that copy with the bit changed is handed back. Game thread only.
+// The fog stays off until this is called again with 1, or the game changes the view itself (a settings change).
+int FogFeature(bool on) {
+    static const uint8_t kEntry[] = {0x48, 0x83, 0xec, 0x38, 0x45, 0x33, 0xc0, 0xc7, 0x44, 0x24, 0x24, 0x01, 0x00, 0x00, 0x00, 0x44, 0x89, 0x44,
+                                     0x24, 0x20, 0x48, 0x8d, 0x44, 0x24, 0x20, 0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00, 0x44, 0x8b, 0x08, 0x45,
+                                     0x0f, 0xab, 0xc8, 0x4c, 0x8d, 0x4c, 0x24, 0x28, 0x48, 0x83, 0xc0, 0x04, 0x49, 0x3b, 0xc1, 0x75, 0xeb, 0xe8};
+    uint8_t* fn = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) + 0xf5c40;
+    if (!g_client) return -1; // (the view must be on: the client is known then)
+    __try {
+        if (std::memcmp(fn, kEntry, sizeof(kEntry)) != 0) return -2; // (another build)
+        uint8_t* view = *reinterpret_cast<uint8_t**>(GameClientOf(g_client) + 0x188);
+        if (reinterpret_cast<uintptr_t>(view) < 0x10000 || (reinterpret_cast<uintptr_t>(view) & 7)) return -3;
+        alignas(16) uint8_t description[0x100] = {};
+        std::memcpy(description, view + 0x10, 0x98);
+        uint32_t features, width, height;
+        std::memcpy(&features, description, 4), std::memcpy(&width, description + 0xc, 4), std::memcpy(&height, description + 0x10, 4);
+        // (the world's view: culling, shadows, effects set; a picture size)
+        if ((features & 0x7) != 0x7 || width < 320 || width > 16384 || height < 200 || height > 16384) return -4;
+        const uint32_t want = on ? features | 0x8u : features & ~0x8u;
+        if (want == features) return 0;
+        std::memcpy(description, &want, 4);
+        reinterpret_cast<void (*)(uint8_t*, uint8_t*)>(fn)(view, description);
+        if (g_log) g_log("Live view: fog feature %s: view features 0x%08x -> 0x%08x", on ? "on" : "off", features, want);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -5;
+    }
+}
 void LogCamera() {
+    if (g_log) g_log("Live view: feature probe, UI client %p", static_cast<void*>(g_client));
+    if (g_client && g_log)
+        for (ptrdiff_t at = -0x200; at <= 0x400; at += 8)
+            if (uint32_t w = 0; FeatureProbe(g_client, at, &w) && (w & 0xb) == 0xb && !(w >> 30)) g_log("Live view: feature word 0x%08x by UI client %+td", w, at);
     g_cutLog = 3;
     if (g_log)
         g_log("Live view: raw input read %s, %ld events handed to the game blank", g_rawHooked ? "hooked" : "not hooked", g_rawBlanked);
@@ -20799,6 +21102,12 @@ bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met) {
     if (!std::isfinite(met[0] + met[1] + met[2])) return false;
     g_pickState = 5, g_pickAt[0] = met[0], g_pickAt[1] = met[1], g_pickAt[2] = met[2];
     return true;
+}
+void CapFloats(const uint8_t* gameClient, float* f) { // (dev: the 16 floats round the client's near distance)
+    __try {
+        std::memcpy(f, gameClient + M.nearFar - 0x20, 16 * sizeof(float));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 void DrawInner(uint8_t* client, void* w) {
     auto* root = static_cast<uint8_t*>(GetUiG());
@@ -21075,6 +21384,22 @@ void DrawInner(uint8_t* client, void* w) {
     Features(client, true);
     LightReach(client, true);
     FillLights(true, fx, viewY, fz);
+    if (g_capInfo > 0 && g_log) {
+        --g_capInfo;
+        // (the camera as the frame drew it: world = view's inverse; proj[0] and proj[5] are the picture's scales)
+        const float cx = -(view[0] * view[12] + view[1] * view[13] + view[2] * view[14]), cyy = -(view[4] * view[12] + view[5] * view[13] + view[6] * view[14]),
+                    cz = -(view[8] * view[12] + view[9] * view[13] + view[10] * view[14]);
+        g_log("Live view capinfo: camera %.2f %.2f %.2f  look %.5f %.5f %.5f  right %.5f %.5f %.5f  proj0 %.6f proj5 %.6f proj8 %.6f proj9 %.6f  viewport %.0f %.0f %.0f %.0f  player %.2f %.2f %.2f  pan %.1f %.1f dist %.1f tilt %.4f clean %d mode %d",
+              cx, cyy, cz, view[2], view[6], view[10], view[0], view[4], view[8], proj[0], proj[5], proj[8], proj[9], viewport[0], viewport[1], viewport[2], viewport[3], px, py, pz, g_panX, g_panZ, g_dist,
+              g_tilt, g_clean ? 1 : 0, g_cutMode);
+        if (M.nearFar) {
+            float f[16] = {};
+            CapFloats(GameClientOf(client), f);
+            g_log("Live view capinfo: client floats from near - 0x20: %g %g %g %g %g %g %g %g | %g %g %g %g %g %g %g %g", f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12],
+                  f[13], f[14], f[15]);
+        }
+    }
+    if (g_clean) return;
     const auto inRange = [&](float x, float y, float z) { return std::fabs(x - fx) < g_range && std::fabs(z - fz) < g_range && std::fabs(y - py) < 90.0f; };
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
@@ -21627,7 +21952,7 @@ bool SafeDrawInner(uint8_t* client, void* w) {
 void Draw(uint8_t* client) {
     if (!client || client[0x1cd8] != 1) {
         if (g_on) ResetMouse();
-        if (client) SetClientNear(GameClientOf(client), false);
+        if (client) SetClientNear(GameClientOf(client), false), SetClientFov(GameClientOf(client), false);
         SetBar(false);
         SetBright(false);
         g_on = false; // (a menu or the map opened: the game's own camera back)
@@ -21644,6 +21969,7 @@ void Draw(uint8_t* client) {
     }
     g_client = client;
     SetClientNear(GameClientOf(client), g_on); // (the game client: the UI client sits 0x1f0 into it)
+    SetClientFov(GameClientOf(client), g_on);
     SetBar(g_on);
     SetBright(g_on);
     if (!g_on) FillLights(false, 0.0f, 0.0f, 0.0f), LightReach(client, false), Features(client, false), SizeBias(false);
@@ -22917,6 +23243,20 @@ float LabelPinInside(uint8_t* mapState, uint8_t* pin) {
         return 0.0f;
     }
 }
+bool PlaceNameHidden(uint8_t* mapState, uint8_t* pin) {
+    __try {
+        const uint8_t* type = *reinterpret_cast<uint8_t* const*>(pin + 0x10);
+        const uint8_t* m = *reinterpret_cast<uint8_t* const*>(pin + 8);
+        if (!type || !m || !type[0x41]) return false; // MapMarkerType.showLabel
+        const uint64_t* icon = reinterpret_cast<const uint64_t*>(type + 0x1c);
+        if (icon[0] | icon[1]) return false; // (a pin with an icon is its row's business)
+        if (halls::MapActive()) return false;
+        (void)mapState;
+        return true; // every one: the user wants icons, no titles over the map (a name still shows on hover)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     UMM_COUNT(HcPin);
     if (!g_origDrawPin) return 0;
@@ -22926,7 +23266,17 @@ uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
         greeneye::Lease lease;
         nudged = lease && g_worldMapModded && mapState && pin && NudgePin(static_cast<uint8_t*>(mapState), pin, moved);
         if (lease && g_worldMapModded && mapState && pin) {
-            if (const float dx = LabelPinInside(static_cast<uint8_t*>(mapState), pin)) {
+            // A place's name (a pin that is only a text label: towns, lakes, squares) is not drawn on the World Map:
+            // with the Town / Settlement row on they stood all over it ("blasting the map with titles", the user,
+            // 2026-12-11; one name left where the character had been was still too much). Hidden for the call by
+            // sliding the pin far off the map.
+            if (PlaceNameHidden(static_cast<uint8_t*>(mapState), pin)) {
+                constexpr float kAway = 1.0e6f;
+                reinterpret_cast<float*>(pin + 0x1c)[0] += kAway;
+                reinterpret_cast<float*>(pin + 0x24)[0] += kAway;
+                moved[0] += kAway;
+                nudged = true;
+            } else if (const float dx = LabelPinInside(static_cast<uint8_t*>(mapState), pin)) {
                 reinterpret_cast<float*>(pin + 0x1c)[0] += dx;
                 reinterpret_cast<float*>(pin + 0x24)[0] += dx;
                 moved[0] += dx;
@@ -23196,6 +23546,35 @@ void LogPlateNear(uint8_t* entry, const float* rect4) {
 }
 #endif
 
+#ifdef UMM_DEV_BRIDGE
+// (the HD world map capture's dev ops, out of the long chain below: the compiler's nesting limit)
+bool CaptureOp(const char* value) {
+    if (std::strncmp(value, "clean ", 6) == 0) live_view::g_clean = std::atoi(value + 6) != 0;
+    else if (std::strcmp(value, "capinfo") == 0) live_view::g_capInfo = 1;
+    else if (std::strncmp(value, "hdworld ", 8) == 0) hdworld::g_on = std::atoi(value + 8); // dev: the HD world map on the World Map
+    else if (std::strncmp(value, "hdsub ", 6) == 0) hdworld::g_subLayer = std::atoi(value + 6); // dev: its sub-layer in the map layer
+    else if (std::strncmp(value, "hdflame ", 8) == 0) hdworld::g_flameForce = std::atoi(value + 8); // dev: pretend Flame level (-1: the real one)
+    else if (std::strncmp(value, "shroud ", 7) == 0) { // the Shroud's fog cloud while the view is on: 0 off, 1 as the game has it
+        live_view::g_shroudOff = value[7] == '0';
+        if (g_log) g_log("Live view: Shroud fog %s asked (block %p, search state %d)", live_view::g_shroudOff ? "off" : "on", static_cast<void*>(live_view::g_fogFade.load()), live_view::g_fogScan.load());
+    }
+    else if (std::strncmp(value, "fog ", 4) == 0) { // the view's Fog render feature: 0 off, 1 on
+        // CRASHED THE GAME 2026-12-10: the game took the change ("disabling features:{ Fog }"), rebuilt the view and died 8 ms
+        // later with "[render_system] Could not create global descriptor set" (called from a UI pass, mid frame). Also, a view
+        // without Fog has no sky and black water (Town Portals, 2026-11-10). Kept for reference; needs "fog 0 force".
+        const int r = std::strstr(value, "force") ? live_view::FogFeature(value[4] != '0') : -9;
+        if (g_log) g_log("Live view: fog feature %s asked: %d", value[4] != '0' ? "on" : "off", r);
+    } else if (std::strncmp(value, "ortho ", 6) == 0) { // the picture's half height on the ground, metres; 0 off
+        const float h = static_cast<float>(std::atof(value + 6));
+        live_view::g_ortho = h >= 5.0f && h <= 2000.0f ? h : 0.0f;
+        if (g_log) g_log("Live view: parallel projection %.1f m half height (frames so far %d)", live_view::g_ortho, live_view::g_orthoDone);
+    } else if (std::strncmp(value, "fov ", 4) == 0) { // degrees up and down, 2..120; 0: the game's own
+        const float deg = static_cast<float>(std::atof(value + 4));
+        live_view::g_fovWant = deg >= 2.0f && deg <= 120.0f ? deg * 0.0174533f : 0.0f;
+    } else return false;
+    return true;
+}
+#endif
 void DrawWorldMapMarkerPlateHook(void* widget, uint8_t* entry, const float* rect4) {
     UMM_COUNT(HcPlate);
     if (!g_origDrawWorldMapMarkerPlate) return;
@@ -23271,6 +23650,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         sscanf_s(value, "%f,%f", &g_devDot[0], &g_devDot[1]);
     } else if (std::strcmp(action, "zoomset") == 0) {
         g_bridgeZoomSet = static_cast<float>(std::atof(value)); // dev: the World Map's zoom set next frame
+    } else if (std::strcmp(action, "minizoom") == 0) {
+        g_minimapZoomIdx = std::max(0, std::min(kMinimapZoomCount - 1, std::atoi(value))); // dev: the minimap's zoom step (listing shots)
     } else if (std::strcmp(action, "zoomfit") == 0) {
         g_bridgeZoomFit = static_cast<float>(std::atof(value)); // dev: the World Map zoomed to fit that many metres
     } else if (std::strcmp(action, "meshtest") == 0) {
@@ -23742,6 +24123,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         halls::g_mapOverworld = !halls::g_mapOverworld; // the Dungeon Map / Overworld Map button
         g_worldMapOpenCenterFrames = 2;
 #ifdef UMM_DEV_BRIDGE
+    } else if (std::strcmp(action, "click") == 0) {
+        g_devClick = true; // dev: a left click where the stand-in cursor is
     } else if (std::strcmp(action, "cursor") == 0) {
         if (std::strcmp(value, "off") == 0) g_devCursor[0] = g_devCursor[1] = -1.0f;
         else if (std::sscanf(value, "%f,%f", &g_devCursor[0], &g_devCursor[1]) != 2) g_devCursor[0] = g_devCursor[1] = -1.0f;
@@ -23766,6 +24149,15 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             if (live_view::g_on) live_view::HookRawImport();
         }
         else if (std::strcmp(value, "off") == 0) live_view::g_on = false, live_view::ResetMouse();
+        else if (std::strncmp(value, "panto ", 6) == 0) { // "panto <east m> <north m>": the view over that spot from the player, at once (the capture:
+            float e = 0.0f, n = 0.0f; // "home" glides and sets the tilt back, and "pan" adds to whatever is left: both shifted a whole run, 2026-12-10)
+            if (std::sscanf(value + 6, "%f %f", &e, &n) == 2) {
+                live_view::g_glide = false, live_view::g_floorAnchorOn = false, live_view::g_floorFollow = true;
+                live_view::g_panX = std::max(-live_view::kPanMax, std::min(live_view::kPanMax, e)), live_view::g_panZ = std::max(-live_view::kPanMax, std::min(live_view::kPanMax, n));
+            }
+            live_view::g_panLog = 4;
+            if (g_log) g_log("Live view: pan op '%s' -> %.1f %.1f", value, live_view::g_panX, live_view::g_panZ);
+        }
         else if (std::strncmp(value, "pan ", 4) == 0) { // "pan <forward m> <right m>" (slides the view), "pan 0 0" stays
             float f = 0.0f, r = 0.0f;
             if (std::sscanf(value + 4, "%f %f", &f, &r) == 2) live_view::Pan(f, r);
@@ -23803,7 +24195,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         else if (std::strncmp(value, "barfix ", 7) == 0) { // dev: the action bar's option set outright (0 always, 1 when needed, 2 never)
             live_view::g_barKept = -1;
             live_view::BarFix(std::atoi(value + 7));
-        } else if (std::strncmp(value, "tilt ", 5) == 0) live_view::g_tilt = std::max(0.35f, std::min(1.553f, static_cast<float>(std::atof(value + 5)) * 0.0174533f)); // degrees down
+        } else if (std::strncmp(value, "tilt ", 5) == 0) live_view::g_tilt = std::max(0.35f, std::min(live_view::g_clean ? 1.5699f : 1.553f, static_cast<float>(std::atof(value + 5)) * 0.0174533f)); // degrees down
+        else if (CaptureOp(value)) {}
         else if (std::strncmp(value, "yaw ", 4) == 0) live_view::g_yaw = static_cast<float>(std::atof(value + 4)) * 0.0174533f;
         else if (std::strncmp(value, "north ", 6) == 0) live_view::g_northUp = std::atoi(value + 6) != 0;
         else if (std::strncmp(value, "plansign ", 9) == 0) live_view::g_planTurnSign = std::atof(value + 9) < 0.0 ? -1.0f : 1.0f;

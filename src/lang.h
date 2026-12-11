@@ -39,6 +39,7 @@ enum class Str : int {
     SharedPins, ChestsOnDungeonMaps, Teleporter, ResetView, RegionDungeonFmt,
     LiveView, LiveHintMouse, LiveBackToYou, LiveSeeInside, LiveFocus, SetWaypoint, ClearWaypoint, SendPing,
     PlayerArrow, ArrowCharacter, ArrowCamera, LevelNumbers,
+    HdMap, HdMapGet, OpenPage,
     Count
 };
 

@@ -827,6 +827,28 @@ const Row kTable[] = {
     {"Level Numbers", "Levelzahlen", "Numéros de niveau", "Numeri di livello", "Números de nivel", "Números de nível",
      "Numery poziomów", "Номера уровней", "Номери рівнів", "Seviye sayıları", "レベルの数字", "레벨 숫자", "等级数字",
      "等級數字", "ตัวเลขเลเวล"},
+    // HdMap: Settings > World Map: the photo-like HD map (top-down pictures of the world) on the World Map and minimap
+    {"HD Map", "HD-Karte", "Carte HD", "Mappa HD", "Mapa HD", "Mapa HD", "Mapa HD", "HD-карта", "HD-карта", "HD Harita",
+     "HDマップ", "HD 지도", "高清地图", "高清地圖", "แผนที่ HD"},
+    // HdMapGet: the notice when the greyed HD Map row is clicked without the HD Map add-on installed; [OpenPage] [Cancel]
+    {"The HD Map is a separate download and is not installed. Open its Nexus Mods page?",
+     "Die HD-Karte ist ein separater Download und nicht installiert. Ihre Nexus-Mods-Seite öffnen?",
+     "La carte HD est un téléchargement séparé et n'est pas installée. Ouvrir sa page Nexus Mods ?",
+     "La mappa HD è un download separato e non è installata. Aprire la sua pagina su Nexus Mods?",
+     "El mapa HD es una descarga aparte y no está instalado. ¿Abrir su página de Nexus Mods?",
+     "O mapa HD é um download separado e não está instalado. Abrir a página dele no Nexus Mods?",
+     "Mapa HD to osobne pobranie i nie jest zainstalowana. Otworzyć jej stronę w Nexus Mods?",
+     "HD-карта скачивается отдельно и не установлена. Открыть её страницу на Nexus Mods?",
+     "HD-карта завантажується окремо й не встановлена. Відкрити її сторінку на Nexus Mods?",
+     "HD Harita ayrı bir indirmedir ve yüklü değil. Nexus Mods sayfası açılsın mı?",
+     "HDマップは別ダウンロードで、インストールされていません。Nexus Modsのページを開きますか?",
+     "HD 지도는 별도 다운로드이며 설치되어 있지 않습니다. Nexus Mods 페이지를 열까요?",
+     "高清地图需要单独下载,目前尚未安装。要打开它的 Nexus Mods 页面吗?",
+     "高清地圖需要另外下載,目前尚未安裝。要開啟它的 Nexus Mods 頁面嗎?",
+     "แผนที่ HD เป็นไฟล์ดาวน์โหลดแยกและยังไม่ได้ติดตั้ง เปิดหน้า Nexus Mods ของมันไหม"},
+    // OpenPage: the notice's button that opens the web page in the browser
+    {"Open Page", "Seite öffnen", "Ouvrir la page", "Apri pagina", "Abrir página", "Abrir página", "Otwórz stronę",
+     "Открыть страницу", "Відкрити сторінку", "Sayfayı aç", "ページを開く", "페이지 열기", "打开页面", "開啟頁面", "เปิดหน้า"},
 };
 // clang-format on
 

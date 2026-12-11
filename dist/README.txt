@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.65
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.66
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -423,6 +423,15 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.66
+- HD Map: Settings > World Map > HD Map draws the World Map and the minimap as a photo of
+  Embervale taken from straight above. The pictures are a separate, optional download: HD Map
+  and Mini Map - The Worst Addon (https://www.nexusmods.com/enshrouded/mods/515). Without it
+  the setting is grayed out, and clicking it offers to open that page.
+- Place names are no longer drawn across the World Map: towns, settlements and other places
+  show their icon only.
+- Roads and Surface Water no longer flicker while you zoom the World Map.
+
 1.3.65
 - Settings > Minimap > Player Arrow: Character or Camera. With Camera, your arrow on the
   minimap and the dungeon maps points the way the camera looks instead of the way your
