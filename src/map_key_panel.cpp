@@ -22854,8 +22854,11 @@ void PublishCursorIcon() {
     // A pass with no marker drawn (every other one, the game drawing its markers less often): last pass's hover stays (the
     // quest card's area went off and on, its icons flickering, 2026-11-14)
     static uint64_t s_lastWithDraws = 0;
+    // (only while the last pass that drew markers had one under the cursor: a marker hovered before the map was dragged
+    // stayed "under the cursor" at its old spot on screen, and a teleport there went to it, 350 m off, 2026-12-11)
+    static bool s_iconUnderCursor = false;
     if (g_iconDrawsSincePublish == 0 && g_mapCursorIn && GetTickCount64() - s_lastWithDraws < 100) {
-        if (g_hoveredGameMarker) g_hoveredGameMarkerTick = g_hoveredIconTick = GetTickCount64();
+        if (g_hoveredGameMarker && s_iconUnderCursor) g_hoveredGameMarkerTick = g_hoveredIconTick = GetTickCount64();
         return;
     }
     if (g_iconDrawsSincePublish) s_lastWithDraws = GetTickCount64();
@@ -22997,6 +23000,7 @@ void PublishCursorIcon() {
     }
 #endif
 
+    s_iconUnderCursor = g_cursorBest.m != nullptr;
     if (g_cursorBest.m) {
         g_hoveredGameMarker = g_cursorBest.m;
         g_hoveredGameMarkerTick = g_hoveredIconTick = GetTickCount64();
