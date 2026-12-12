@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.67
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.68
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -423,6 +423,10 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.68
+- HD Map: with Deshrouded 1.0.2 on, the World Map and minimap show as much Shroud as its new
+  "Shroud on the map" slider asks (none by default, as before).
+
 1.3.67
 - Embervale Teleport: holding on empty ground of the World Map no longer jumps to a marker you
   hovered before dragging the map (it landed about 350 m off).

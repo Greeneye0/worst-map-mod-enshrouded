@@ -1,0 +1,1 @@
+- HD Map: with Deshrouded 1.0.2 on, the World Map and minimap show as much Shroud as its new "Shroud on the map" slider asks (none by default, as before).

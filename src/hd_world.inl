@@ -42,8 +42,9 @@ std::vector<uint64_t> g_queue;
 std::set<uint64_t> g_queued, g_failed;
 bool g_worker = false;
 
-uint64_t Pack(int k, int tx, int ty, int flame) {
-    return (static_cast<uint64_t>(flame & 0xff) << 48) | (static_cast<uint64_t>(k) << 40) | (static_cast<uint64_t>(ty) << 20) | static_cast<uint64_t>(tx);
+// strength: the Shroud's share in 5% steps, 20 = all of it (Deshrouded's map slider, below)
+uint64_t Pack(int k, int tx, int ty, int flame, int strength) {
+    return (static_cast<uint64_t>(strength & 0xff) << 56) | (static_cast<uint64_t>(flame & 0xff) << 48) | (static_cast<uint64_t>(k) << 40) | (static_cast<uint64_t>(ty) << 20) | static_cast<uint64_t>(tx);
 }
 
 bool ReadAll(const std::string& path, std::vector<uint8_t>& d, size_t most) {
@@ -180,8 +181,12 @@ ptrdiff_t FlameOffset() {
 // Deshrouded (a Greeneye mod that clears the Shroud) on in this game: the HD map draws no Shroud at all, "as a perk, if
 // using the HD map mod, let's remove the shroud from the mini map and map, if enabled" (the user, 2026-12-11). Its state
 // is a 16-byte shared memory block, Local\GreeneyeDeshrouded-<process id> (Deshrouded's shared_state.h): magic "DSH1",
-// then a byte that is 1 while it is on. No block, another magic or 0: off. Looked at once a second.
+// then a byte that is 1 while it is on. No block, another magic or 0: off. Looked at once a second. Byte 12 (Deshrouded
+// 1.0.2+, its "Shroud on the map" slider, 0..100; older ones leave it 0) is how much Shroud the HD map still shows then:
+// 0 none, else the Shroud painted at that share (IsaacOscar's Nexus bug report, 2026-12-12).
 constexpr int kNoShroud = 0xfe; // the "Flame level" of tiles painted without Shroud (a tile's key holds the level)
+constexpr int kFullShroud = 20; // ShroudStrength(): 5% steps
+int g_deshroudedMap = 0;        // byte 12 while on
 bool DeshroudedOn() {
     static HANDLE s_map = nullptr;
     static const uint8_t* s_view = nullptr;
@@ -202,18 +207,26 @@ bool DeshroudedOn() {
         uint32_t magic = 0;
         std::memcpy(&magic, s_view, 4);
         on = magic == 0x31485344u && s_view[4] != 0;
+        const int share = on ? std::min<int>(s_view[12], 100) : 0;
+        if (share != g_deshroudedMap && g_log) g_log("HD world: Deshrouded's map Shroud %d%%", share);
+        g_deshroudedMap = share;
         if (magic != 0x31485344u) { // zeroed: Deshrouded left (or reloads); its next block is a new one
             UnmapViewOfFile(s_view), CloseHandle(s_map);
             s_view = nullptr, s_map = nullptr;
         }
     }
-    if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map %s", on ? "on" : "off", on ? "draws no Shroud" : "draws the Shroud");
+    if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map draws %s", on ? "on" : "off", on ? "the Shroud at its map share" : "the Shroud");
     return s_on = on;
+}
+// The Shroud's share on the HD map, 0..kFullShroud: all of it unless Deshrouded is on, then its map slider
+int ShroudStrength() {
+    if (g_flameForce.load() >= 0 || !DeshroudedOn()) return kFullShroud;
+    return std::clamp((g_deshroudedMap + 2) / 5, 0, kFullShroud);
 }
 int FlameLevel() {
     const int forced = g_flameForce.load();
     if (forced >= 0) return forced;
-    if (DeshroudedOn()) return kNoShroud;
+    if (DeshroudedOn() && ShroudStrength() == 0) return kNoShroud;
     uint8_t* client = GetUiClient();
     uint16_t level = 0;
     const ptrdiff_t d = FlameOffset();
@@ -254,8 +267,9 @@ inline float LumAt(float u, float v) {
 
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
-void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame) {
-    if (flame == kNoShroud) return; // Deshrouded is on
+void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength) {
+    if (flame == kNoShroud || strength <= 0) return; // Deshrouded is on, its map slider at 0
+    const float share = std::min(strength, kFullShroud) / static_cast<float>(kFullShroud);
     const float ppm = static_cast<float>(g_lod[k].n) / kWorld, tileMetres = kTilePx / ppm;
     const float west = tx * tileMetres, north = (ty + 1) * tileMetres;
     const int xa = std::clamp(static_cast<int>(west) - 2, 0, kWorld - 1), xb = std::clamp(static_cast<int>(west + tileMetres) + 3, xa + 1, kWorld);
@@ -289,7 +303,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame) 
             const float dead = (l00 > flame ? w00 : 0) + (l10 > flame ? w10 : 0) + (l01 > flame ? w01 : 0) + (l11 > flame ? w11 : 0);
             float r = static_cast<float>(px & 0xff), g = static_cast<float>((px >> 8) & 0xff), b = static_cast<float>((px >> 16) & 0xff);
             // the ground greyed (cool), so nothing under the Shroud keeps a colour of its own
-            const float grey = (r + g + b) / 3.0f, kg = 0.92f * m;
+            const float grey = (r + g + b) / 3.0f, kg = 0.92f * m * share;
             r += (grey * 0.82f - r) * kg, g += (grey * 0.92f - g) * kg, b += (grey - b) * kg;
             // the cloud: the game's texture twice, 10 m a texel, with finer billows from the same texture
             const float cu = x * 0.1f, cv = z * 0.1f;
@@ -302,7 +316,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame) 
             const float d = m > 0 ? dead / m : 0.0f;
             const float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d), sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d),
                         sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d);
-            const float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f);
+            const float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
             r += (sr - r) * a, g += (sg - g) * a, b += (sb - b) * a;
             px = (alpha << 24) | (static_cast<uint32_t>(std::clamp(b, 0.0f, 255.0f)) << 16) | (static_cast<uint32_t>(std::clamp(g, 0.0f, 255.0f)) << 8) |
                  static_cast<uint32_t>(std::clamp(r, 0.0f, 255.0f));
@@ -356,7 +370,7 @@ void Worker() {
             job = g_queue.back(); // the newest asked first
             g_queue.pop_back();
         }
-        const int flame = static_cast<int>((job >> 48) & 0xff), k = static_cast<int>((job >> 40) & 0xff), ty = static_cast<int>((job >> 20) & 0xfffff),
+        const int strength = static_cast<int>((job >> 56) & 0xff), flame = static_cast<int>((job >> 48) & 0xff), k = static_cast<int>((job >> 40) & 0xff), ty = static_cast<int>((job >> 20) & 0xfffff),
                   tx = static_cast<int>(job & 0xfffff);
         const LodInfo& l = g_lod[k];
         const uint32_t offset = l.table[(static_cast<size_t>(ty) * l.across + tx) * 2], size = l.table[(static_cast<size_t>(ty) * l.across + tx) * 2 + 1];
@@ -370,7 +384,7 @@ void Worker() {
             ok = ReadFile(f, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, t->rgba);
         }
         if (ok) {
-            PaintShroud(t->rgba, k, tx, ty, flame);
+            PaintShroud(t->rgba, k, tx, ty, flame, strength);
             // (the UI blends images as premultiplied colour: the partly covered tiles at the photos' edge)
             uint64_t h = 0xcbf29ce484222325ull ^ job ^ g_dataKey;
             for (uint32_t& px : t->rgba) {
@@ -408,8 +422,8 @@ bool Has(int k, int tx, int ty) {
 }
 
 // The tile when it is ready; else it is asked for (ask = false: only looked up)
-std::shared_ptr<Tile> TileFor(int k, int tx, int ty, int flame, bool ask) {
-    const uint64_t key = Pack(k, tx, ty, flame);
+std::shared_ptr<Tile> TileFor(int k, int tx, int ty, int flame, int strength, bool ask) {
+    const uint64_t key = Pack(k, tx, ty, flame, strength);
     std::lock_guard<std::mutex> lock(g_lock);
     auto it = g_tiles.find(key);
     if (it != g_tiles.end()) {
@@ -444,7 +458,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
     int tx0, tx1, ty0, ty1;
     float tm = range(k, tx0, tx1, ty0, ty1);
     while (k + 1 < g_lods && (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > kMaxOnScreen) tm = range(++k, tx0, tx1, ty0, ty1);
-    const int flame = FlameLevel();
+    const int flame = FlameLevel(), strength = ShroudStrength();
     if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m", flame, k, zoom);
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
@@ -455,7 +469,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
         for (int by = 0; by < static_cast<int>(g_lod[base].across); ++by)
             for (int bx = 0; bx < static_cast<int>(g_lod[base].across); ++bx)
                 if (Has(base, bx, by))
-                    if (std::shared_ptr<Tile> t = TileFor(base, bx, by, flame, true)) hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
+                    if (std::shared_ptr<Tile> t = TileFor(base, bx, by, flame, strength, true)) hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
             if (!Has(k, tx, ty)) continue;
@@ -469,7 +483,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
             for (int up = 0; !id && k + up < g_lods; ++up) {
                 const int ax = tx >> up, ay = ty >> up;
                 if (!Has(k + up, ax, ay)) break;
-                std::shared_ptr<Tile> t = TileFor(k + up, ax, ay, flame, up == 0 || up == 2 || k + up >= g_lods - 2);
+                std::shared_ptr<Tile> t = TileFor(k + up, ax, ay, flame, strength, up == 0 || up == 2 || k + up >= g_lods - 2);
                 if (!t) continue;
                 id = hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
                 if (!id) continue;
