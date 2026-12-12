@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.66
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.67
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -423,6 +423,14 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.67
+- Embervale Teleport: holding on empty ground of the World Map no longer jumps to a marker you
+  hovered before dragging the map (it landed about 350 m off).
+- HD Map: the add-on's pictures are now also found when the game runs through Kiln, and in the
+  game's greeneye\unlock-map-markers folder. Reported by SwampyDan.
+- With the new mod Deshrouded (https://www.nexusmods.com/enshrouded/mods/518) switched on, the
+  HD Map draws no Shroud.
+
 1.3.66
 - HD Map: Settings > World Map > HD Map draws the World Map and the minimap as a photo of
   Embervale taken from straight above. The pictures are a separate, optional download: HD Map

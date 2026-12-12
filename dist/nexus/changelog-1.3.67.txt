@@ -1,0 +1,3 @@
+- Embervale Teleport: holding on empty ground of the World Map no longer jumps to a marker you hovered before dragging the map (it landed about 350 m off).
+- HD Map: the add-on's pictures are now also found when the game runs through Kiln, and in the game's greeneye\unlock-map-markers folder. Reported by SwampyDan.
+- With the new mod Deshrouded (https://www.nexusmods.com/enshrouded/mods/518) switched on, the HD Map draws no Shroud.

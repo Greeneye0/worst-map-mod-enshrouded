@@ -58,10 +58,27 @@ bool ReadAll(const std::string& path, std::vector<uint8_t>& d, size_t most) {
     return ok;
 }
 
+// Where an add-on file is: beside the mod's own data, else in the mod's folder in the game's greeneye\ folder, else in
+// <game>\greeneye\unlock-map-markers\ (where the add-on's zip unpacks). Kiln runs the mod from its Library folder, so
+// the pictures a player unzipped into the game folder weren't found there: the setting stayed grayed out (SwampyDan,
+// Nexus 515, 2026-12-11).
+std::string AddonPath(const char* file) {
+    const std::string beside = greeneye::DataPath(file);
+    if (GetFileAttributesA(beside.c_str()) != INVALID_FILE_ATTRIBUTES) return beside;
+    const std::string saved = greeneye::SavePath(file);
+    if (GetFileAttributesA(saved.c_str()) != INVALID_FILE_ATTRIBUTES) return saved;
+    wchar_t game[MAX_PATH]{};
+    greeneye::GameDir(game, MAX_PATH);
+    char dir[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_ACP, 0, game, -1, dir, sizeof(dir), nullptr, nullptr);
+    const std::string unpacked = std::string(dir) + "greeneye\\unlock-map-markers\\" + file;
+    return GetFileAttributesA(unpacked.c_str()) != INVALID_FILE_ATTRIBUTES ? unpacked : beside;
+}
+
 bool Load() {
     if (g_tried) return g_ready;
     g_tried = true;
-    g_pakPath = greeneye::DataPath("hdworld.pak");
+    g_pakPath = AddonPath("hdworld.pak");
     // the pack's head: the tile tables
     HANDLE f = CreateFileA(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
@@ -92,7 +109,7 @@ bool Load() {
     CloseHandle(f);
     // the zones
     std::vector<uint8_t> z;
-    ok = ok && ReadAll(greeneye::DataPath("hdzones.bin"), z, 64u << 20) && z.size() > 16 && std::memcmp(z.data(), "HDZ1", 4) == 0;
+    ok = ok && ReadAll(AddonPath("hdzones.bin"), z, 64u << 20) && z.size() > 16 && std::memcmp(z.data(), "HDZ1", 4) == 0;
     if (ok) {
         uint32_t n = 0, runBytes = 0, texN = 0;
         std::memcpy(&n, z.data() + 4, 4), std::memcpy(&runBytes, z.data() + 8, 4);
@@ -160,9 +177,43 @@ ptrdiff_t FlameOffset() {
     }
     return g_flameOffset;
 }
+// Deshrouded (a Greeneye mod that clears the Shroud) on in this game: the HD map draws no Shroud at all, "as a perk, if
+// using the HD map mod, let's remove the shroud from the mini map and map, if enabled" (the user, 2026-12-11). Its state
+// is a 16-byte shared memory block, Local\GreeneyeDeshrouded-<process id> (Deshrouded's shared_state.h): magic "DSH1",
+// then a byte that is 1 while it is on. No block, another magic or 0: off. Looked at once a second.
+constexpr int kNoShroud = 0xfe; // the "Flame level" of tiles painted without Shroud (a tile's key holds the level)
+bool DeshroudedOn() {
+    static HANDLE s_map = nullptr;
+    static const uint8_t* s_view = nullptr;
+    static ULONGLONG s_next = 0;
+    static bool s_on = false;
+    const ULONGLONG now = GetTickCount64();
+    if (now < s_next) return s_on;
+    s_next = now + 1000;
+    if (!s_view) {
+        wchar_t name[64];
+        swprintf_s(name, L"Local\\GreeneyeDeshrouded-%lu", GetCurrentProcessId());
+        s_map = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+        if (s_map) s_view = static_cast<const uint8_t*>(MapViewOfFile(s_map, FILE_MAP_READ, 0, 0, 16));
+        if (s_map && !s_view) CloseHandle(s_map), s_map = nullptr;
+    }
+    bool on = false;
+    if (s_view) {
+        uint32_t magic = 0;
+        std::memcpy(&magic, s_view, 4);
+        on = magic == 0x31485344u && s_view[4] != 0;
+        if (magic != 0x31485344u) { // zeroed: Deshrouded left (or reloads); its next block is a new one
+            UnmapViewOfFile(s_view), CloseHandle(s_map);
+            s_view = nullptr, s_map = nullptr;
+        }
+    }
+    if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map %s", on ? "on" : "off", on ? "draws no Shroud" : "draws the Shroud");
+    return s_on = on;
+}
 int FlameLevel() {
     const int forced = g_flameForce.load();
     if (forced >= 0) return forced;
+    if (DeshroudedOn()) return kNoShroud;
     uint8_t* client = GetUiClient();
     uint16_t level = 0;
     const ptrdiff_t d = FlameOffset();
@@ -204,6 +255,7 @@ inline float LumAt(float u, float v) {
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
 void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame) {
+    if (flame == kNoShroud) return; // Deshrouded is on
     const float ppm = static_cast<float>(g_lod[k].n) / kWorld, tileMetres = kTilePx / ppm;
     const float west = tx * tileMetres, north = (ty + 1) * tileMetres;
     const int xa = std::clamp(static_cast<int>(west) - 2, 0, kWorld - 1), xb = std::clamp(static_cast<int>(west + tileMetres) + 3, xa + 1, kWorld);

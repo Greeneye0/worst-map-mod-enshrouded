@@ -23555,6 +23555,7 @@ void LogPlateNear(uint8_t* entry, const float* rect4) {
 bool CaptureOp(const char* value) {
     if (std::strncmp(value, "clean ", 6) == 0) live_view::g_clean = std::atoi(value + 6) != 0;
     else if (std::strcmp(value, "capinfo") == 0) live_view::g_capInfo = 1;
+    else if (std::strncmp(value, "keyscroll ", 10) == 0) g_mapKeyScroll = static_cast<float>(std::atof(value + 10)); // dev: the Map Key list's scroll
     else if (std::strncmp(value, "hdworld ", 8) == 0) hdworld::g_on = std::atoi(value + 8); // dev: the HD world map on the World Map
     else if (std::strncmp(value, "hdsub ", 6) == 0) hdworld::g_subLayer = std::atoi(value + 6); // dev: its sub-layer in the map layer
     else if (std::strncmp(value, "hdflame ", 8) == 0) hdworld::g_flameForce = std::atoi(value + 8); // dev: pretend Flame level (-1: the real one)
