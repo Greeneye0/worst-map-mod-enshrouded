@@ -204,6 +204,46 @@ inline bool Excluded(int site, float x, float y, float z) {
     return false;
 }
 
+// Springlands Spire ceiling undersides from the terrain audit. Leave
+// low rooms, sloping routes and the puzzle cutaway on their normal cut.
+inline float WallLimit(int site,float base) {
+    if (site!=17) return 0;
+    if (base==918) return 925.75f;
+    if (base==977) return 986.75f;
+    if (base==993) return 998.75f;
+    if (base==997 || base==1001) return 1006.75f;
+    if (base==1023) return 1028.75f;
+    return 0;
+}
+
+// A single near plane can expose more real masonry at the back of
+// the visible room without adding height to the foreground partition.
+struct WallRise { float gx=0,gz=0,lift=0; };
+template<class Grid>
+WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
+                      float vx,float vy,float vz) {
+    const float extra=std::min(3.0f,WallLimit(site,grid.lo)-cut);
+    if (extra<=0 || vy>=-0.35f) return {};
+    float nearEdge=1e6f,farEdge=-1e6f;
+    for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
+        const auto y=grid.span[2*(size_t(j)*grid.w+i)];
+        if (y==65535) continue;
+        const float x=float(grid.x0+2*i+1),z=float(grid.z0+2*j+1);
+        if (Excluded(site,x,y,z)) continue;
+        const float depth=(x-ax)*vx+(z-az)*vz;
+        nearEdge=std::min(nearEdge,depth);
+        farEdge=std::max(farEdge,depth);
+    }
+    if (farEdge<nearEdge) return {};
+    const float margin=std::fabs(vx)+std::fabs(vz);
+    nearEdge-=margin;
+    farEdge+=margin;
+    const float rise=extra*std::clamp((-vy-0.35f)*2.5f,0.0f,1.0f);
+    // From overhead there is no distinct foreground edge.
+    const float slope=rise/std::max(7.0f,farEdge-nearEdge);
+    return {vx*slope,vz*slope,rise-farEdge*slope};
+}
+
 template<class Grid>
 void RemoveSealed(Grid& grid, int site, int part, int fileLevel) {
     int low = 65535, high = -1;

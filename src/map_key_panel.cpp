@@ -20784,7 +20784,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, int site, const float* view) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -20811,9 +20811,11 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         const float clearance = std::clamp(g_cutHeight - trim - 0.65f, 0.65f, 1.6f);
         const float target = storey->rows.CutTarget(h0, storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
+        const auto wall=live_floor::BoundaryRise(site,*storey,ax,az,h0+g_cutHeight-trim+lift,
+                                                 view[2],view[6],view[10]);
         AcquireSRWLockExclusive(&g_leanLock);
-        g_leanGX = g_leanGZ = 0.0f;
-        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift;
+        g_leanGX = wall.gx, g_leanGZ = wall.gz;
+        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift+wall.lift;
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -21927,7 +21929,7 @@ void DrawInner(uint8_t* client, void* w) {
     if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, adjustCut && !reveal ? cutSite : -1, view);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
@@ -22131,7 +22133,6 @@ void DrawInner(uint8_t* client, void* w) {
             halls::LoadSteps(g_lootSection);
             mesh.Footprints(inRange);
         }
-        if (g_cutMode==1 && !g_plan) mesh.Climbs(d,*selected,viewY);
         mesh.Passages(d,*selected);
     }
     // what this is, top middle

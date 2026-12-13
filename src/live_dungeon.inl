@@ -129,16 +129,18 @@ struct LiveDungeonMesh {
         if (site==17 && cavityCut>992 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
             const auto eye = [&](int i) { return -(v[i]*v[12]+v[i+1]*v[13]+v[i+2]*v[14]); };
             const float ex=eye(0), ey=eye(4), ez=eye(8);
+            const Lean lean=LeanNow();
+            const float above=ey-cavityCut-float(lean.gx*(ex-lean.ax)+lean.gz*(ez-lean.az));
             for (int j=0; j<H; ++j) {
                 const float vy=(1-2.0f*j/(H-1)-p[9]-p[13])/p[5];
                 for (int i=0; i<W; ++i) {
                     const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
                     const float dy=vx*v[4]+vy*v[5]+v[6];
                     if (dy>=-0.01f) continue;
-                    const float start=std::min(ey,cavityCut);
                     const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
                     const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
-                    if (live_floor::spire_deck::HiddenRay(ex+(ey-start)*dx,start,ez+(ey-start)*dz,dx,dz))
+                    const float drop=live_floor::Entry(above,-1,lean.gx*dx+lean.gz*dz);
+                    if (drop<2000 && live_floor::spire_deck::HiddenRay(ex+drop*dx,ey-drop,ez+drop*dz,dx,dz))
                     {
                         visible=true;
                         mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
@@ -430,47 +432,6 @@ struct LiveDungeonMesh {
             halls::DrawFootprint(out.widget,q.x,q.y,x/n,y/n,size,s.side,0xff1a6cf0u,alpha[i]);
             --remaining;
         }
-    }
-    // Continue the cut lattice above the slice without raising the surrounding masonry.
-    void Climbs(int site,const halls::DetailLevel &floor,float focus) {
-        if (site<0 || !ui_mesh::Ready()) return;
-        for (const auto &wall:halls::kClimbWalls) {
-            const float x=wall.x,z=wall.z;
-            const float cut=focus+CutOver()+LeanAt(x,z);
-            if (wall.bottom>cut || wall.top<=cut || wall.top<focus+3 ||
-                halls::LevelScore(floor,x,focus,z)>5 || live_floor::Excluded(site,x,focus,z)) continue;
-            const float top=std::min(wall.top,cut+3.0f);
-            halls::spin::Vtx q{};
-            if (!Project({x,top,z},q) || !out.Inside(q)) continue;
-            auto at=[&](float u,float y) { return P{x+wall.dx*u,y,z+wall.dz*u}; };
-            constexpr uint32_t gold=0xff6ebeffu;
-            if (wall.dx || wall.dz) {
-                Face(at(-1,cut),at(1,cut),at(1,top),at(-1,top),0x71342719u);
-                // Clip both sets of diagonals to the raised section.
-                const float width=2*(wall.dx+wall.dz), rise=top-cut;
-                for (float u=-rise; u<width; u+=0.85f) {
-                    const float lo=std::max(0.0f,-u), hi=std::min(rise,width-u);
-                    if (hi-lo<0.04f) continue;
-                    for (float sign : {-1.0f,1.0f}) {
-                        const float a=sign*(2*(u+lo)/width-1), b=sign*(2*(u+hi)/width-1);
-                        const float r=0.085f/width;
-                        Face(at(a-r,cut+lo),at(a+r,cut+lo),at(b+r,cut+hi),at(b-r,cut+hi),0xd96ebeffu);
-                    }
-                }
-                Face(at(-1,top-0.06f),at(1,top-0.06f),at(1,top),at(-1,top),gold);
-            }
-            const float w=umm_lang::TextWidth("Climb")*1.3f+42;
-            const float tx=q.x-w*0.5f,ty=q.y-34;
-            if (tx>=out.left && tx+w<=out.right && ty>out.top+180) {
-                out.Flush();
-                DrawSolidRectAbs(out.widget,tx,ty,w,28,0xff15191au,0.91f);
-                DrawLabelAbs(tx+28,ty,w-31,28,"Climb",gold,1,TextAlignH::Center,TextAlignV::Center);
-                Arrow(tx+15,ty+14,0,-1,gold);
-            } else if (q.y>out.top+200) {
-                Arrow(q.x,q.y-12,0,-1,gold);
-            }
-        }
-        out.Flush();
     }
     void Passages(int site, const halls::DetailLevel &floor) {
         if (site < 0 || !ui_mesh::Ready())

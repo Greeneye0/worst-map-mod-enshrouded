@@ -13,6 +13,16 @@ struct Grid {
 
 int main(int argc, char** argv) {
     namespace deck = live_floor::spire_deck;
+    Grid wallRoom{3514,1954,1,10,std::vector<uint16_t>(20,1001),997,1003};
+    for (float facing : {-0.6f,0.6f}) {
+        const auto wall=live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.8f,facing);
+        assert(wall.gz*facing>0);
+        assert(std::fabs(wall.lift-10*std::fabs(wall.gz))<0.001f);
+        assert(std::fabs(wall.lift+10*std::fabs(wall.gz)-1.75f)<0.001f);
+    }
+    assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-1,0).lift==1.75f);
+    assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.34f,0.94f).lift==0);
+    assert(live_floor::BoundaryRise(16,wallRoom,3515,1964,1005,0,-1,0).lift==0);
     // Floor 5 remains hidden while looking down from floor 6.
     assert(deck::HiddenRay(3517.5f,1003,1943.5f,0,0));
     assert(deck::HiddenRay(3517.5f,996,1943.5f,0,0));
