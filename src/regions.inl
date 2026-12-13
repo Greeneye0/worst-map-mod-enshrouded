@@ -213,6 +213,8 @@ bool MarkerInOtherHall(const uint8_t* m) {
     // Your own pins made on a dungeon's map belong to that map and its level, not to the overworld map over it
     {
         const uint32_t type = *reinterpret_cast<const uint32_t*>(m + 0x30), orig = GetMarkerOrigTypeHash(m);
+        // Keep the overworld entrance and its hover title off interior floors.
+        if (halls::MapActive() && (IsSanctumType(orig) || IsSanctumType(type))) return true;
         for (uint32_t ph : kCustomPinHashes)
             if (type == ph || orig == ph) {
                 if (halls::DungeonPinHidden(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),

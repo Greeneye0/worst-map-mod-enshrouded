@@ -256,9 +256,10 @@ bool IsHandDoneMarker(const uint8_t* m, uint32_t origHash) {
 }
 bool HandDoneHidden(const uint8_t* m, uint32_t origHash) { return g_hideCompletedPlaces && IsHandDoneMarker(m, origHash); }
 
+bool IsSanctumType(uint32_t hash) { return hash == 0x7b4c9e16u || hash == 0x6df85109u; }
 // A Flame or Night Sanctum marker this character has been to: shown with a check mark like a completed place.
 bool IsVisitedSanctumMarker(const uint8_t* m, uint32_t origHash) {
-    if (origHash != 0x7b4c9e16u && origHash != 0x6df85109u) return false;
+    if (!IsSanctumType(origHash)) return false;
     return SanctumVisitedNear(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
                               static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)));
 }
@@ -8725,7 +8726,9 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     const bool flameOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x7b4c9e16u));
     const bool nightOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x6df85109u));
     constexpr float kIconHalf = 13.0f, kCheck = 14.0f;
-    for (size_t i = 0; i < kSanctumSpotCount; ++i) {
+    // These checks use overworld coordinates and have no floor information.
+    const size_t spotCount = halls::MapActive() ? 0 : kSanctumSpotCount;
+    for (size_t i = 0; i < spotCount; ++i) {
         const SanctumSpot& sp = kSanctumSpots[i];
         if (!SanctumVisitedNear(sp.x, sp.z)) continue;
         // Night Sanctums come after the 63 Flame ones in sanctum_spots.h
@@ -8757,7 +8760,7 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
                 NormalizeFilterTypeHash(origHash) == kElixirWellRowHash) continue;
             // Only where the place's own row shows it (its marker stays in the game's list with the row off)
             if (!IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(origHash))) continue;
-            if ((origHash == 0x7b4c9e16u || origHash == 0x6df85109u) &&
+            if (IsSanctumType(origHash) &&
                 SanctumVisitedNear(static_cast<float>(px), static_cast<float>(pz))) continue; // drawn above
             const float fx = static_cast<float>(px), fz = static_cast<float>(pz);
             float nudgeX = 0.0f, nudgeZ = 0.0f;
