@@ -5,6 +5,7 @@ The markers describe the track, not a moving pillar's current position.
 import pickle
 import struct
 from pathlib import Path
+from collections import defaultdict
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -33,6 +34,33 @@ rails = {tuple(np.float32(p)) for (_,name),ps in spawns.items()
          if name.startswith('Prop_Trap_Rail_') for p in ps}
 # Allow the half-cell offset at wall edges and steps.
 points = sorted(p for p in rails if tree.query(p)[0] <= 2)
+# Horizontal spike rollers run on vertical rails. Their end stops alone
+# leave the dangerous space across the passage looking clear. Match both
+# supports at the same height and project the span onto its lowest stop.
+stops = defaultdict(set)
+for (_,name),ps in spawns.items():
+    if name.startswith('Prop_Trap_Rail_End'):
+        for x,y,z in ps:
+            stops[round(x,2),round(z,2)].add(round(y,2))
+rollers = set()
+for (_,name),ps in spawns.items():
+    if name not in ('Animated_Pilars_Horizontal_6m','Animated_Pilars_Horizontal_8m'):
+        continue
+    radius = 3 if name.endswith('6m') else 4
+    for x,y,z in ps:
+        for dx,dz in ((1,0),(0,1)):
+            ends = [stops[round(x+i*dx,2),round(z+i*dz,2)] for i in (-radius,radius)]
+            heights = [h for h in ends[0] & ends[1] if abs(h-y)<=5]
+            if not heights: continue
+            low = min(heights)
+            if tree.query((x,low,z))[0] > 2: continue
+            rollers.add((x,low,z,dx,dz,radius))
+bars = {tuple(np.float32((x+i*dx,y,z+i*dz))) for x,y,z,dx,dz,r in rollers
+        for i in range(1-r,r)}
+# Two perpendicular spans at the turn on Night Sanctum floor 3.
+assert all((6660.5,781,1151+i) in bars and (6656+i,781,1155.5) in bars for i in range(-3,4))
+print(len(rollers),'roller spans,',len(bars),'interior points')
+points = sorted(set(points) | bars)
 base = (data/'traps.bin').read_bytes()
 magic,n = struct.unpack_from('<4sI',base)
 end = 8+n*24
