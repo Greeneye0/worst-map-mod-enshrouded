@@ -79,10 +79,9 @@ bool InSpire(float x, float y, float z) {
 // 2026-11-25): out in the open world beside its ground, so you're in one only standing on one of its own floors
 constexpr uint32_t kCaveFirst = kOtherFirst + 1;
 bool OnDungeonFloor(float x, float y, float z, int d, int reach = 4, float up = 6.0f); // below
-// Cinder's Cradle's floating islands: the last site, a map of its own levels across the whole archipelago
-bool IsIslands(int d) {
-    return d >= static_cast<int>(kCaveFirst) && d + 1 == static_cast<int>(g_dungeonCount) && g_dungeons[d].maxX - g_dungeons[d].minX > 1000.0f;
-}
+// The archipelago is an open-air, multi-floor site. More interiors can follow it.
+int g_islandDungeon = -1;
+bool IsIslands(int d) { return d >= 0 && d == g_islandDungeon; }
 // The vault whose box holds this spot: 12 m round its floors, 20 m under the lowest and 25 m over the highest; -1 none
 int VaultAt(float x, float y, float z) {
     for (uint32_t d = kHallCount; d < g_dungeonCount; ++d) {
@@ -139,6 +138,10 @@ bool Load() {
         return false;
     }
     g_dungeons = reinterpret_cast<const Dungeon*>(g_data.data() + dungeonsAt);
+    for (uint32_t d = kCaveFirst; d < g_dungeonCount; ++d) {
+        const Dungeon& site = g_dungeons[d];
+        if (site.Floors() == 4 && site.maxX - site.minX > 1000.0f) g_islandDungeon = static_cast<int>(d);
+    }
     g_beacons = reinterpret_cast<const Beacon*>(g_data.data() + beaconsAt);
     g_rowStart = reinterpret_cast<const uint32_t*>(g_data.data() + rowsAt);
     g_runs = reinterpret_cast<const Run*>(g_data.data() + runsAt);
@@ -2140,9 +2143,8 @@ bool GraveOnShownFloor(float x, float y, float z) {
 bool DungeonPinHidden(float x, float y, float z) {
     if (y <= 1.0f || !Load()) return false;
     if (!MapActive()) {
-        const int last = static_cast<int>(g_dungeonCount) - 1;
-        if (last >= 0 && IsIslands(last)) {
-            const Dungeon& v = g_dungeons[last];
+        if (g_islandDungeon >= 0) {
+            const Dungeon& v = g_dungeons[g_islandDungeon];
             if (x >= v.minX - 16.0f && x <= v.maxX + 16.0f && z >= v.minZ - 16.0f && z <= v.maxZ + 16.0f) return false;
         }
         return true;
@@ -2381,6 +2383,15 @@ std::shared_ptr<const DetailSet> DetailsFor(int dungeon, int floor, int level) {
         set->minX = std::min(set->minX, static_cast<float>(head.x0)), set->minZ = std::min(set->minZ, static_cast<float>(head.z0));
         set->maxX = std::max(set->maxX, head.x0 + head.w * 0.5f), set->maxZ = std::max(set->maxZ, head.z0 + head.h * 0.5f);
         set->areas.push_back(std::move(area));
+        // An upgrade can leave obsolete numbered tiles beside a newly compact plan.
+        if (a == 0 && dungeon >= static_cast<int>(kCaveFirst) && !IsIslands(dungeon)) {
+            const auto* levels = DetailLevels(dungeon, floor);
+            if (levels && level >= 0 && level < static_cast<int>(levels->size())) {
+                const auto& grid = (*levels)[level];
+                if (grid.w && grid.h && head.x0 <= grid.x0 && head.z0 <= grid.z0 &&
+                    set->maxX >= grid.x0 + grid.w * 2 && set->maxZ >= grid.z0 + grid.h * 2) break;
+            }
+        }
     }
     if (!set->areas.empty()) slot = set;
     if (g_log && slot) g_log("Hollow Halls: dungeon %d floor %d level %d has %zu full-detail areas", dungeon, floor, level, set->areas.size());
