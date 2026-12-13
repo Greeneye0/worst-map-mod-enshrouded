@@ -221,21 +221,27 @@ On the [b]minimap[/b], [b]footprints[/b] show where you've walked in the last 10
 
 [size=4][b]Installation[/b][/size]
 
-Pick [b]one[/b] of these three ways to install.
+Pick [b]one[/b] of these four ways to install.
 
 [size=3][b]Option 1: Vortex (easiest)[/b][/size]
 Click [b]Mod Manager Download[/b] on this page. It works with Vortex's Enshrouded extension 0.4.1 or newer, which puts the Greeneye Loader in place for you.
 
-[size=3][b]Option 2: By hand (Windows)[/b][/size]
+[size=3][b]Option 2: Kiln[/b][/size]
+[list=1]
+[*]Click [b]Mod Manager Download[/b] on this page (it goes to whichever mod manager handles Nexus downloads on your PC), or download the zip with [b]Manual[/b] and drop it on the Kiln launcher.[/*]
+[*]Check that the mod is switched on in Kiln, start the game from Kiln and open the map (M).[/*]
+[/list]Kiln puts the mod in [i]greeneye\unlock-map-markers[/i] itself and doesn't use the zip's [i]dbgcore.dll[/i]. Your looted chests, pins and settings stay in that folder when Kiln updates the mod.
+
+[size=3][b]Option 3: By hand (Windows)[/b][/size]
 [list=1]
 [*]Close Enshrouded.[/*]
 [*]Open the game folder (Steam: right-click Enshrouded > Manage > Browse local files).[/*]
 [*]Copy everything from the zip into it, keeping the folders: [b]dbgcore.dll[/b] next to [i]enshrouded.exe[/i], and the [b]greeneye\unlock-map-markers[/b] folder.[/*]
 [*]Start the game and open the map (M).[/*]
 [/list]
-[size=3][b]Option 3: Linux (Steam Deck, Proton, Wine)[/b][/size]
+[size=3][b]Option 4: Linux (Steam Deck, Proton, Wine)[/b][/size]
 [list=1]
-[*]Copy the files into the game folder as in Option 2.[/*]
+[*]Copy the files into the game folder as in Option 3.[/*]
 [*]Rename [b]dbgcore.dll[/b] to [b]dinput8.dll[/b] (Wine never loads the name dbgcore.dll).[/*]
 [*]In Steam, right-click Enshrouded > Properties > Launch Options and enter [b]WINEDLLOVERRIDES="dinput8=n,b" %command%[/b][/*]
 [/list]The full guide is [i]greeneye\linux\LINUX.txt[/i] in the download: Lutris, plain Wine, dedicated servers, and what to do when another mod already uses dinput8.dll.
