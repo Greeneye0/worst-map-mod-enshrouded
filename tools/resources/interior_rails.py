@@ -1,5 +1,5 @@
 """Run after make_traps.py and dungeon updates, from tools/resources.
-Add fixed rail placements on interior floors to the existing TRP1 overlay.
+Add rail, fireball, electric and spike plate placements on interior floors to the existing TRP1 overlay.
 The markers describe the track, not a moving pillar's current position.
 """
 import pickle
@@ -68,10 +68,83 @@ tag,ns = struct.unpack_from('<4sI',base,end)
 assert magic==b'TRP1' and tag==b'SRC1' and len(base)==end+8+12*ns+4*n
 existing = {(x,y,z) for kind,x,y,z,_,_ in struct.iter_unpack('<B3x5f',base[8:end]) if kind==4}
 extra = [p for p in points if p not in existing]
-new = b''.join(struct.pack('<B3x5f',4,x,y,z,x,z) for x,y,z in extra)
-result = magic+struct.pack('<I',n+len(extra))+base[8:end]+new+base[end:]+b'\xff'*4*len(extra)
+# Keep existing trap indices and switch links stable. Append only new records.
+records = [(4,0,x,y,z,x,z) for x,y,z in extra]
+known = {(k,x,y,z) for k,x,y,z,_,_ in struct.iter_unpack('<B3x5f',base[8:end])}
+cells = defaultdict(list)
+for x,y,z in xyz.tolist():
+    cells[x,z].append(y)
+
+def lane(x,y,z):
+    # Trace through occupied columns on this storey. Wall placements can
+    # lie just inside the floor, so favour a solid back over a long tangent.
+    candidates = []
+    for dx,dz in ((1,0),(-1,0),(0,1),(0,-1)):
+        def floor(i):
+            return any(abs(h-y)<=3 for h in cells.get((int(x+i*dx),int(z+i*dz)),()))
+        run = 0
+        while run<60 and floor(run+1.5):
+            run += 1
+        if run:
+            candidates.append((not floor(-1.5),run,dx,dz))
+    if not candidates: return None
+    _,run,dx,dz = max(candidates)
+    return x+(run+1)*dx,z+(run+1)*dz
+
+types = {'Trap_Ground_Spike':1, 'Trap_Wall_Magmaball_A':2,
+         'Trap_Wall_Electro':3, 'Trap_Wall_Electro_Slow':3,
+         'Trap_Wall_Electro_AlwaysOn':3, 'Trap_Wall_Beam_Ancients':3}
+for (_,name),ps in spawns.items():
+    if name not in types: continue
+    kind = types[name]
+    for p in ps:
+        x,y,z = map(float,np.float32(p))
+        if (kind,x,y,z) in known or tree.query(p)[0]>2: continue
+        target = (x,z) if kind==1 else lane(x,y,z)
+        if target is None: continue
+        flag = 2 if 'AlwaysOn' in name or 'Beam' in name else 0
+        records.append((kind,flag,x,y,z,*target))
+        known.add((kind,x,y,z))
+
+# Match the original generator's SRC1 links for switch-controlled plates.
+wiring = pickle.loads(Path('wiring.pkl').read_bytes())
+def key(p): return tuple(round(v,1) for v in p)
+receivers = {key(o[1:4]):o[5] for o in wiring}
+senders = defaultdict(list)
+for o in wiring:
+    for sig in o[4]: senders[sig].append(o)
+def roots(sig,seen=()):
+    if sig in seen: return
+    for o in senders[sig]:
+        if o[5]:
+            for parent in o[5]: yield from roots(parent,seen+(sig,))
+        else: yield key(o[1:4])
+
+offset = end+8+12*ns
+sources = [key(p) for p in struct.iter_unpack('<3f',base[end+8:offset])]
+links = bytearray(base[offset:])
+for k,_,x,y,z,_,_ in records:
+    indices = []
+    if k==1:
+        for sig in receivers.get(key((x,y,z)),()):
+            for source in roots(sig):
+                if source not in sources: sources.append(source)
+                idx = sources.index(source)
+                if idx not in indices: indices.append(idx)
+    links.extend(struct.pack('<2H',*(indices+[65535,65535])[:2]))
+new = b''.join(struct.pack('<BB2x5f',*r) for r in records)
+result = (magic+struct.pack('<I',n+len(records))+base[8:end]+new+
+          tag+struct.pack('<I',len(sources))+base[end+8:offset]+
+          b''.join(struct.pack('<3f',*p) for p in sources[ns:])+links)
+assert len(result)==16+28*(n+len(records))+12*len(sources)
+all_traps = list(struct.iter_unpack('<B3x5f',result[8:end+len(new)]))
+fire = [(x,y,z,ex,ez) for k,x,y,z,ex,ez in all_traps
+        if k==2 and 6675<x<6685 and abs(y-744)<1 and 1220<z<1232]
+assert len(fire)==4 and all(z==ez and min(x,ex)<6677 and max(x,ex)>6683 for x,y,z,ex,ez in fire),fire
+from collections import Counter
+print('New trap counts',Counter(r[0] for r in records),'switches',len(sources),'lanes',fire)
 # Both sides of the Night Sanctum corridor, floor 3.
 corridor = {p for p in rails if 6676<=p[0]<=6684 and abs(p[1]-780)<1 and 1166<=p[2]<=1184}
 assert corridor and corridor <= set(points)
-print(len(points),'interior rails,',len(extra),'added,',len(corridor),'in the reported corridor')
+print(len(points),'interior rail points,',len(corridor),'in the reported corridor')
 (out/'traps.bin').write_bytes(result)
