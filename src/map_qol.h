@@ -6,6 +6,26 @@
 #include <vector>
 
 namespace map_qol {
+// Both the input and drawing passes can see the button first.
+struct MapPress {
+    bool held = false, onMap = false;
+    bool Update(bool down, bool blocked) {
+        if (!down) held = onMap = false;
+        else if (!held) {
+            held = true;
+            onMap = !blocked;
+        }
+        return onMap;
+    }
+};
+
+inline float ForestOpacity(float coverage, bool shape, bool hd) {
+    const float density = shape ? std::min(1.0f, coverage * 2.0f) : std::sqrt(coverage);
+    if (!hd) return density * (shape ? 0.34f : 0.32f);
+    // Lift sparse stands above the HD terrain while preserving the density gradient.
+    return std::min(1.0f, coverage * 16.0f) * (0.30f + 0.48f * density);
+}
+
 // Show Only overrides all locks without changing the locks themselves.
 // Build the entire selection before applying it so an absent target is a no-op.
 template<class States, class Matches>

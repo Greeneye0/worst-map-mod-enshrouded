@@ -6262,6 +6262,11 @@ int g_findExactHidden = 0;     // how many matches Exact match left out
 int g_findClosingFrames = 0;
 bool g_waitReleaseAfterFindClose = false;
 bool g_panelClickLatch = false;
+map_qol::MapPress g_mapPress;
+bool MapOwnsPress(bool down, bool blocked) {
+    return g_mapPress.Update(down, blocked || g_panelClickLatch || g_findDialogOpen ||
+                            g_waitReleaseAfterFindClose || g_findClosingFrames > 0);
+}
 bool g_panelCurrentlyHovered = false;
 
 // Gamepad or mouse? The Map Key blocks the map's input while the mouse cursor is over it, so a click on the panel
@@ -8653,8 +8658,8 @@ extern bool g_on; // dungeon_spin.inl
 #include "levels.inl"
 #include "hd_pool.inl"
 #include "halls.inl"
-#include "ground_areas.inl"
 #include "hd_world.inl"
+#include "ground_areas.inl"
 #include "roads.inl"
 void DrawUnderRing(void* widget); // the mod's icons from over the player's ring (desk.inl calls it)
 #include "desk.inl"
@@ -12966,7 +12971,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         const bool panelHovered = !g_findDialogOpen && (padDrives || !UsingGamepad()) &&
                                   (isHovered(panelX, panelY, kPanelW, totalH) || settingsHovered);
         const bool rightDown = focused && ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
-        if (panelHovered && (leftDown || rightDown || clicked)) {
+        const bool mapPress = MapOwnsPress(leftDown && !padDrives, panelHovered || mapState[0xf8] != 0);
+        if (!mapPress && panelHovered && (leftDown || rightDown || clicked)) {
             g_panelClickLatch = true;
             g_findClosingFrames = std::max(g_findClosingFrames, 8);
         }
@@ -13076,7 +13082,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 g_log("Find on the map: the game's text input came back on after closing; turned it off");
         }
         if (g_findDialogOpen || g_findClosingFrames > 0 || g_waitReleaseAfterFindClose ||
-            g_panelClickLatch || panelHovered) {
+            g_panelClickLatch || (panelHovered && !mapPress)) {
             ClearMapViewClickLatch(mapState);
         }
 
@@ -13090,7 +13096,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             *reinterpret_cast<float*>(ah + 0x118) = panelY;
             *reinterpret_cast<float*>(ah + 0x11c) = kPanelW;
             *reinterpret_cast<float*>(ah + 0x120) = totalH;
-            if (g_checkWidgetButton) {
+            if (!mapPress && g_checkWidgetButton) {
                 uint32_t btnDummy = 0;
                 g_checkWidgetButton(anchor.raw, &btnDummy, 1, 0, 0x7b);
                 g_checkWidgetButton(anchor.raw, &btnDummy, 2, 0, 0x7b);
@@ -14006,7 +14012,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                              TextAlignV::Center, nullptr, scale);
             }
             if (g_settingsOpen && !g_findDialogOpen) {
-                if (DrawSettingsCardAbs(anchor.raw, settingsX, settingsY, mx, my, haveCursor, clicked, g_settingsOpen, mapState)) {
+                if (DrawSettingsCardAbs(anchor.raw, settingsX, settingsY, mx, my, haveCursor && !mapPress, clicked, g_settingsOpen, mapState)) {
                     SyncSpiresAndCountMarkers(client, mapState, allHashes, numHashes, hashCounts);
                     *reinterpret_cast<uint64_t*>(mapState + 0x542f8) = 0;
                     *reinterpret_cast<uint8_t*>(mapState + 0xc1b4) = 1;
@@ -14552,6 +14558,9 @@ bool BlockWorldMapInput(uint8_t* mapState) {
         bool mouseBtnHeld = focused && (
             ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
             ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0));
+        // A map press stays with native panning (or PinPressPan) across either card.
+        if (MapOwnsPress(focused && !padInUse && (GetAsyncKeyState(VK_LBUTTON) & 0x8000),
+                         cursorInPanel || mapDialogOpen || shiftFNow)) cursorInPanel = false;
         if (cursorInPanel && mouseBtnHeld) {
             g_panelClickLatch = true;
             g_findClosingFrames = std::max(g_findClosingFrames, 8);

@@ -104,7 +104,7 @@ struct TileImage {
 TileImage g_tile[kTiles][kTiles];
 
 // What the images show: the enabled rows and the Map Key's region filter
-uint64_t ViewKey() {
+uint64_t ViewKey(bool hdForest) {
     uint64_t h = 0xcbf29ce484222325ull;
     auto mix = [&](uint64_t v) { h = (h ^ v) * 0x100000001b3ull; };
     for (size_t i = 0; i < kGroundCount; ++i) mix(g_oreEnabled[kGroundFirst + i] ? 1 : 0);
@@ -112,13 +112,13 @@ uint64_t ViewKey() {
     mix(g_regionFiltering ? g_focusedRegions : 0xffffffffu);
     mix(g_regionOutsideHide);
     mix(g_dataHash);
-    mix(7); // version of the look
+    mix(hdForest ? 8 : 7); // HD contrast changes the cached forest pixels
     return h;
 }
 
 // Paints one tile: each pixel the colour of its enabled rows by their share, as strong as the strongest (a Ground row
 // by its share, a forest as solid as its old rectangles); outside the regions shown, dimmed or left out
-void Compose(int tx, int tz, uint64_t key) {
+void Compose(int tx, int tz, uint64_t key, bool hdForest) {
     TileImage& t = g_tile[tz][tx];
     t.rgba.assign(static_cast<size_t>(kTilePx) * kTilePx, 0);
     t.key = key;
@@ -146,7 +146,8 @@ void Compose(int tx, int tz, uint64_t key) {
                 const float w = CoverAt(l.cells, l.n, l.metres, x, z);
                 if (w <= 0.02f) continue;
                 // light enough that the markers stay readable
-                const float a = l.kind == 2 ? std::min(1.0f, w * 2.0f) * 0.34f : l.kind == 1 ? std::sqrt(w) * 0.32f : std::min(1.0f, w * 1.25f) * 0.4f;
+                const float a = l.kind ? map_qol::ForestOpacity(w, l.kind == 2, hdForest)
+                                       : std::min(1.0f, w * 1.25f) * 0.4f;
                 sum += a;
                 r += a * (l.colour & 0xff);
                 g += a * ((l.colour >> 8) & 0xff);
@@ -200,7 +201,8 @@ void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     const float left = rootRect[0], top = rootRect[1] + 114.0f; // below the menu banner
     const float right = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
-    const uint64_t view = ViewKey();
+    const bool hdForest = forest && hdworld::g_on.load() && hdworld::Load();
+    const uint64_t view = ViewKey(hdForest);
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
     const float tileMetres = kTilePx * kMetresPerPx;
     int painted = 0;
@@ -213,7 +215,7 @@ void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
             TileImage& t = g_tile[tz][tx];
             const uint64_t key = (view ^ (static_cast<uint64_t>(tz * kTiles + tx + 1) * 0x9e3779b97f4a7c15ull)) | 1;
             if (t.key != key && painted < 4) {
-                Compose(tx, tz, key);
+                Compose(tx, tz, key, hdForest);
                 ++painted;
             }
             // A tile painted for other rows never shows (switching rows would flash the old ones)

@@ -3,6 +3,26 @@
 using namespace map_qol;
 
 int main() {
+    MapPress press;
+    assert(press.Update(true, false));
+    assert(press.Update(true, true));   // crossed Settings
+    assert(press.Update(true, true));   // crossed Map Key
+    assert(press.Update(true, false));
+    assert(!press.Update(false, true));
+    assert(!press.Update(true, true));  // panel press stays on the panel
+    assert(!press.Update(true, false));
+    assert(!press.Update(false, false));
+    for (bool shape : {false, true}) {
+        assert(ForestOpacity(0, shape, true) == 0);
+        assert(ForestOpacity(1, shape, false) == (shape ? 0.34f : 0.32f));
+        float previous = 0;
+        for (int i = 1; i <= 100; ++i) {
+            float w = i / 100.0f, a = ForestOpacity(w, shape, true);
+            assert(a >= previous && a <= 0.8f);
+            if (w > 0.02f) assert(a > ForestOpacity(w, shape, false));
+            previous = a;
+        }
+    }
     // Albaneve, Juniper, chest, quest. Locked rows participate just like all others.
     using Rows = std::vector<std::pair<int, bool>>;
     const Rows original{{1, false}, {2, true}, {3, true}, {4, true}};
