@@ -13,6 +13,18 @@ struct Grid {
 
 int main(int argc, char** argv) {
     namespace deck = live_floor::spire_deck;
+    for (float tilt : {0.35f,0.52f,0.85f}) {
+        const float vz=-std::cos(tilt),vy=-std::sin(tilt);
+        const auto wall=live_floor::SwitchWall(17,1009,1013,3522,1954,1010.75f,0,vy,vz,12);
+        auto height=[&](float x,float z) {
+            return 1010.75f+wall.lift+wall.gx*(x-3522)+wall.gz*(z-1954);
+        };
+        assert(height(3523,1946.5f)>1014.8f && height(3523,1946.5f)<1015);
+        assert(height(3508,1962)<1011);
+        assert(height(3522,1954-12*vz)<1009-12*vy-1);
+    }
+    assert(live_floor::SwitchWall(17,1009,1013,3508,1962,1010.75f,0,-.5f,-.86f,12).lift==0);
+    assert(live_floor::SwitchWall(17,1009,1013,3522,1954,1010.75f,0,-.5f,.86f,12).lift==0);
     Grid swingRoom{3492,1968,1,1,{978,981},977,982};
     Grid underSwing{3492,1958,1,1,{973,974},973,977};
     Grid overSwing{3492,1958,1,1,{993,993},993,997};

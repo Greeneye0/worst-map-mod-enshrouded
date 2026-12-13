@@ -22086,6 +22086,16 @@ void DrawInner(uint8_t* client, void* w) {
         ? live_floor::spire_deck::RoofTrim(cutSite,selected->lo,selected->rows.raisedDeck,
                                           g_feetY,g_cutHeight+LeanNow().lift,trim)
         : trim;
+    if (adjustCut && g_cutAuto && g_leanOn && !reveal) {
+        const auto wall=live_floor::SwitchWall(cutSite,selected->lo,selected->rows.raisedDeck,
+            px+g_panX,pz+g_panZ,g_feetY+g_cutHeight+LeanNow().lift-autoTrim,
+            view[2],view[6],view[10],g_dist);
+        if (wall.gz!=0) {
+            AcquireSRWLockExclusive(&g_leanLock);
+            g_leanGX=wall.gx, g_leanGZ=wall.gz, g_leanLift+=wall.lift;
+            ReleaseSRWLockExclusive(&g_leanLock);
+        }
+    }
     g_wallTrim = autoTrim - g_cutOffset;
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)

@@ -239,6 +239,24 @@ inline float LandingLift(int site,int base,float ax,float az,float vx,float vy,f
 // A single near plane can expose more real masonry at the back of
 // the visible room without adding height to the foreground partition.
 struct WallRise { float gx=0,gz=0,lift=0; };
+
+// Floor seven's south switch sits just below the Y1015 ceiling ribs.
+// Lean away from the lower central roof, keeping the cut below Y1011
+// at (3508,1962). Fade back to the level cut outside the switch room.
+inline WallRise SwitchWall(int site,float base,int deck,float ax,float az,float cut,
+                           float vx,float vy,float vz,float distance) {
+    if (site!=17 || base!=1009 || deck!=1013 || cut>1010.76f) return {};
+    const float weight=std::clamp((15-std::hypot(ax-3522,az-1953))/6,0.f,1.f)
+                      *std::clamp((-vz+0.45f*vx)*3,0.f,1.f);
+    if (weight<=0) return {};
+    constexpr float gx=0.16f,gz=-0.24f;
+    const float lift=1014.95f+gx*(ax-3523)+gz*(az-1946.5f)-cut;
+    // Keep the camera above the plane even at minimum tilt and zoom.
+    const float approach=lift-distance*(gx*vx+gz*vz);
+    const float clearance=1009-cut-distance*vy-1.2f;
+    const float blend=approach>0 ? std::clamp(clearance/approach,0.f,weight) : weight;
+    return {blend*gx,blend*gz,blend*lift};
+}
 template<class Grid>
 WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
                       float vx,float vy,float vz) {
