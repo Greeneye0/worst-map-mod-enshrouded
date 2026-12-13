@@ -7,6 +7,7 @@
 struct Grid {
     int x0, z0, w, h;
     std::vector<uint16_t> span;
+    float lo=0, hi=0;
 };
 
 int main(int argc, char** argv) {
@@ -104,5 +105,19 @@ int main(int argc, char** argv) {
     assert(!live_floor::Pickable(stairs,other,false,score));
     assert(!live_floor::Pickable(stairs,other,true,[](const Grid&){return 9.0f;}));
     assert(live_floor::Pickable(lower,{},false,score));
+    assert(live_floor::Excluded(17,3519,1036,1953));
+    assert(!live_floor::Excluded(17,3519,1023,1940));
+    assert(!live_floor::Excluded(17,3508,1031,1939));
+    assert(!live_floor::Excluded(16,3519,1036,1953));
+    auto filtered = stairs;
+    live_floor::RemoveSealed(filtered,17,3,1);
+    assert(!live_floor::Excluded(17,3519,1031,1953));
+    assert(filtered.lo==1031 && filtered.hi==1033);
+    const auto cell = [&](int x,int z) {
+        return 2*((z-stairs.z0)/2*stairs.w+(x-stairs.x0)/2);
+    };
+    assert(filtered.span[cell(3519,1953)]==65535 && stairs.span[cell(3519,1953)]!=65535);
+    assert(filtered.span[cell(3508,1939)]==1031);
+    assert(filtered.span[cell(3522,1966)]==1031);
     std::printf("%u floor grids, %u occupied cells checked, %u far above local minimum\n",header[1],checked,high);
 }

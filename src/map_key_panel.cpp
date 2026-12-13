@@ -21660,7 +21660,22 @@ void DrawInner(uint8_t* client, void* w) {
                         sl -= n, ++sp;
                 }
                 const auto* levels = halls::DetailLevels(dHere, sp);
-                return levels && sl >= 0 && sl < static_cast<int>(levels->size()) && (*levels)[static_cast<size_t>(sl)].w > 0 ? &(*levels)[static_cast<size_t>(sl)] : nullptr;
+                if (!levels || sl < 0 || sl >= int(levels->size())) return nullptr;
+                const auto& original = (*levels)[size_t(sl)];
+                if (original.w <= 0) return nullptr;
+                // Keep 2D data intact and rebuild the live mask and cut bounds once.
+                for (const auto& box : live_floor::sealed) {
+                    if (box.site != dHere || box.part != sp || box.fileLevel != original.fileLevel) continue;
+                    static std::map<const halls::DetailLevel*, halls::DetailLevel> filtered;
+                    auto [it, fresh] = filtered.try_emplace(&original, original);
+                    if (fresh) {
+                        auto& lv = it->second;
+                        live_floor::RemoveSealed(lv,dHere,sp,original.fileLevel);
+                        lv.rows.Build(lv);
+                    }
+                    return &it->second;
+                }
+                return &original;
             };
             if (room_cut::g_want && room_cut::g_ready) { // (the cut by rooms: the floors and the one shown)
                 std::vector<const halls::DetailLevel*> all;
@@ -21893,12 +21908,13 @@ void DrawInner(uint8_t* client, void* w) {
         }
     }
     if (g_clean) return;
+    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
     const auto inRange = [&](float x, float y, float z) {
         if (std::fabs(x - fx) >= g_range || std::fabs(z - fz) >= g_range) return false;
+        if (selected && live_floor::Excluded(d, x, y, z)) return false;
         if (selected) return halls::LevelScore(*selected, x, y, z) <= 3.0f;
         return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
     };
-    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
     LiveDungeonMesh mesh(w, view, proj, viewport);
     if (selected && g_cutMode && g_cutAuto && !g_plan)
         mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors);
@@ -22230,6 +22246,7 @@ void DrawInner(uint8_t* client, void* w) {
     }
     // Pins stay on the selected storey. A visible landing through a
     // stairwell can belong to a different storey in this same dungeon.
+    if (haveSpot && live_floor::Excluded(d, spotX, spotY, spotZ)) haveSpot = false;
     if (selected && g_cutAuto && haveSpot) {
         haveSpot = std::fabs(spotX-fx) < g_range && std::fabs(spotZ-fz) < g_range &&
             live_floor::Pickable(*selected, backgroundFloors, measured && !spotWall,

@@ -29,6 +29,50 @@ bool Pickable(const Grid& selected, const std::vector<const Grid*>& others,
     return false;
 }
 
+// Only used in the 3D view. Preserve vertically stacked playable rooms.
+struct Sealed {
+    int site, part, fileLevel, x0, z0, y0, x1, z1, y1;
+    bool Contains(float x, float y, float z) const {
+        return x >= x0 && x < x1 && z >= z0 && z < z1 && y >= y0-0.5f && y < y1;
+    }
+};
+inline constexpr Sealed sealed[] = {
+#include "live_sealed.inc"
+};
+inline bool Excluded(int site, float x, float y, float z) {
+    for (const auto& box : sealed)
+        if (box.site == site && box.Contains(x,y,z)) return true;
+    return false;
+}
+
+template<class Grid>
+void RemoveSealed(Grid& grid, int site, int part, int fileLevel) {
+    int low = 65535, high = -1;
+    for (int j=0; j<grid.h; ++j)
+        for (int i=0; i<grid.w; ++i) {
+            auto* h = &grid.span[2*(size_t(j)*grid.w+i)];
+            if (h[0]==65535) continue;
+            const float x = float(grid.x0+2*i), z = float(grid.z0+2*j);
+            // One 2 m cell can straddle two steps or the edge of a wall.
+            bool blocked = false;
+            for (const auto& b : sealed) {
+                if (b.site != site || b.part != part || b.fileLevel != fileLevel) continue;
+                if (x < b.x1 && x+2 > b.x0 && z < b.z1 && z+2 > b.z0 &&
+                    h[0] >= b.y0 && h[1] < b.y1) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked) {
+                h[0] = h[1] = 65535;
+                continue;
+            }
+            low = std::min(low,int(h[0]));
+            high = std::max(high,int(h[1]));
+        }
+    if (high >= 0) grid.lo = float(low), grid.hi = float(high+1);
+}
+
 // Capture a button on press. A quick press and release can both arrive
 // between frames. Only replay such a tap on controls, never on a world action.
 struct Click {
