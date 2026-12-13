@@ -36,10 +36,24 @@ constexpr int site = 17, height = 1023;
 inline bool OnFloor(int dungeon, float lo, float hi) {
     return dungeon == site && lo == height && hi == 1026;
 }
+// The reviewed sealed chamber sits directly over the jump puzzle.
+// Bound the window to its walls, including when the cut is tilted down.
+struct Window {
+    static constexpr float left=3512, right=3527, back=1938, front=1957;
+    static bool Active(int dungeon, float lo, float hi, float cut) {
+        return dungeon==site && lo==1031 && hi==1033 && cut>=1030;
+    }
+    static bool Inside(float x,float z) {
+        return x>=left && x<right && z>=back && z<front;
+    }
+};
+struct Platform { float x,z; };
+inline constexpr Platform platforms[]={{3515,1949},{3523,1952},{3515,1955}};
 inline bool Landing(int dungeon, float x, float y, float z) {
     if (dungeon != site || std::fabs(y-height) > 0.5f) return false;
-    return (x >= 3515 && x < 3517 && ((z >= 1949 && z < 1952) || (z >= 1955 && z < 1958))) ||
-           (x >= 3523 && x < 3525 && z >= 1952 && z < 1955);
+    for (auto pad : platforms)
+        if (x>=pad.x && x<pad.x+2 && z>=pad.z && z<pad.z+3) return true;
+    return false;
 }
 template<class Stamp>
 void Frame(Stamp stamp) {

@@ -21938,6 +21938,12 @@ void DrawInner(uint8_t* client, void* w) {
     LiveDungeonMesh mesh(w, view, proj, viewport);
     if (selected && g_cutMode && g_cutAuto && !g_plan)
         mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors, floorBelow);
+    const float windowTop = viewY + CutOver();
+    const bool spireWindow = selected && floorBelow && g_cutAuto && !g_plan && g_cutMode==1 &&
+        live_floor::spire_jump::Window::Active(d,selected->lo,selected->hi,windowTop) &&
+        live_floor::spire_jump::OnFloor(d,floorBelow->lo,floorBelow->hi) &&
+        ui_mesh::Ready() && -(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]) > windowTop+0.1f;
+    if (spireWindow) mesh.SpireWindow(windowTop);
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
     // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the
@@ -22231,15 +22237,29 @@ void DrawInner(uint8_t* client, void* w) {
                 const auto planeY = [&](float x, float z) {
                     return top + static_cast<float>(lean.gx*(x-lean.ax) + lean.gz*(z-lean.az));
                 };
-                const float k0 = live_floor::Entry(camY-planeY(camX,camZ), dirY, lean.gx*dirX+lean.gz*dirZ);
+                float k0 = live_floor::Entry(camY-planeY(camX,camZ), dirY, lean.gx*dirX+lean.gz*dirZ);
+                // Match the projected opening. Only probe the real lower room
+                // when the ray stays inside the opening past the ceiling.
+                bool throughWindow = false;
+                if (spireWindow && live_floor::spire_jump::Window::Inside(camX+dirX*k0,camZ+dirZ*k0)) {
+                    const float below = (1027.0f-camY)/dirY;
+                    if (live_floor::spire_jump::Window::Inside(camX+dirX*below,camZ+dirZ*below))
+                        k0=below, throughWindow=true;
+                    else haveSpot=false;
+                }
                 const float k1 = k0 + 60.0f / len;
                 const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
                 float met[3];
-                measured = k0 < 2000.0f && LiveRay(GameClientOf(client), a, b, met);
+                measured = haveSpot && k0 < 2000.0f && LiveRay(GameClientOf(client), a, b, met);
                 if (measured) {
                     spotX = met[0], spotY = met[1], spotZ = met[2];
                     spotWall = g_cutMode == 1 && met[1] >= planeY(spotX,spotZ) - 0.1f;
-                } else if (selected && k0 < 2000.0f) {
+                    if (throughWindow && !live_floor::spire_jump::Landing(d,spotX,spotY,spotZ) &&
+                        !(spotZ < 1946 && spotZ >= 1938 && spotX >= 3513 && spotX < 3527 && std::fabs(spotY-1023)<0.5f))
+                        haveSpot=false;
+                } else if (throughWindow) {
+                    haveSpot=false;
+                } else if (haveSpot && selected && k0 < 2000.0f) {
                     // Project against this floor's half-metre detail cells when
                     // live terrain is unavailable. Never authorize travel on
                     // a baked estimate. Heights are stored in sixteenths.

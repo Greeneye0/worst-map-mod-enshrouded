@@ -153,6 +153,13 @@ int main(int argc, char** argv) {
     live_floor::RemoveSealed(filtered,17,3,1);
     assert(!live_floor::Excluded(17,3519,1031,1953));
     assert(filtered.lo==1031 && filtered.hi==1033);
+    assert(jump::Window::Active(17,filtered.lo,filtered.hi,1033.6f));
+    assert(!jump::Window::Active(17,lower.lo,lower.hi,1026));
+    assert(!jump::Window::Active(17,filtered.lo,filtered.hi,1029));
+    assert(!jump::Window::Active(16,filtered.lo,filtered.hi,1034));
+    assert(jump::Window::Inside(3519,1953));
+    assert(!jump::Window::Inside(3508,1939));
+    assert(!jump::Window::Inside(3522,1966));
     const auto cell = [&](int x,int z) {
         return 2*((z-stairs.z0)/2*stairs.w+(x-stairs.x0)/2);
     };
