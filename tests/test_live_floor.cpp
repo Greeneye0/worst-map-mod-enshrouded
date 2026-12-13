@@ -16,14 +16,19 @@ int main(int argc, char** argv) {
     for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
         for (float facing : {-1.f,1.f}) {
             const float vz=facing*std::cos(tilt),vy=-std::sin(tilt);
-            assert(live_floor::RoomTop(17,1009,3522,1954,0,vy,vz)==1014.95f);
+            assert(live_floor::RoomTop(17,1009,3522,1954,0,vy,vz)==1015.30f);
             assert(live_floor::RoomTop(17,1009,3508,1962,0,vy,vz)==0);
             assert(live_floor::RoomTop(16,1009,3522,1954,0,vy,vz)==0);
         }
     }
     assert(live_floor::RoomTop(17,1009,3513,1972,0,-1,0)==0);
-    assert(live_floor::RoomTop(17,1009,3516,1947,0,-1,0)==1014.95f);
+    assert(live_floor::RoomTop(17,1009,3516,1947,0,-1,0)==1015.30f);
     assert(live_floor::RoomTop(17,973,3522,1957,0,-1,0)==978.95f);
+    float hitY=0;
+    assert(!deck::HiddenRay(3522.5f,1014.5f,1948.5f,0,-2,&hitY));
+    assert(hitY>1013 && hitY<1014.5f);
+    assert(!deck::HiddenRay(3522.5f,1014.5f,1954.5f,0,0,&hitY));
+    assert(hitY==1009);
     Grid swingRoom{3492,1968,1,1,{978,981},977,982};
     Grid underSwing{3492,1958,1,1,{973,974},973,977};
     Grid overSwing{3492,1958,1,1,{993,993},993,997};

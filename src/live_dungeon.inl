@@ -82,6 +82,7 @@ struct LiveDungeonMesh {
             return;
         constexpr int W = 160, H = 100;
         float mask[H][W]{};
+        float foregroundFade[H][W]{};
         const float sx = vp[2] / (W - 1), sy = vp[3] / (H - 1);
         const int cx = int((x - lv.x0) * 0.5f), cz = int((z - lv.z0) * 0.5f);
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
@@ -149,17 +150,26 @@ struct LiveDungeonMesh {
                     const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
                     const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
                     const float drop=live_floor::Entry(above,-1,lean.gx*dx+lean.gz*dz);
-                    if (drop<2000 && live_floor::spire_deck::HiddenRay(ex+drop*dx,ey-drop,ez+drop*dz,dx,dz))
+                    if (drop>=2000) continue;
+                    float hitY=0;
+                    if (live_floor::spire_deck::HiddenRay(ex+drop*dx,ey-drop,ez+drop*dz,dx,dz,&hitY))
                     {
                         visible=true;
                         mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
+                    } else if (hitY>focusY+0.8f && j>H/2) {
+                        // Fade only raised solids between the eye and the map focus.
+                        const float travel=ey-hitY;
+                        const float foreground=(x-ex-travel*dx)*v[2]+(z-ez-travel*dz)*v[10];
+                        const float fade=std::clamp((foreground-2.f)/3.f,0.f,1.f)
+                                        *std::clamp((float(j)/H-0.5f)*7.f,0.f,1.f);
+                        foregroundFade[j][i]=fade;
                     }
                 }
             }
         }
         if (!visible) return;
         auto vertex = [&](int i, int j) {
-            const float fade = std::clamp(mask[j][i]*1.7f,0.0f,1.0f);
+            const float fade = std::clamp(mask[j][i]*1.7f,0.0f,1.0f)*(1.f-0.97f*foregroundFade[j][i]);
             constexpr uint32_t rgb = 0x00191310u;
             return halls::spin::Vtx{vp[0]+sx*i, vp[1]+sy*j, rgb | (uint32_t(255*(1-fade))<<24)};
         };
@@ -203,7 +213,7 @@ struct LiveDungeonMesh {
                         if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
                         // An upper tile outside the footprint can still project
                         // over the opening when the camera is tilted.
-                        if (mask[int(t)][int(u)]<0) continue;
+                        if (mask[int(t)][int(u)]<0 || foregroundFade[int(t)][int(u)]>0) continue;
                         --budget;
                         const bool above = low > focusY;
                         auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
@@ -214,7 +224,7 @@ struct LiveDungeonMesh {
                                 const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
                                 const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
                                 const float m=mask[z0][x0];
-                                const float opacity=m<0 ? 0.0f :
+                                const float opacity=m<0 || foregroundFade[z0][x0]>0 ? 0.0f :
                                     strength*std::clamp(1-m*3,0.0f,1.0f);
                                 pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
                             }

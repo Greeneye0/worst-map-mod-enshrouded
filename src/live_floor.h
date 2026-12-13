@@ -139,7 +139,7 @@ inline constexpr Deck decks[] = {
 inline constexpr uint64_t columns[3][56*56] = {
 #include "live_spire_solids.inc"
 };
-inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
+inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=nullptr) {
     // Direction is (dx,-1,dz). Traverse voxel boundaries in metres down.
     // A shallow view can enter the tower through a side of the grid.
     float enter=std::max(0.0f,y-1056);
@@ -157,17 +157,19 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
     const int sx=dx>=0 ? 1 : -1, sz=dz>=0 ? 1 : -1;
     const float stepX=1/std::max(0.00001f,std::fabs(dx)), stepZ=1/std::max(0.00001f,std::fabs(dz));
     float tx=(sx>0 ? ix+1-x : x-ix)*stepX, tz=(sz>0 ? iz+1-z : z-iz)*stepZ, ty=y-iy;
+    float crossed=0;
     for (int n=0;n<208 && iy>=960;++n) {
         if (ix<3480 || ix>=3536 || iz<1928 || iz>=1984 || iy>=1056) return false;
         const int at=(ix-3480)*56+iz-1928;
         if (iy<992) {
             const uint64_t bit=1ULL<<(iy-960);
-            if (columns[2][at]&bit) return (columns[2][at]&(bit<<32))!=0;
+            if (columns[2][at]&bit) { if (hitY) *hitY=y-crossed; return (columns[2][at]&(bit<<32))!=0; }
         } else {
             const uint64_t bit=1ULL<<(iy-992);
-            if (columns[0][at]&bit) return (columns[1][at]&bit)!=0;
+            if (columns[0][at]&bit) { if (hitY) *hitY=y-crossed; return (columns[1][at]&bit)!=0; }
         }
         const float next=std::min(ty,std::min(tx,tz));
+        crossed=next;
         if (tx<=next) ix+=sx,tx+=stepX;
         if (tz<=next) iz+=sz,tz+=stepZ;
         if (ty<=next) --iy,ty+=1;
@@ -253,7 +255,7 @@ inline float RoomTop(int site,float base,float x,float z,float vx,float vy,float
             if (column&0x3c) ++low;       // Y1011..1014
             else if (column&0xc0) ++high; // Y1015 ribs and Y1016 slab
         }
-        return high>=8 && high>low ? 1014.95f : 0;
+        return high>=8 && high>low ? 1015.30f : 0;
     }
     const float top=WallLimit(site,base);
     if (base==997 || base==1001)

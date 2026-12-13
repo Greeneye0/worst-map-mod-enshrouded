@@ -502,13 +502,14 @@ std::atomic<bool> g_liveEsc{false}, g_directMap{false}, g_liveInputActive{false}
 std::atomic<uint64_t> g_directMapReady{0};
 std::atomic<bool> g_liveMapPress{false}, g_escapePress{false};
 
-// A single press can arrive via the window, the raw keyboard and key polling.
+// Window and raw keyboard messages share one latch. Polling never triggers M.
 // Keep ownership through repeat and release, even after the camera closes.
 bool TakeMapKey(unsigned vk,bool down) {
     if (vk!='M' && vk!=VK_ESCAPE) return false;
     auto& held=vk=='M' ? g_liveMapPress : g_escapePress;
     if (!down) return held.exchange(false);
     if (held.load()) return true;
+    if (!greeneye::input::GameHasFocus()) return false;
     const bool active=g_liveInputActive.load();
     if (vk=='M') {
         if ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_SHIFT))&0x8000) return false;
@@ -1558,7 +1559,11 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
             if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
                 ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
                 const USHORT vk = ri.data.keyboard.VKey;
-                if (!(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
+                const bool down=!(ri.data.keyboard.Flags & RI_KEY_BREAK);
+                if (TakeMapKey(vk,down)) {
+                    g_liveKeyHeld[vk]=down;
+                    LiveDropRaw(msg);
+                } else if (down) {
                     g_gameKeyDown[vk] = 1;
                     g_liveKeyHeld[vk] = 0;
                 } else if (g_liveKeyHeld[vk]) {
@@ -1576,8 +1581,9 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
                              static_cast<UINT>(-1);
             if (got && ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
                 const USHORT vk = ri.data.keyboard.VKey;
-                if (!(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
-                    if (vk == VK_ESCAPE || vk == 'M') TakeMapKey(vk,true);
+                const bool down=!(ri.data.keyboard.Flags & RI_KEY_BREAK);
+                TakeMapKey(vk,down);
+                if (down) {
                     // (a key the game already holds down, as the ones that switched the view on: its repeats are kept
                     // from the game, its release is not)
                     if (!g_gameKeyDown[vk]) g_liveKeyHeld[vk] = 1;
@@ -21312,7 +21318,6 @@ void Keys() {
     static bool s_was = false;
     static bool mapHeld=false, escapeHeld=false;
     const bool mapDown=focus && KeyIsDown('M'), escapeDown=focus && KeyIsDown(VK_ESCAPE);
-    if (mapDown && !mapHeld && !fromMap) TakeMapKey('M',true);
     if (escapeDown && !escapeHeld && g_on) TakeMapKey(VK_ESCAPE,true);
     if (!mapDown && mapHeld) g_liveMapPress=false;
     if (!escapeDown && escapeHeld) g_escapePress=false;
@@ -22799,7 +22804,7 @@ void DrawInner(uint8_t* client, void* w) {
             {
                 static bool s_focusWas = false;
                 const bool down = BindingDown(g_keys.liveFocus);
-                if (down && !s_focusWas && (hoverPin || haveSpot)) {
+                if (down && !s_focusWas && inp::GameHasFocus() && !GameTextInputActive() && (hoverPin || haveSpot)) {
                     const float tx = hoverPin ? hoverW[0] : spotX, ty = hoverPin ? hoverW[1] : spotY, tz = hoverPin ? hoverW[2] : spotZ;
                     g_glide = true, g_glideX = tx - px, g_glideZ = tz - pz;
                     g_floorAnchorOn = true; // (the place looked at from now)
@@ -22816,7 +22821,7 @@ void DrawInner(uint8_t* client, void* w) {
                 }
                 s_focusWas = down;
             }
-            const bool key = BindingDown(g_keys.liveTeleport);
+            const bool key = inp::GameHasFocus() && !GameTextInputActive() && BindingDown(g_keys.liveTeleport);
             const uint64_t now = GetTickCount64();
             const bool onGround = haveSpot && measured && !spotWall;
             if (!key) g_tpStart = 0, g_tpSpent = false;
@@ -22914,7 +22919,9 @@ void Draw(uint8_t* client) {
     if (UiDrawPassNow()) {
 #ifdef UMM_DEV_BRIDGE
         uint64_t ready=0;
-        if (!g_on && g_dungeonView==3 && g_dungeonMaps && !g_vanillaWorldMap && PlayKeysFree(client) &&
+        // Keep the next M armed during close. PlayKeysFree includes a
+        // one-second grace period for mouse input after the last live frame.
+        if (g_dungeonView==3 && g_dungeonMaps && !g_vanillaWorldMap && !GameTextInputActive() && !TypingNow() &&
             !g_settingsOpen && !g_findDialogOpen && inp::GameHasFocus()) {
             float x=0,y=0,z=0;
             if (GetHudPlayerWorldPos(client,x,z) && LocalPlayerY(client,y) &&
