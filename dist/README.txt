@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.69
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.70
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -423,6 +423,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.70
+- HD Map: when something went wrong while drawing the map, the HD Map could switch itself off
+  until the game was restarted, though Settings still showed it on. It now comes back the next
+  time you open the map, and the log names where the problem happened. Reported by IsaacOscar.
+
 1.3.69
 - HD Map: a new setting, Shroud on the Map (Settings > World Map, under HD Map), sets how much
   of the Shroud the HD World Map and minimap show, 0 to 100% (100% by default). With Deshrouded

@@ -11697,6 +11697,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
         }
         s_journalTargetFrames = g_worldMapOpenCenterFrames == 0 ? 3 : 0;
+        if (desk::g_bareOff && desk::g_bareFaults < desk::kBareFaultsMax) { // (a fault switched the map layer off: try it again)
+            desk::g_bareOff = false;
+            if (g_log) g_log("Map layer pass: on again (%d fault(s) this session)", desk::g_bareFaults);
+        }
         // At most once a second: a screen flipping with the map every frame wrote ~11000 lines a minute
         static uint64_t s_lastOpenLog = 0;
         const bool logOpen = nowMapTick - s_lastOpenLog >= 1000ULL;
@@ -14549,14 +14553,40 @@ void SafeDeskDraw(void* mapState) {
     UMM_PERF(PerfDesk);
     SafeDeskDrawInner(mapState);
 }
+// Where a fault in the map layer happened, for the log: the exception code and the module + offset of the address
+// (a report said only "a fault while drawing", 2026-12-13, which named no place to look)
+DWORD g_layerFaultCode = 0;
+void* g_layerFaultAt = nullptr;
+int NoteLayerFault(EXCEPTION_POINTERS* e) {
+    g_layerFaultCode = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0;
+    g_layerFaultAt = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionAddress : nullptr;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+void LogLayerFault(const char* what) {
+    if (!g_log) return;
+    HMODULE mod = nullptr;
+    wchar_t path[MAX_PATH] = L"?";
+    if (g_layerFaultAt && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                             static_cast<LPCWSTR>(g_layerFaultAt), &mod) && mod)
+        GetModuleFileNameW(mod, path, MAX_PATH);
+    const wchar_t* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    const uintptr_t off = mod ? reinterpret_cast<uintptr_t>(g_layerFaultAt) - reinterpret_cast<uintptr_t>(mod) : reinterpret_cast<uintptr_t>(g_layerFaultAt);
+    g_log("%s (exception 0x%08lx at %ls+0x%llx)", what, static_cast<unsigned long>(g_layerFaultCode), name, static_cast<unsigned long long>(off));
+}
 void SafeDeskDrawInner(void* mapState) {
     __try {
         desk::DrawUnder(static_cast<uint8_t*>(mapState), g_overlayRootRect);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        if (!g_mapDesk) desk::g_bareOff = true; // the bare map-layer pass (desk off) faulted
+    } __except (NoteLayerFault(GetExceptionInformation())) {
+        if (!g_mapDesk) { // the bare map-layer pass (desk off) faulted: off until the map opens again, for good after a few
+            desk::g_bareOff = true;
+            ++desk::g_bareFaults;
+        }
+        const bool desk = g_mapDesk;
         g_mapDesk = false;
-        if (g_log) g_log(desk::g_bareOff ? "Map layer pass: a fault while drawing; off for this session"
-                                         : "Map desk: a fault while drawing; off for this session");
+        LogLayerFault(desk ? "Map desk: a fault while drawing; off for this session"
+                           : desk::g_bareFaults >= desk::kBareFaultsMax ? "Map layer pass: a fault while drawing; off for this session"
+                                                                        : "Map layer pass: a fault while drawing; off until the map opens again");
     }
 }
 void DrawMapFilterMenuHook(void* mapState) {

@@ -416,7 +416,9 @@ void MeshTest(void* widget, const float* screen) {
 // Without the desk, the map layer still gets its pass: the roads and the icons held back from over the game's UI
 // (DrawUnderRing), at the sub-layer the desk's frame uses, so they stay under every pin, the key hints and a marker's
 // menu. Before this the roads went under them only with the desk on (Ykses, 1.3.55).
-bool g_bareOff = false; // the bare pass faulted: off for this session (SafeDeskDraw)
+bool g_bareOff = false; // the bare pass faulted: off until the map opens again (SafeDeskDraw)
+int g_bareFaults = 0;    // faults this session: after kBareFaultsMax it stays off (IsaacOscar, 2026-12-13: one fault left the HD map off until a restart)
+constexpr int kBareFaultsMax = 3;
 void DrawBareLayer(const float* screen) {
     if (g_bareOff || !g_worldMapModded || halls::MapActive() || screen[2] < 100.0f) return;
     static const UiText kName = MakeUiText("mapDesk");

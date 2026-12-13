@@ -1,0 +1,1 @@
+- HD Map: when something went wrong while drawing the map, the HD Map could switch itself off until the game was restarted, though Settings still showed it on. It now comes back the next time you open the map, and the log names where the problem happened. Reported by IsaacOscar.
