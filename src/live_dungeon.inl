@@ -37,7 +37,7 @@ struct LiveDungeonMesh {
         Face({a.x - dz * f, a.y, a.z + dx * f}, {b.x - dz * f, b.y, b.z + dx * f}, {b.x + dz * f, b.y, b.z - dx * f},
              {a.x + dz * f, a.y, a.z - dx * f}, colour);
     }
-    template<class F> void Shafts(int site, const halls::DetailLevel &floor, F landing) {
+    template<class F> static void Shafts(int site, const halls::DetailLevel &floor, F landing) {
         constexpr P edges[] = {{0,0,0},{5,0,0},{-5,0,0},{0,0,5},{0,0,-5}};
         auto shaft = [&](const halls::LiftShaft &l, const char *name, float width = 4) {
             if (l.x < floor.x0-10 || l.x > floor.x0+2*floor.w+10 ||

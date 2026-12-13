@@ -19873,14 +19873,13 @@ int g_floorSlid = -1; // the floor last stepped to (its place is worked out once
 bool g_floorKeep = false;    // the floor about to show was put back by undo / redo: no slide, the view is where it was
 bool g_floorFollow = false;  // the view was slid by hand since the last floor step: the floor shown follows the place
 int g_floorStepReq = 0;      // floor steps asked for (keys, wheel, buttons), worked out in DrawInner
-bool g_floorCan[2] = {};     // there is a floor below / above with rooms at the place looked at
+bool g_floorCan[2] = {};     // another mapped floor exists in that direction
 bool g_followOn = false;     // ... and has found floor under the view since: its height is the view's
 float g_followY = 0.0f;
 bool g_historyReset = true;  // the view came up: its undo history starts again
 int g_historyDepth[2] = {};  // (dev: views to undo, to redo)
 std::atomic<bool> g_devUndo{false}, g_devRedo{false};
-bool g_floorAnchorOn = false; // the place looked at as the floor steps began (the view's slide from you), kept across steps
-float g_floorAnchorX = 0.0f, g_floorAnchorZ = 0.0f;
+bool g_floorAnchorOn = false; // keep the remembered stops until the next manual pan
 int g_dbgFloor[3] = {-1, -1, 0}; // (dev: the dungeon, part and level last found for you)
 float g_dbgAt[3] = {};
 // (150 m until 2026-11-29: "If I press W from here, I am blocked", the user, 152 m from the character in a Hollow Hall
@@ -21069,9 +21068,9 @@ void History(bool keys) {
             g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
             g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
             g_manualFloor = v.manualFloor;
-            if (g_floorShift != v.floor) g_floorShift = v.floor, g_floorKeep = true;
+            g_floorShift = v.floor, g_floorKeep = true;
             g_floorFollow = false;
-            g_floorAnchorOn = true, g_floorAnchorX = v.panX, g_floorAnchorZ = v.panZ; // (the place looked at is the one put back)
+            g_floorAnchorOn = true; // (the place looked at is the one put back)
             s_settled = s_seen = v;
             g_menu = false;
         };
@@ -21589,6 +21588,7 @@ void DrawInner(uint8_t* client, void* w) {
         g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
         if (total > 1) {
             const int mine = halls::LevelsBelow(dHere, part) + level;
+            const int requestedFloor = g_floorWant;
             if (g_floorWant >= 0) g_manualFloor = g_floorWant, g_floorWant = -1;
             if (g_manualFloor >= total) g_manualFloor = -1;
             if (g_manualFloor >= 0) {
@@ -21617,49 +21617,25 @@ void DrawInner(uint8_t* client, void* w) {
                 for (int number = 0; number < total; ++number) all.push_back(storey(number));
                 room_cut::Want(dHere, std::max(0, std::min(total - 1, mine + g_floorShift)), all);
             }
-            // A floor step (the floor keys, Ctrl + wheel, the row's - and +) goes to the next floor that way which has
-            // rooms at the place looked at, within what the view shows, and the view stays where it is; with none
-            // that way nothing happens. A dungeon's floors lie side by side as much as over each other: stepping
-            // through all of them by number, each with a slide to its own rooms, took the view 300 m and 400 m this
-            // way and that ("ctrl scroll wheel up and down jumps all over the map when changing floors", the user,
-            // 2026-11-29; before that "changing floors move the focus to a whole new location"). Floors elsewhere are
-            // reached by the beacon list, F on a pin, or sliding the view there.
-            static uint64_t s_canTick = 0;
-            const bool canDue = GetTickCount64() - s_canTick > 200;
-            if (g_floorStepReq != 0 || canDue) {
-                const int dir = g_floorStepReq > 0 ? 1 : -1;
-                const float sx0 = px + (g_glide ? g_glideX : g_panX), sz0 = pz + (g_glide ? g_glideZ : g_panZ), reach = std::max(24.0f, g_dist * 0.45f);
-                const auto here = [&](int number) {
-                    const halls::DetailLevel* lv = storey(number);
-                    if (!lv) return false;
-                    const float fcx = (sx0 - static_cast<float>(lv->x0)) * 0.5f, fcz = (sz0 - static_cast<float>(lv->z0)) * 0.5f;
-                    const int cx = static_cast<int>(std::floor(fcx)), cz = static_cast<int>(std::floor(fcz)), r = static_cast<int>(reach * 0.5f) + 1;
-                    for (int iz = std::max(0, cz - r); iz < std::min(lv->h, cz + r + 1); ++iz)
-                        for (int ix = std::max(0, cx - r); ix < std::min(lv->w, cx + r + 1); ++ix) {
-                            if (lv->span[(static_cast<size_t>(iz) * lv->w + ix) * 2] == 0xffffu) continue;
-                            const float dx = static_cast<float>(ix) + 0.5f - fcx, dz = static_cast<float>(iz) + 0.5f - fcz;
-                            if ((dx * dx + dz * dz) * 4.0f <= reach * reach) return true;
-                        }
-                    return false;
-                };
-                int at = std::max(0, std::min(total - 1, mine + g_floorShift));
-                if (canDue) { // (the row's - and +: lit only when there is a floor that way at this place)
-                    s_canTick = GetTickCount64();
-                    g_floorCan[0] = g_floorCan[1] = false;
-                    for (int n = at - 1; n >= 0 && !g_floorCan[0]; --n) g_floorCan[0] = here(n);
-                    for (int n = at + 1; n < total && !g_floorCan[1]; ++n) g_floorCan[1] = here(n);
-                }
-                for (int steps = std::abs(g_floorStepReq); steps > 0; --steps) {
-                    int next = at + dir;
-                    while (next >= 0 && next < total && !here(next)) next += dir;
-                    if (next < 0 || next >= total) break;
-                    at = next;
-                }
-                if (at != std::max(0, std::min(total - 1, mine + g_floorShift))) {
-                    g_manualFloor = at, g_floorShift = at - mine, g_floorSlid = at; // (no slide: it has rooms here)
-                    if (!g_floorAnchorOn) g_floorAnchorOn = true, g_floorAnchorX = sx0 - px, g_floorAnchorZ = sz0 - pz;
-                }
-                if (g_floorStepReq != 0) g_floorStepReq = 0, g_floorFollow = false, g_followOn = false, s_canTick = 0;
+            // Zoom affects where we land, never which mapped floors are reachable.
+            const auto adjacent = [&](int n, int dir) {
+                for (n += dir; n >= 0 && n < total; n += dir)
+                    if (storey(n)) return n;
+                return -1;
+            };
+            const int start = std::clamp(mine + g_floorShift, 0, total - 1);
+            int at = start;
+            const int dir = g_floorStepReq > 0 ? 1 : -1;
+            for (int steps = std::abs(g_floorStepReq); steps > 0; --steps) {
+                const int next = adjacent(at, dir);
+                if (next < 0) break;
+                at = next;
+            }
+            g_floorStepReq = 0;
+            if (at != start) {
+                g_manualFloor = at;
+                g_floorShift = at - mine;
+                g_floorFollow = g_followOn = g_floorKeep = false;
             }
             if (g_floorFollow && !g_glide) {
                 static uint64_t s_followTick = 0;
@@ -21707,7 +21683,65 @@ void DrawInner(uint8_t* client, void* w) {
             const int shown = std::max(0, std::min(total - 1, mine + g_floorShift));
             g_floorShift = shown - mine;
             g_floorShown = shown, g_floorCount = total;
+            g_floorCan[0] = adjacent(shown, -1) >= 0;
+            g_floorCan[1] = adjacent(shown, 1) >= 0;
             selected = storey(shown);
+            // Remember each stop while stepping, including an in-flight target.
+            // Panning, recentering and explicit focus start a fresh route.
+            static std::map<int, std::pair<float, float>> stops;
+            static int stopSite = -1, stopPart = -1;
+            const int section = halls::SplitParts(dHere) ? part : 0;
+            if (!g_floorAnchorOn || g_floorKeep || stopSite != dHere || stopPart != section ||
+                (at == start && requestedFloor >= 0)) {
+                stops.clear();
+                stopSite = dHere;
+                stopPart = section;
+            }
+            if (selected && (at != start || (requestedFloor >= 0 && shown != mine && g_floorSlid != shown && !g_floorKeep))) {
+                const float fromX = g_glide ? g_glideX : g_panX, fromZ = g_glide ? g_glideZ : g_panZ;
+                if (at != start) stops[start] = {fromX, fromZ};
+                float tx = fromX, tz = fromZ;
+                if (auto it = stops.find(shown); it != stops.end()) {
+                    tx = it->second.first;
+                    tz = it->second.second;
+                } else {
+                    const auto& lv = *selected;
+                    const auto walk = [&](int i, int j) {
+                        return i >= 0 && i < lv.w && j >= 0 && j < lv.h &&
+                               lv.span[2 * (size_t(j) * lv.w + i)] != 0xffffu;
+                    };
+                    // Prefer the centre of a nearby passage over its wall, but
+                    // never average across a gap or choose a point in solid rock.
+                    const float reach = std::clamp(std::min(g_dist, g_distGoal) * 0.18f, 1.5f, 14.0f);
+                    const float ax = px + fromX, az = pz + fromZ;
+                    float best = 1e30f;
+                    bool stay = false;
+                    // An open shaft connects the floors even when the upper
+                    // landing has no walking cells underneath the crosshair.
+                    LiveDungeonMesh::Shafts(dHere, lv, [&](float x, float, float z, const char*, bool, float radius) {
+                        if (std::fabs(x-ax) <= radius+1 && std::fabs(z-az) <= radius+1) stay = true;
+                    });
+                    for (int j = 0; j < lv.h && !stay; ++j) {
+                        for (int i = 0; i < lv.w; ++i) {
+                            if (!walk(i,j)) continue;
+                            const float x = float(lv.x0 + i*2 + 1), z = float(lv.z0 + j*2 + 1);
+                            const float dist2 = (x-ax)*(x-ax) + (z-az)*(z-az);
+                            if (dist2 <= reach*reach) { stay = true; break; }
+                            if (dist2 >= best) continue;
+                            const int edges = !walk(i-1,j) + !walk(i+1,j) + !walk(i,j-1) + !walk(i,j+1);
+                            const float cost = std::sqrt(dist2) + 3.0f * edges;
+                            if (cost*cost < best) best = cost*cost, tx = x-px, tz = z-pz;
+                        }
+                    }
+                    if (stay) tx = fromX, tz = fromZ;
+                }
+                g_floorAnchorOn = true;
+                g_glideX = tx;
+                g_glideZ = tz;
+                g_glide = true;
+                g_floorSlid = shown;
+            }
+            if (g_floorKeep) g_floorSlid = shown, g_floorKeep = false;
             if (selected && g_cutAuto && !g_plan) {
                 for (int n=0; n<total; ++n)
                     if (n != shown) backgroundFloors.push_back(storey(n));
@@ -21748,7 +21782,7 @@ void DrawInner(uint8_t* client, void* w) {
                 // over the rooms and left their floors black: seen on floor 2 of the Springlands spire, 2026-11-27).
                 float y = 0.0f;
                 bool found = false;
-                const float cx0 = px + g_panX, cz0 = pz + g_panZ;
+                const float cx0 = px + (g_glide ? g_glideX : g_panX), cz0 = pz + (g_glide ? g_glideZ : g_panZ);
                 if (const auto* levels = halls::DetailLevels(dHere, p); levels && l >= 0 && l < static_cast<int>(levels->size()) && (*levels)[static_cast<size_t>(l)].w > 0) {
                     const halls::DetailLevel& lv = (*levels)[static_cast<size_t>(l)];
                     const int cx = static_cast<int>(std::floor((cx0 - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((cz0 - static_cast<float>(lv.z0)) * 0.5f));
@@ -21767,50 +21801,12 @@ void DrawInner(uint8_t* client, void* w) {
                             }
                         if (found) break;
                     }
-                    // A step to another floor keeps the view where it was. Only if that floor has nothing in what the
-                    // view shows round that place does the view slide, to the nearest of its rooms; and the place is
-                    // remembered: the next step, or the step back, goes by the same place, not by where the last slide
-                    // left the view. ("Yes, slide to rooms", then "changing floors move the focus to a whole new
-                    // location", the user, 2026-11-29: each step slid on from the last slide's end, with rooms 30 m off
-                    // counting as none.) Sliding the view by hand, C and F take a new place.
-                    if (g_floorSlid != shown && g_floorKeep) g_floorSlid = shown, g_floorKeep = false; // (put back by undo / redo: as it was)
-                    if (shown != mine && g_floorSlid != shown) {
-                        g_floorSlid = shown;
-                        if (!g_floorAnchorOn) g_floorAnchorOn = true, g_floorAnchorX = g_glide ? g_glideX : g_panX, g_floorAnchorZ = g_glide ? g_glideZ : g_panZ;
-                        const float ax = px + g_floorAnchorX, az = pz + g_floorAnchorZ;
-                        const float acx = (ax - static_cast<float>(lv.x0)) * 0.5f, acz = (az - static_cast<float>(lv.z0)) * 0.5f;
-                        float bestD = 1e30f;
-                        int bx = -1, bz = -1;
-                        for (int iz = 0; iz < lv.h; ++iz)
-                            for (int ix = 0; ix < lv.w; ++ix) {
-                                if (lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2] == 0xffffu) continue;
-                                const float dx = static_cast<float>(ix) + 0.5f - acx, dz = static_cast<float>(iz) + 0.5f - acz, dd = dx * dx + dz * dz;
-                                if (dd < bestD) bestD = dd, bx = ix, bz = iz;
-                            }
-                        float tx = g_floorAnchorX, tz = g_floorAnchorZ; // (rooms in view round the place: the place itself)
-                        const float reach = std::max(24.0f, g_dist * 0.45f);
-                        if (bx >= 0 && std::sqrt(bestD) * 2.0f > reach) {
-                            double sx = 0.0, sz = 0.0;
-                            int cells = 0;
-                            for (int iz = std::max(0, bz - 10); iz < std::min(lv.h, bz + 11); ++iz)
-                                for (int ix = std::max(0, bx - 10); ix < std::min(lv.w, bx + 11); ++ix)
-                                    if (lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2] != 0xffffu) sx += ix, sz += iz, ++cells;
-                            tx = static_cast<float>(lv.x0) + (static_cast<float>(sx / cells) + 0.5f) * 2.0f - px, tz = static_cast<float>(lv.z0) + (static_cast<float>(sz / cells) + 0.5f) * 2.0f - pz;
-                            if (g_log) g_log("Live view: floor %d has no rooms within %.0f m of the place looked at (nearest %.0f m): sliding to %.0f %.0f", shown + 1, reach, std::sqrt(bestD) * 2.0f, tx + px, tz + pz);
-                        }
-                        if (std::fabs(tx - g_panX) + std::fabs(tz - g_panZ) > 1.0f) g_glide = true, g_glideX = tx, g_glideZ = tz;
-                    }
                     if (!found && (g_manualFloor < 0 || g_floorAnchorOn)) y = lv.lo, found = lv.hi > lv.lo; // (none of its cells near the view: its own lowest)
                 }
                 goal = found ? y - py : g_panYGoal; // (nothing known of that storey: the view stays where it is)
                 if (g_followOn) goal = g_followY - py; // (slid by hand: the height of the floor found under the view)
             }
             g_panYGoal = goal;
-            if (shown == mine) {
-                // (back on your own floor: back to the place looked at, if a step slid the view off it)
-                if (g_floorSlid != -1 && g_floorAnchorOn && std::fabs(g_floorAnchorX - g_panX) + std::fabs(g_floorAnchorZ - g_panZ) > 1.0f) g_glide = true, g_glideX = g_floorAnchorX, g_glideZ = g_floorAnchorZ;
-                g_floorSlid = -1, g_floorKeep = false;
-            }
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
         }
@@ -22277,7 +22273,7 @@ void DrawInner(uint8_t* client, void* w) {
                 // a row of the beacon list: the view to that beacon, on its floor (as the Focus key on its pin)
                 const halls::Beacon& b = halls::g_beacons[halls::g_dungeons[d].firstBeacon + static_cast<uint32_t>(g_uiOver - 100)];
                 g_glide = true, g_glideX = b.x - px, g_glideZ = b.z - pz;
-                g_floorAnchorOn = true, g_floorAnchorX = g_glideX, g_floorAnchorZ = g_glideZ;
+                g_floorAnchorOn = true;
                 int part = -1, level = 0;
                 halls::PlaceLevel(d, b.x, b.y, b.z, part, level);
                 if (halls::LevelTotal(d, part) > 1) g_floorWant = halls::LevelsBelow(d, part) + level, g_floorSlid = g_floorWant;
@@ -22393,7 +22389,7 @@ void DrawInner(uint8_t* client, void* w) {
                 if (down && !s_focusWas && (hoverPin || haveSpot)) {
                     const float tx = hoverPin ? hoverW[0] : spotX, ty = hoverPin ? hoverW[1] : spotY, tz = hoverPin ? hoverW[2] : spotZ;
                     g_glide = true, g_glideX = tx - px, g_glideZ = tz - pz;
-                    g_floorAnchorOn = true, g_floorAnchorX = g_glideX, g_floorAnchorZ = g_glideZ; // (the place looked at from now)
+                    g_floorAnchorOn = true; // (the place looked at from now)
                     int number = -1;
                     if (const int dAt = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1; dAt >= 0) {
                         int part = -1, level = 0;
