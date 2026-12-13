@@ -20807,7 +20807,7 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
     if (storey && g_cutAuto && g_cutMode == 1 && g_leanOn &&
         live_floor::CompactBand(storey->lo, storey->hi)) {
         const float clearance = std::clamp(g_cutHeight - trim - 0.65f, 0.65f, 1.6f);
-        const float target = storey->hi - 1.0f + clearance;
+        const float target = storey->rows.CutTarget(h0, storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
         AcquireSRWLockExclusive(&g_leanLock);
         g_leanGX = g_leanGZ = 0.0f;

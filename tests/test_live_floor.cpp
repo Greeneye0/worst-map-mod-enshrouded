@@ -69,6 +69,16 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==17 && a[1]==2 && a[2]==2) {
+            level.lo=1009; level.hi=1014;
+            level.rows.Build(level);
+            assert(level.rows.raisedDeck==1013);
+            assert(level.rows.CutTarget(1009,1013,1.5f)==1010.5f);
+            assert(level.rows.CutTarget(1013,1013,1.5f)==1014.5f);
+            Grid steps{0,0,5,1,{1009,1009,1010,1010,1011,1011,1012,1012,1013,1013},1009,1014};
+            steps.rows.Build(steps);
+            assert(steps.rows.CutTarget(1009,1013,1.5f)==1014.5f);
+        }
         if (a[0]==17 && a[1]==2 && a[2]==1) padRoom=level;
         if (a[0]==17 && a[1]==3) {
             if (a[2]==0) lower=level;

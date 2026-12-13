@@ -188,8 +188,29 @@ struct Rows {
     std::vector<Run> runs;
     struct Well { uint16_t x, z, y; };
     std::vector<Well> wells;
+    // A raised deck can share a floor number with the room beside it.
+    // Count the walking surfaces, not the high ends of stacked cells.
+    int raisedDeck = 0;
+    float CutTarget(float focus, float highest, float clearance) const {
+        if (raisedDeck && focus <= raisedDeck-3)
+            return focus+clearance;
+        return highest+clearance;
+    }
     template<class Grid>
     void Build(const Grid& grid) {
+        raisedDeck = 0;
+        if (CompactBand(grid.lo,grid.hi) && grid.hi-grid.lo >= 5) {
+            unsigned heights = 0;
+            for (size_t i=0; i<grid.span.size(); i+=2) {
+                const int h = int(grid.span[i])-int(grid.lo);
+                if (h>=0 && h<6) heights |= 1u<<h;
+            }
+            // Keep connected stairs intact. Require two missing metres
+            // immediately below a deck at least four metres above base.
+            for (int h=4; h<6; ++h)
+                if ((heights & 1) && ((heights >> (h-2)) & 7u)==4u)
+                    raisedDeck = int(grid.lo)+h;
+        }
         runs.clear();
         offset.resize(grid.h+1);
         for (int z=0; z<grid.h; ++z) {
