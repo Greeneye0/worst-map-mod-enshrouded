@@ -142,6 +142,13 @@ inline float AutoFocus(int site, float base, int deck, float target, bool onLeve
     if (onLevel && playerY >= deck-0.5f) return target;
     return base;
 }
+// Floor 7's Y1013 roof has ribs extending down to Y1011. Keep the
+// visible slice and the start of its pick ray in air below those ribs.
+inline float RoofTrim(int site, float base, int deck, float focus, float height, float trim) {
+    if (site!=17 || base!=1009 || deck!=1013 || focus<base-1 || focus>base+1)
+        return trim;
+    return std::max(trim,focus+height-(deck-2.25f));
+}
 inline bool Preview(int site, float lo, float hi, float x, float y, float z) {
     return site==17 && lo==1009 && hi==1014 &&
            !(y>=1008.5f && y<1013 && Inside(x,z));

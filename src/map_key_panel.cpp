@@ -21929,7 +21929,12 @@ void DrawInner(uint8_t* client, void* w) {
     g_feetY = py + g_panY;
     LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
-    g_wallTrim = trim - g_cutOffset;
+    // Both the clip plane and picking use this trim. Preserve manual offsets.
+    const float autoTrim = adjustCut && g_cutAuto
+        ? live_floor::spire_deck::RoofTrim(cutSite,selected->lo,selected->rows.raisedDeck,
+                                          g_feetY,g_cutHeight+LeanNow().lift,trim)
+        : trim;
+    g_wallTrim = autoTrim - g_cutOffset;
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
     const float fx = px + g_panX, fz = pz + g_panZ;

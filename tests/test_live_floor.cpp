@@ -80,6 +80,15 @@ int main(int argc, char** argv) {
             level.lo=1009; level.hi=1014;
             level.rows.Build(level);
             assert(level.rows.raisedDeck==1013);
+            // The old ray started inside a rib at X3508 Y1011.52 Z1962.
+            for (float focus : {1009.f,1010.f}) {
+                for (float trim : {0.f,0.08f,1.25f}) {
+                    const float cut=focus+2.6f-deck::RoofTrim(17,level.lo,level.rows.raisedDeck,focus,2.6f,trim);
+                    assert(cut<1011 && cut>1010.f);
+                }
+            }
+            assert(deck::RoofTrim(17,1009,1013,1013,2.6f,0)==0);
+            assert(deck::RoofTrim(16,1009,1013,1009,2.6f,0)==0);
             // Pan from the Y1009 room to the top of its roof and back.
             assert(live_floor::HeightAt(level,3513,1972,y) && y==1013);
             assert(deck::AutoFocus(17,level.lo,level.rows.raisedDeck,y,true,1009)==1009);
