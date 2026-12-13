@@ -85,15 +85,24 @@ mark(im, y=im.height - 128)
 save(im, "06-whole-world.jpg", 2400)
 
 # 07 minimap -------------------------------------------------------------------------------------
-MM = (1990, 280, 2550, 905)
-tiles = [("mm_off", "HD Map off"), ("mm_on", "HD Map on"), ("mm_out", "Zoomed out"), ("mm_in", "Zoomed in")]
-tw, th = 1120, 1250
-im = Image.new("RGBA", (tw * 4 + 24, th), GOLD + (255,))
-for n, (name, label) in enumerate(tiles):
-    t = Image.open(RAW + name + ".png").convert("RGB").crop(MM).resize((tw, th), Image.LANCZOS).convert("RGBA")
-    im.paste(t, (n * (tw + 8), 0))
-    tag(im, n * (tw + 8) + 30, 26, label, size=56)
+# 07: the whole game screen, so it reads as a minimap on the HUD
+im = raw("mm_on", (0, 0, 2560, 1600))
+ring(im, (2016, 300, 2530, 900))
+callout(im, 40, im.height - 190, "The minimap on your HUD", "Drawn from the same HD pictures as the World Map", size=46)
 save(im, "07-minimap.jpg", 2400)
+
+# 07b: the four states, each with the game around the minimap
+MM = (1560, 230, 2560, 930)
+tiles = [("mm_off", "HD Map off"), ("mm_on", "HD Map on"), ("mm_out", "Zoomed out"), ("mm_in", "Zoomed in")]
+tw, th = 1000, 700
+im = Image.new("RGBA", (tw * 2 + 8, th * 2 + 8), GOLD + (255,))
+for n, (name, label) in enumerate(tiles):
+    t = raw(name, MM)
+    ring(t, (2016 - MM[0], 300 - MM[1], 2530 - MM[0], 900 - MM[1]))
+    x, y = (n % 2) * (tw + 8), (n // 2) * (th + 8)
+    im.paste(t, (x, y))
+    tag(im, x + 26, y + 24, "Minimap: " + label, size=46)
+save(im, "07b-minimap-states.jpg", 2400)
 
 # 00 banner (description top) --------------------------------------------------------------------
 im = raw("w_hd_on", (300, 420, 2500, 970)).resize((2400, 600), Image.LANCZOS)
