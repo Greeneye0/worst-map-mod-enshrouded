@@ -138,7 +138,7 @@ struct LiveDungeonMesh {
                     const float t=(previewDeck.y-ey)/dy;
                     if (t>0 && previewDeck.Inside(ex+t*(vx*v[0]+vy*v[1]+v[2]),
                                                              ez+t*(vx*v[8]+vy*v[9]+v[10])))
-                        mask[j][i]=-1; // Only lower-floor relief may fill this pixel.
+                        mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
                 }
             }
         }
@@ -177,6 +177,7 @@ struct LiveDungeonMesh {
                     for (int i = std::max(int(run.begin), mx - r); i < std::min(int(run.end), mx + r + 1) && budget > 0; ++i) {
                         const auto low = level->span[2*(size_t(j)*level->w+i)];
                         if (low == 65535 || std::fabs(low-focusY)>60) continue;
+                        if (site==17 && live_floor::Excluded(site,float(level->x0+2*i+1),float(low),float(level->z0+2*j+1))) continue;
                         P a{float(level->x0+2*i+1),float(low),float(level->z0+2*j+1)};
                         halls::spin::Vtx q{};
                         if (!Project(a,q) || Depth(a)<g_dist*0.3f) continue;
@@ -187,7 +188,7 @@ struct LiveDungeonMesh {
                         if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
                         // An upper tile outside the footprint can still project
                         // over the opening when the camera is tilted.
-                        if (level != below && mask[int(t)][int(u)]<0) continue;
+                        if (mask[int(t)][int(u)]<0) continue;
                         --budget;
                         const bool above = low > focusY;
                         auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
@@ -198,7 +199,7 @@ struct LiveDungeonMesh {
                                 const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
                                 const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
                                 const float m=mask[z0][x0];
-                                const float opacity=(m<0 && level!=below) ? 0.0f :
+                                const float opacity=m<0 ? 0.0f :
                                     strength*std::clamp(1-m*3,0.0f,1.0f);
                                 pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
                             }

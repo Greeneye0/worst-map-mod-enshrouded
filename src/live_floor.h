@@ -120,8 +120,8 @@ void FrameCells(int site, const Grid& grid, float x, float z, int reach,
 }
 
 // Only used in the 3D view. Preserve vertically stacked playable rooms.
-// Reviewed Spire cavities affect the live preview only. Keep the
-// navigation grid intact, and reveal a deck if the player is on it.
+// Occupancy does not prove accessibility. Keep reviewed cavities hidden
+// even when the player stands inside one.
 namespace spire_deck {
 struct Deck {
     int base, y, x0, z0, w, h;
@@ -146,11 +146,10 @@ struct Mask {
         return false;
     }
 };
-inline Mask Preview(int site,float base,float cut,float x,float y,float z) {
+inline Mask Preview(int site,float base,float cut) {
     Mask result;
     if (site==17) for (const auto& deck : decks) {
         if (base!=deck.base || cut<=deck.y) continue;
-        if (y>=deck.y-0.5f && y<deck.y+4 && deck.Inside(x,z)) continue;
         result.y=deck.y;
         result.parts[result.count++]=&deck;
     }
@@ -182,6 +181,10 @@ inline constexpr Sealed sealed[] = {
 #include "live_sealed.inc"
 };
 inline bool Excluded(int site, float x, float y, float z) {
+    // Reject hidden ground even when seen from a different floor or
+    // when the overlay is unavailable. Preserve rooms stacked below it.
+    if (site==17) for (const auto& deck : spire_deck::decks)
+        if (y>=deck.y-0.5f && y<deck.y+0.5f && deck.Inside(x,z)) return true;
     for (const auto& box : sealed)
         if (box.site == site && box.Contains(x,y,z)) return true;
     return false;

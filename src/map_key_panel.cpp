@@ -21973,7 +21973,7 @@ void DrawInner(uint8_t* client, void* w) {
     };
     LiveDungeonMesh mesh(w, view, proj, viewport);
     const auto previewDeck = selected && floorBelow && g_cutMode==1 && g_cutAuto && !g_plan && ui_mesh::Ready()
-        ? live_floor::spire_deck::Preview(d,selected->lo,viewY+CutOver(),px,py,pz)
+        ? live_floor::spire_deck::Preview(d,selected->lo,viewY+CutOver())
         : live_floor::spire_deck::Mask{};
     if (selected && g_cutMode && g_cutAuto && !g_plan) {
         // Once inside the cavity the landing is level with the camera
@@ -22032,6 +22032,7 @@ void DrawInner(uint8_t* client, void* w) {
     bool hoverPin = false;
     char hoverName[128] = "";
     const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz) {
+        if (live_floor::Excluded(d,wx,wy,wz)) return;
         const float d = (hx - g_curX) * (hx - g_curX) + (hy - g_curY) * (hy - g_curY);
         if (d >= hoverD || !name || !name[0] || g_curRight) return;
         hoverD = d, hoverX = hx, hoverY = hy;
@@ -22333,8 +22334,6 @@ void DrawInner(uint8_t* client, void* w) {
     // Pins stay on the selected storey. A visible landing through a
     // stairwell can belong to a different storey in this same dungeon.
     if (haveSpot && live_floor::Excluded(d, spotX, spotY, spotZ)) haveSpot = false;
-    if (haveSpot && previewDeck && spotY>=previewDeck.y-0.5f && spotY<previewDeck.y+0.5f && previewDeck.Inside(spotX,spotZ))
-        haveSpot = false;
     if (selected && g_cutAuto && haveSpot) {
         haveSpot = std::fabs(spotX-fx) < g_range && std::fabs(spotZ-fz) < g_range &&
             ((measured && !spotWall && live_floor::spire_jump::Landing(d,spotX,spotY,spotZ)) ||
