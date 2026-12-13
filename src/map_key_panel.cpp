@@ -20754,7 +20754,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -20769,6 +20769,23 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient) 
         g_leanGX += (0.0f - g_leanGX) * k2, g_leanGZ += (0.0f - g_leanGZ) * k2, g_leanLift += (lift - g_leanLift) * k2;
         g_leanAX = ax, g_leanAZ = az;
         ReleaseSRWLockExclusive(&g_leanLock);
+        return;
+    }
+    // A recessed lift or stair landing can put the player's feet well
+    // below a flat corridor. Fitting a slope through both clips diagonal
+    // bands out of the tiles as the camera tilts. On compact height bands
+    // keep the cut horizontal and clear the highest walkable metre (hi is
+    // exclusive). Keep the normal slope fit for climbing halls.
+    if (storey && g_cutAuto && g_cutMode == 1 && g_leanOn &&
+        storey->hi > storey->lo && storey->hi - storey->lo <= 5.0f) {
+        const float clearance = std::clamp(g_cutHeight - g_wallTrim - 0.65f, 0.65f, 1.6f);
+        const float target = storey->hi - 1.0f + clearance;
+        const float lift = std::clamp(target - h0 - g_cutHeight + g_wallTrim, 0.0f, g_leanLiftMax);
+        AcquireSRWLockExclusive(&g_leanLock);
+        g_leanGX = g_leanGZ = 0.0f;
+        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift;
+        ReleaseSRWLockExclusive(&g_leanLock);
+        s_tick = 0;
         return;
     }
     const bool use = g_leanOn && g_cutMode == 1 && halls::g_rows && inDungeon;
@@ -21833,7 +21850,7 @@ void DrawInner(uint8_t* client, void* w) {
         ? 1.25f * std::clamp((0.88f + view[6]) * 2.0f, 0.0f, 1.0f) : 0.0f;
     g_wallTrim = trim;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client));
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), selected);
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
     const float fx = px + g_panX, fz = pz + g_panZ;
