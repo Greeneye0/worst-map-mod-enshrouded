@@ -87,24 +87,6 @@ uint64_t ViewKey() {
     return h;
 }
 
-// How much of a pixel's footprint (cells cx0..cx1, cz0..cz1) a layer covers, and whether it lies beside one (the
-// footprint widened by a cell, so the thinnest path still makes a line)
-void Cover(const Layer& l, int cx0, int cx1, int cz0, int cz1, int& in, int& beside, int& cells) {
-    in = beside = cells = 0;
-    for (int z = cz0 - 1; z <= cz1 + 1; ++z) {
-        if (z < 0 || z >= l.cells) continue;
-        const uint8_t* row = l.kind.data() + static_cast<size_t>(z) * l.cells;
-        for (int x = cx0 - 1; x <= cx1 + 1; ++x) {
-            if (x < 0 || x >= l.cells) continue;
-            const bool inside = z >= cz0 && z <= cz1 && x >= cx0 && x <= cx1;
-            cells += inside;
-            if (!row[x]) continue;
-            if (inside) ++in;
-            else ++beside;
-        }
-    }
-}
-
 // Paints one tile of a level: water as a fill (stronger the more of a pixel it covers), roads over it as lines (a road
 // crossing a coarse pixel strong, a corner of one fainter, so lines step less)
 void Compose(Tile& t, int level, int tx, int tz) {
@@ -113,6 +95,20 @@ void Compose(Tile& t, int level, int tx, int tz) {
     t.rgba.assign(static_cast<size_t>(kTilePx) * kTilePx, 0);
     const bool roadsOn = On(kRoads) && g_layer[kRoads].cells, waterOn = On(kWater) && g_layer[kWater].cells;
     const uint32_t rc = kOreAreaColors[kSurfaceFirst + kRoads], wc = kOreAreaColors[kSurfaceFirst + kWater];
+    // The tint depends only on cells inside the footprint. Compute each
+    // axis once per tile instead of scanning the neighbouring ring per pixel.
+    using namespace surface_coverage;
+    Span columns[kLayers][kTilePx], rows[kLayers][kTilePx];
+    for (size_t layer=0; layer<kLayers; ++layer) {
+        const auto& l = g_layer[layer];
+        for (int i=0; i<kTilePx; ++i) {
+            const float x = (tx*kTilePx+i)*mpp;
+            const float z = 10240.0f-(tz*kTilePx+i)*mpp;
+            columns[layer][i] = Range(x,x+mpp,l.cellMetres,l.cells);
+            rows[layer][i] = Range(z-mpp,z,l.cellMetres,l.cells);
+        }
+    }
+    bool visible = false;
     for (int v = 0; v < kTilePx; ++v) {
         const float zTop = 10240.0f - (tz * kTilePx + v) * mpp; // the image's top is north
         for (int u = 0; u < kTilePx; ++u) {
@@ -120,23 +116,17 @@ void Compose(Tile& t, int level, int tx, int tz) {
             const float xm = xLeft + mpp * 0.5f, zm = zTop - mpp * 0.5f;
             if (halls::InCorner(xm, zm)) continue;
             float ra = 0.0f, wa = 0.0f;
-            int in = 0, beside = 0, cells = 0;
+            auto coverage = [&](size_t layer, float scale) {
+                const auto& l = g_layer[layer];
+                return Share(l.kind.data(),l.cells,columns[layer][u],rows[layer][v],scale);
+            };
             if (waterOn) {
-                const Layer& l = g_layer[kWater];
-                const float m = static_cast<float>(l.cellMetres);
-                Cover(l, static_cast<int>(xLeft / m), static_cast<int>((xLeft + mpp) / m), static_cast<int>((zTop - mpp) / m),
-                      static_cast<int>(zTop / m), in, beside, cells);
-                if (in) wa = std::min(0.62f, 0.25f + 0.45f * static_cast<float>(in) / static_cast<float>(cells));
+                const float share = coverage(kWater,0.45f);
+                if (share) wa = std::min(0.62f, 0.25f + share);
             }
             if (roadsOn) {
-                const Layer& l = g_layer[kRoads];
-                const float m = static_cast<float>(l.cellMetres);
-                Cover(l, static_cast<int>(xLeft / m), static_cast<int>((xLeft + mpp) / m), static_cast<int>((zTop - mpp) / m),
-                      static_cast<int>(zTop / m), in, beside, cells);
-                const float share = cells ? static_cast<float>(in) / static_cast<float>(cells) : 0.0f;
-                // as strong as the share of the pixel the road covers, nothing beside it: a road was drawn 1.5 to 3 times
-                // its width (a pixel it clipped painted near full, a faint pixel either side; complaints, 2026-11-14)
-                ra = in ? std::min(0.9f, 0.1f + share * 1.3f) : 0.0f;
+                const float share = coverage(kRoads,1.0f);
+                if (share) ra = std::min(0.9f, 0.1f + share*1.3f);
             }
             if (ra <= 0.0f && wa <= 0.0f) continue;
             float k = 1.0f;
@@ -145,6 +135,7 @@ void Compose(Tile& t, int level, int tx, int tz) {
                 k = 0.25f;
             }
             // road over water, premultiplied (the UI blends images that way)
+            visible = true;
             ra *= k;
             wa *= k;
             const float a = ra + wa * (1.0f - ra);
@@ -155,6 +146,7 @@ void Compose(Tile& t, int level, int tx, int tz) {
                 (static_cast<uint32_t>(a * 255.0f + 0.5f) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
         }
     }
+    if (!visible) t.rgba.clear(); // cached transparent tile needs no GPU slot
 }
 
 Tile* Find(uint64_t key) {
@@ -206,6 +198,7 @@ void Draw(void* widgetRaw, float x0, float yNorth, float ppm, float left, float 
     auto drawReady = [&](int lv, int kx, int kz, float cl, float ct, float cr, float cb) {
         Tile* t = Find(keyOf(lv, kx, kz));
         if (!t) return false;
+        if (t->rgba.empty()) { t->lastUse = g_use; return true; }
         const float ts = 10240.0f / kTilesAt[lv] * ppm, sx0 = x0 + kx * ts, sy0 = yNorth + kz * ts;
         const float cx0 = std::max(sx0, cl), cx1 = std::min(sx0 + ts, cr), cy0 = std::max(sy0, ct), cy1 = std::min(sy0 + ts, cb);
         if (cx1 <= cx0 || cy1 <= cy0) return true;
@@ -234,6 +227,7 @@ void Draw(void* widgetRaw, float x0, float yNorth, float ppm, float left, float 
             uint32_t id = 0;
             if (t) {
                 t->lastUse = g_use;
+                if (t->rgba.empty()) continue;
                 id = hdpool::Request(widgetRaw, t->rgba.data(), t->key, 8);
             }
             if (!id) {

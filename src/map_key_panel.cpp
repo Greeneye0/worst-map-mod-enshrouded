@@ -27,6 +27,7 @@
 #include <wincodec.h>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -46,6 +47,7 @@
 #include "async_io.h" // the saves are written off the game's thread
 #include "map_control.h"
 #include "hd_pool_policy.h"
+#include "surface_coverage.h"
 #include "map_natives.h"
 #include "ui_mesh.h" // smooth chest silhouettes (shared with Find and Quick Deposit)
 #include "player_markers.h"
@@ -9322,8 +9324,23 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         for (size_t d = 0; d < kOreDepositCount; ++d)
             s_depPass[d] = IsResourceCategory(kOreCategory[kOreDeposits[d].ore]) ? 0 : (IsKnowledgeDeposit(d) ? 2 : 1);
     }
-    bool oreOn[kOreCount];
-    for (size_t o = 0; o < kOreCount; ++o) oreOn[o] = g_oreEnabled[o] && kOreAreaColors[o] == 0 && !CreatureOffWorldMap(o);
+    // The filter and Find selection change much less often than the camera.
+    // Keep scatter indices so that equal-distance pins retain their tie order.
+    std::array<uint8_t, kOreCount> mode{};
+    for (size_t o = 0; o < kOreCount; ++o)
+        if (g_oreEnabled[o] && !kOreAreaColors[o]) mode[o] = CreatureOffWorldMap(o) ? 2 : 1;
+    static std::array<uint8_t, kOreCount> previous{};
+    static std::vector<uint32_t> picked, active;
+    if (previous != mode || picked != g_findPickedDeposits) {
+        active.clear();
+        for (uint32_t i = 0; i < kOreDepositCount; ++i) {
+            const auto d = s_scatter[i];
+            const auto show = mode[kOreDeposits[d].ore];
+            if (show == 1 || (show == 2 && FindPickedDeposit(d))) active.push_back(i);
+        }
+        previous = mode;
+        picked = g_findPickedDeposits;
+    }
     // the dense rows on screen: (distance squared from you, scattered position); the point rows on screen in the scattered
     // order, where their icons go (a lore note beside its boss to its side)
     struct PointDep { uint32_t d; uint8_t pass; float sx, sy; };
@@ -9333,11 +9350,9 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     pointDeps.clear();
     float px = 0.0f, pz = 0.0f;
     const bool havePlayer = LocalPlayerXZ(client, px, pz);
-    for (size_t i = 0; i < kOreDepositCount; ++i) {
+    for (uint32_t i : active) {
         const size_t d = s_scatter[i];
         const OreDeposit& dep = kOreDeposits[d];
-        // (a creature Hide on World Map keeps off: shown when Find picked it)
-        if (!oreOn[dep.ore] && !(FindPickedDeposit(d) && g_oreEnabled[dep.ore] && kOreAreaColors[dep.ore] == 0)) continue;
         const uint8_t pass = s_depPass[d];
         const float sx = originX + dep.x * zoom + (pass == 2 ? StackSide(d) * size * 0.7f : 0.0f);
         const float sy = originY + (mapWorldH - dep.z) * zoom;

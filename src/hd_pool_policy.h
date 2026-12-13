@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <cmath>
+#include <algorithm>
 namespace hd_pool_policy {
 constexpr size_t kSlots = 384; // (96 ran full on the World Map: the desk, roads and ground together; 192 -> 384 when the HD detail
                                 // went by real screen pixels, 2026-12-12: up to 160 HD tiles on a 4K screen; 96 MB of GPU images)
@@ -11,6 +13,17 @@ struct Slot {
     uint64_t key{}, pending{}, lastUse{}, readyFrame{};
     bool valid{}, queued{};
 };
+// Maximum intersected tiles at any alignment, including both partial
+// edges. Basing detail on the current origin made a pan toggle resolution.
+inline int Coverage(float extent, float tile, int across) {
+    if (!(extent > 0) || !(tile > 0)) return across;
+    return 1 + int(std::min(float(across-1), std::ceil(extent/tile)));
+}
+// A pending HD upload is only a CPU request. Never touch a submitted
+// image or cancel a request still being refreshed by the UI.
+inline bool Stale(const Slot& s, uint64_t frame, uint32_t framesInFlight) {
+    return s.queued && frame > s.lastUse && frame - s.lastUse > framesInFlight + 2;
+}
 inline bool Retired(const Slot& s, uint64_t frame, uint32_t framesInFlight) {
     // The native uploader provides GPU synchronization. This guard additionally
     // protects UI commands built on the CPU before they reach the renderer.

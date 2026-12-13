@@ -5,6 +5,20 @@
 using namespace hd_pool_policy;
 int main() {
     std::array<Slot,kSlots> slots{};
+    for (int extent=1;extent<2048;extent+=7) {
+        int maximum=0;
+        for (int x=0;x<256;++x) {
+            const int count=int(std::ceil((x+extent)/256.0))-x/256;
+            maximum=std::max(maximum,count);
+            assert(count<=Coverage(float(extent),256,160));
+        }
+        assert(Coverage(float(extent),256,160)<=maximum+1);
+    }
+    assert(Coverage(4000,256,2)==2);
+    assert(!Stale({123,987,100,0,true,true},104,2));
+    assert(Stale({123,987,100,0,true,true},105,2));
+    assert(!Stale({123,987,100,0,true,false},105,2));
+    assert(!Stale({123,987,100,0,true,true},99,2));
     Lookup lookup;
     slots[23] = {123, 987, 100, 0, true, true};
     assert(lookup.Locate(slots.data(),123)==23 && lookup.Locate(slots.data(),987)==23);

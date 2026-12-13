@@ -28,6 +28,9 @@ struct State {
 State* g_state{};
 std::mutex g_lock;
 std::array<std::vector<uint32_t>, kSlots> g_pixels;
+// For immutable HD tiles, retain the decoded owner only until upload.
+// Keep C++ ownership outside the state shared across hot reloads.
+std::array<std::shared_ptr<const uint32_t>, kSlots> g_pinned;
 std::array<std::vector<uint32_t>, hd_pool_policy::kUploadsPerFrame> g_spares;
 size_t g_spareCount = 0;
 bool g_enabled{};
@@ -63,7 +66,7 @@ void Release() { // only before native scene/root destruction, on its own thread
         ++s.releases;
     }
     s.root=nullptr;s.scene=nullptr;s.graphics=nullptr;s.frame=0;s.lastTick=0;s.error=0;
-    for(size_t i=0;i<kSlots;++i){s.slots[i]={};g_pixels[i].clear();}
+    for(size_t i=0;i<kSlots;++i){s.slots[i]={};g_pixels[i].clear();g_pinned[i].reset();}
     g_wanted=false;
     if(g_log)g_log("Hollow Halls GPU pool: released (allocations=%llu releases=%llu)",s.allocations,s.releases);
 }
@@ -99,14 +102,17 @@ bool Upload(size_t index) {
     auto& s=*g_state;auto& slot=s.slots[index];
     void* context=At<void*>(s.root,0x128);
     void* pool=At<void*>(s.graphics,kGraphicsUploadPool);
-    if(!pool || At<uint64_t>(pool,0x10)<kBytes || g_pixels[index].size()!=size_t(kPixels)*kPixels)return false;
+    if(!pool || At<uint64_t>(pool,0x10)<kBytes || (!g_pinned[index] && g_pixels[index].size()!=size_t(kPixels)*kPixels))return false;
     alignas(16) uint8_t result[0x80]{};uint64_t access=0x400;
     Fn<void*(*)(void*,void*,const Image*,uint8_t,const uint64_t*)>(native::upload)
         (result,context,&s.gpu[index].image,7,&access);
     auto* mapped=At<uint8_t*>(result,0);
     const uint64_t bytes=At<uint64_t>(result,8), pitch=At<uint64_t>(result,0x10);
     if(!mapped || pitch<kPixels*4 || pitch>kPixels*4+65536 || bytes<(kPixels-1)*pitch+kPixels*4)return false;
-    for(uint32_t y=0;y<kPixels;++y)std::memcpy(mapped+y*pitch,g_pixels[index].data()+y*kPixels,kPixels*4);
+    const auto* pixels = g_pinned[index] ? g_pinned[index].get() : g_pixels[index].data();
+    if (pitch == kPixels*4) std::memcpy(mapped, pixels, kBytes);
+    else for (uint32_t y=0; y<kPixels; ++y) std::memcpy(mapped+y*pitch,pixels+y*kPixels,kPixels*4);
+    g_pinned[index].reset();
     if(slot.valid)++s.reused;
     slot.key=slot.pending;slot.pending=0;slot.queued=false;slot.valid=true;slot.readyFrame=s.frame;
     slot.lastUse=s.frame;g_pixels[index].clear();++s.uploads;
@@ -127,15 +133,25 @@ void Tick(void* scene) {
     if(s.lastTick==s.frame)return;
     s.lastTick=s.frame;
     uint32_t uploaded=0;
-    for(size_t i=0;i<kSlots && uploaded<hd_pool_policy::kUploadsPerFrame;++i)if(s.slots[i].queued) {
+    for(size_t i=0;i<kSlots;++i)if(s.slots[i].queued) {
+        auto& slot=s.slots[i];
+        if (g_pinned[i] && hd_pool_policy::Stale(slot,s.frame,s.framesInFlight)) {
+            slot.queued=false;
+            slot.pending=0;
+            g_pinned[i].reset();
+            continue;
+        }
+        if (uploaded>=hd_pool_policy::kUploadsPerFrame) continue;
         if(!Upload(i)) {
             s.error=3;
             if(g_log)g_log("Hollow Halls GPU pool: upload failed; plain maps, no retry");
             return;
         }
         // Recycle up to one frame of cleared staging buffers during bursts.
-        if (g_spareCount < g_spares.size()) g_spares[g_spareCount++].swap(g_pixels[i]);
-        else std::vector<uint32_t>().swap(g_pixels[i]);
+        if (g_pixels[i].capacity()) {
+            if (g_spareCount < g_spares.size()) g_spares[g_spareCount++].swap(g_pixels[i]);
+            else std::vector<uint32_t>().swap(g_pixels[i]);
+        }
         ++uploaded;
     }
     static uint64_t logged=0;
@@ -188,7 +204,7 @@ void* Registry(void* widget) {
 // pixels null: only an image already resident under the key (keeps it from being reused), nothing queued
 #ifdef UMM_DEV_BRIDGE
 // dev: requests and refusals per caller (owner) in the last finished frame, for the "hdtest" status
-constexpr int kOwners = 9;
+constexpr int kOwners = 10;
 uint64_t g_ownFrame=0; uint32_t g_ownReq[kOwners]{}, g_ownDef[kOwners]{}, g_ownReqLast[kOwners]{}, g_ownDefLast[kOwners]{};
 void OwnerCount(int owner,uint64_t frame,bool deferred){
     if(frame!=g_ownFrame){std::memcpy(g_ownReqLast,g_ownReq,sizeof g_ownReq);std::memcpy(g_ownDefLast,g_ownDef,sizeof g_ownDef);
@@ -197,8 +213,10 @@ void OwnerCount(int owner,uint64_t frame,bool deferred){
     ++g_ownReq[owner];if(deferred)++g_ownDef[owner];
 }
 #endif
-// owner (dev counts only): 1 desk 1x, 2 desk fine, 3 desk card, 4 ground, 5 halls, 6 minimap art, 7 boss icon, 8 roads
-uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
+// owner (dev counts only): 1 desk 1x, 2 desk fine, 3 desk card, 4 ground, 5 halls, 6 minimap art, 7 boss icon, 8 roads, 9 HD world
+template<class TileOwner = void>
+uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0,
+                 const std::shared_ptr<TileOwner>* immutable=nullptr) {
     (void)owner;
     if(!g_enabled || !key)return 0;
     std::lock_guard lock(g_lock);auto& s=*g_state;
@@ -224,7 +242,8 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
     if(index>=0 || !pixels)OwnerCount(owner,frame,false);
 #endif
     if(index>=0){
-        auto& slot=s.slots[index];slot.lastUse=frame;
+        auto& slot=s.slots[index];
+        if (!slot.queued || slot.pending==key) slot.lastUse=frame;
         if(slot.queued || !slot.valid || frame<=slot.readyFrame)return 0;
         auto& g=s.gpu[index];
         if(g.registry && g.registry!=registry)return 0; // never use a handle in a different registry
@@ -245,6 +264,10 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
 #endif
     if(index<0){++s.deferred;return 0;}
     auto& slot=s.slots[index];slot.pending=key;slot.queued=true;slot.lastUse=frame;
+    if (immutable && *immutable) {
+        g_pinned[index] = std::shared_ptr<const uint32_t>(*immutable, pixels);
+        return 0;
+    }
     if (g_spareCount && !g_pixels[index].capacity()) g_pixels[index].swap(g_spares[--g_spareCount]);
     g_pixels[index].assign(pixels,pixels+size_t(kPixels)*kPixels);
     return 0;
@@ -280,7 +303,7 @@ int Control(const char* action,const char* target,char* out,uint32_t cap) {
             g_testUntil=0;
             if(g_state && g_state->ticket){
                 g_releaseRequested=true;
-                for(size_t i=0;i<kSlots;++i){g_state->slots[i].queued=false;g_state->slots[i].pending=0;g_pixels[i].clear();}
+                for(size_t i=0;i<kSlots;++i){g_state->slots[i].queued=false;g_state->slots[i].pending=0;g_pixels[i].clear();g_pinned[i].reset();}
             }
         } else return -1;
     }

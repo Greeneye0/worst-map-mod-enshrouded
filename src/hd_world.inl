@@ -16,7 +16,7 @@ constexpr int kTilePx = 256, kMaxLods = 12, kWorld = 10240;
 // ready (220 held barely one level of the 4 px/m pack: the same spot went blurry on every zoom, the user, 2026-12-12)
 constexpr size_t kMaxTiles = 576;
 constexpr int kWorkers = 4; // tiles decoded and painted side by side (one alone took ~2 s to sharpen a screen)
-constexpr int kMaxOnScreen = 160; // tiles of the chosen detail (the GPU pool's 384 images are shared; 160 = a 4K screen at a
+constexpr int kMaxOnScreen = 160; // average tiles, allowing up to 180 at partial edges (the GPU pool's 384 images are shared; 160 = a 4K screen at a
                                    // picture pixel for a screen pixel, coarser past it)
 
 struct LodInfo {
@@ -56,9 +56,11 @@ std::unordered_map<uint64_t, std::shared_ptr<Tile>> g_tiles;
 std::vector<uint64_t> g_queue;
 std::set<uint64_t> g_queued, g_failed;
 int g_workers = 0; // running Worker threads (g_lock)
+std::condition_variable g_jobs;
 void Worker();
 // More workers for a longer queue, up to kWorkers. Under g_lock.
 void StartWorkers() {
+    if (g_workers && !g_queue.empty()) g_jobs.notify_one();
     while (g_workers < kWorkers && g_workers < static_cast<int>(g_queue.size())) {
         ++g_workers;
         std::thread(Worker).detach();
@@ -509,7 +511,11 @@ void Worker() {
     for (;;) {
         uint64_t job = 0;
         {
-            std::lock_guard<std::mutex> lock(g_lock);
+            std::unique_lock<std::mutex> lock(g_lock);
+            // Reuse the decoder, pack handle and COM apartment across short
+            // gaps in a pan. A quiet map releases the lease after one wait.
+            if (lease && factory && f != INVALID_HANDLE_VALUE && g_queue.empty())
+                g_jobs.wait_for(lock, std::chrono::milliseconds(450), [] { return !g_queue.empty(); });
             if (!lease || !factory || f == INVALID_HANDLE_VALUE || g_queue.empty()) {
                 if (!factory || f == INVALID_HANDLE_VALUE) g_queue.clear(), g_queued.clear();
                 --g_workers;
@@ -552,7 +558,7 @@ void Worker() {
             continue;
         }
         t->lastUse = GetTickCount64();
-        if (g_tiles.size() >= kMaxTiles) {
+        if (g_tiles.size() >= kMaxTiles && !g_tiles.count(job)) {
             auto oldest = g_tiles.begin();
             for (auto it = g_tiles.begin(); it != g_tiles.end(); ++it)
                 if (it->second->lastUse < oldest->second->lastUse) oldest = it;
@@ -581,8 +587,10 @@ std::shared_ptr<Tile> TileFor(int k, int tx, int ty, int flame, int strength, bo
         return it->second;
     }
     if (!ask || g_failed.count(key)) return nullptr;
-    if (g_queued.insert(key).second) g_queue.push_back(key);
-    StartWorkers();
+    if (g_queued.insert(key).second) {
+        g_queue.push_back(key);
+        StartWorkers();
+    }
     return nullptr;
 }
 
@@ -633,11 +641,16 @@ void NoteUiRoot(float rootW) {
 
 // A tile's picture on the GPU, with the one it replaces: the old one alone until the new one is uploaded, then the old
 // one underneath (under) and the new one over it at "fade" (0..1)
-uint32_t TileImage(void* widget, Tile& t, uint32_t& under, float& fade) {
+uint32_t RequestTile(void* widget, const std::shared_ptr<Tile>& tile) {
+    if (tile->rgba.size() != size_t(kTilePx)*kTilePx) return 0;
+    return hdpool::Request(widget, tile->rgba.data(), tile->imageKey, 9, &tile);
+}
+uint32_t TileImage(void* widget, const std::shared_ptr<Tile>& tile, uint32_t& under, float& fade) {
+    Tile& t = *tile;
     under = 0, fade = 1.0f;
-    uint32_t id = hdpool::Request(widget, t.rgba.data(), t.imageKey, 9);
+    uint32_t id = RequestTile(widget, tile);
     if (!t.prev) return id;
-    const uint32_t old = hdpool::Request(widget, t.prev->rgba.data(), t.prev->imageKey, 9);
+    const uint32_t old = RequestTile(widget, t.prev);
     if (!id) return old; // (not uploaded yet)
     const uint64_t now = GetTickCount64();
     if (!t.fadeStart) t.fadeStart = now;
@@ -689,7 +702,14 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
     };
     int tx0, tx1, ty0, ty1;
     float tm = range(k, tx0, tx1, ty0, ty1);
-    while (k + 1 < g_lods && (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > kMaxOnScreen) tm = range(++k, tx0, tx1, ty0, ty1);
+    while (k + 1 < g_lods) {
+        const int across = static_cast<int>(g_lod[k].across);
+        const int cols = hd_pool_policy::Coverage(right-left, tm*zoom, across);
+        const int rows = hd_pool_policy::Coverage(bottom-top, tm*zoom, across);
+        if (cols*rows <= kMaxOnScreen || (cols*rows <= 180 &&
+            (1+(right-left)/(tm*zoom))*(1+(bottom-top)/(tm*zoom)) <= kMaxOnScreen)) break;
+        tm = range(++k, tx0, tx1, ty0, ty1);
+    }
     const int flame = FlameLevel(), strength = ShroudStrength();
     if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m (%.3f on screen)", flame, k, zoom, screenZoom);
     g_flameSeen = flame;
@@ -706,7 +726,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
                     if (std::shared_ptr<Tile> t = TileFor(base, bx, by, flame, strength, true)) {
                         uint32_t under = 0;
                         float fade = 1.0f;
-                        TileImage(widgetRaw, *t, under, fade);
+                        TileImage(widgetRaw, t, under, fade);
                     }
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
@@ -725,7 +745,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
                 const int ax = tx >> up, ay = ty >> up;
                 if (!Has(k + up, ax, ay)) break;
                 std::shared_ptr<Tile> t = TileFor(k + up, ax, ay, flame, strength, up == 0 || up == 2 || k + up >= g_lods - 2);
-                if (t) id = TileImage(widgetRaw, *t, under, fade);
+                if (t) id = TileImage(widgetRaw, t, under, fade);
                 if (up == 0 && id && !under) {
                     const uint64_t now = GetTickCount64();
                     if (!t->firstShown) t->firstShown = now;
@@ -738,7 +758,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
                 if (!id && haveSteady) { // the old picture at this detail, while the new one is painted (looked up only)
                     allNew = false;
                     t = TileFor(k + up, ax, ay, g_steadyFlame, g_steadyStrength, false);
-                    if (t) id = hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
+                    if (t) id = RequestTile(widgetRaw, t);
                 }
                 if (!id) {
                     allNew = false;
