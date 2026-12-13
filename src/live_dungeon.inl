@@ -77,7 +77,7 @@ struct LiveDungeonMesh {
     // Project the selected floor and nearby cells below. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
     void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
-                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below) {
+                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below, bool previewDeck) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
         constexpr int W = 160, H = 100;
@@ -123,6 +123,25 @@ struct LiveDungeonMesh {
                     }
                 }
         });
+        // The normal edge feather extends six metres around each floor
+        // sample. Cut the roof footprint after feathering so nearby
+        // rooms cannot paint the roof back over the relief.
+        if (previewDeck && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
+            const auto eye = [&](int i) { return -(v[i]*v[12]+v[i+1]*v[13]+v[i+2]*v[14]); };
+            const float ex=eye(0), ey=eye(4), ez=eye(8);
+            for (int j=0; j<H; ++j) {
+                const float vy=(1-2.0f*j/(H-1)-p[9]-p[13])/p[5];
+                for (int i=0; i<W; ++i) {
+                    const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
+                    const float dy=vx*v[4]+vy*v[5]+v[6];
+                    if (dy>=-0.01f) continue;
+                    const float t=(1009-ey)/dy;
+                    if (t>0 && live_floor::spire_deck::Inside(ex+t*(vx*v[0]+vy*v[1]+v[2]),
+                                                             ez+t*(vx*v[8]+vy*v[9]+v[10])))
+                        mask[j][i]=0;
+                }
+            }
+        }
         if (!visible) return;
         auto vertex = [&](int i, int j) {
             const float fade = std::clamp(mask[j][i]*1.7f,0.0f,1.0f);
@@ -167,6 +186,7 @@ struct LiveDungeonMesh {
                         const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
                         if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
                         --budget;
+                        if (previewDeck && level != below && live_floor::spire_deck::Inside(a.x,a.z)) continue;
                         const bool above = low > focusY;
                         auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
                             halls::spin::Vtx pts[4]{};

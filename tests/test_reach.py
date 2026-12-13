@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools/resources'))
-from audit_reach import classify, slices
+from audit_reach import classify, slices, isolated_deck
 
 
 class Reachability(unittest.TestCase):
@@ -20,6 +20,15 @@ class Reachability(unittest.TestCase):
         self.assertEqual(state([(1,4,4)]), 0)  # door pivot
         solid[4,4,0:2] = False
         self.assertEqual(state([]), 1)  # shaft to edge
+
+    def test_open_deck(self):
+        solid = np.zeros((12,12,10),bool)
+        solid[3:8,3:8,3] = True
+        seed = (5,5,4)
+        self.assertEqual(len(isolated_deck(solid, [], seed)),25)
+        self.assertIsNone(isolated_deck(solid, [(5,5,4)], seed))
+        solid[8,5,4] = True
+        self.assertIsNone(isolated_deck(solid, [], seed))
 
     def test_shape(self):
         xyz = np.array([[1,2,3],[1,2,5],[2,2,3],[3,2,4]])

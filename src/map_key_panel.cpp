@@ -21951,12 +21951,14 @@ void DrawInner(uint8_t* client, void* w) {
         return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
     };
     LiveDungeonMesh mesh(w, view, proj, viewport);
+    const bool previewDeck = selected && floorBelow && g_cutMode==1 && g_cutAuto && !g_plan &&
+        ui_mesh::Ready() && live_floor::spire_deck::Preview(d,selected->lo,selected->hi,px,py,pz);
     if (selected && g_cutMode && g_cutAuto && !g_plan) {
         // Once inside the cavity the landing is level with the camera
         // focus. A below-only mask would drop it at steep orbit angles.
         const bool inside = reveal > 0 && floorBelow && viewY <= floorBelow->hi;
         mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
-                        backgroundFloors, inside ? nullptr : floorBelow);
+                        backgroundFloors, inside ? nullptr : floorBelow, previewDeck);
     }
     const float windowTop = viewY + CutOver();
     const bool spireWindow = selected && floorBelow && g_cutAuto && !g_plan && g_cutMode==1 &&
@@ -22309,6 +22311,8 @@ void DrawInner(uint8_t* client, void* w) {
     // Pins stay on the selected storey. A visible landing through a
     // stairwell can belong to a different storey in this same dungeon.
     if (haveSpot && live_floor::Excluded(d, spotX, spotY, spotZ)) haveSpot = false;
+    if (haveSpot && previewDeck && spotY>=1008.5f && live_floor::spire_deck::Inside(spotX,spotZ))
+        haveSpot = false;
     if (selected && g_cutAuto && haveSpot) {
         haveSpot = std::fabs(spotX-fx) < g_range && std::fabs(spotZ-fz) < g_range &&
             ((measured && !spotWall && live_floor::spire_jump::Landing(d,spotX,spotY,spotZ)) ||

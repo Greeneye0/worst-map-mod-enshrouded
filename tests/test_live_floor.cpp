@@ -12,6 +12,13 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    namespace deck = live_floor::spire_deck;
+    assert(deck::Inside(3499,1958));
+    assert(!deck::Inside(3509.5f,1949.5f)); // chest
+    assert(!deck::Inside(3499,1946)); // opening
+    assert(deck::Preview(17,1009,1014,3523,1009,1946));
+    assert(!deck::Preview(17,1009,1014,3499,1009,1958));
+    assert(!deck::Preview(17,997,1002,3523,1009,1946));
     assert(live_floor::CompactBand(1031,1037));
     assert(!live_floor::CompactBand(1047,1056));
     assert(live_floor::Entry(12,-1,0)==12);

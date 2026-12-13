@@ -25,6 +25,39 @@ def classify(solid, anchors):
     return labels, state
 
 
+def isolated_deck(solid, anchors, seed):
+    """Review only. Open air above a wall need not provide a walking route."""
+    x,z,y = seed
+    if y < 2 or y+2 >= solid.shape[2]:
+        return None
+    def surface(h):
+        return solid[:,:,h-1] & ~solid[:,:,h] & ~solid[:,:,h+1]
+    ids, _ = ndimage.label(surface(y))
+    if not ids[x,z]:
+        return None
+    deck = ids == ids[x,z]
+    edge = ndimage.binary_dilation(deck)
+    if (edge[[0,-1]].any() or edge[:,[0,-1]].any() or
+            (edge & (surface(y-1) | surface(y+1))).any()):
+        return None
+    for i,j,h in anchors:
+        if (0 <= i < edge.shape[0] and 0 <= j < edge.shape[1] and
+                edge[i,j] and y-1 <= h <= y+2):
+            return None
+    return np.argwhere(deck)
+
+
+def spire_deck():
+    lo = np.array([3484,1932,984])
+    solid = terrain()(lo, np.array([3536,1984,1024]))
+    anchors = np.floor(evidence().data).astype(int)-lo
+    cells = isolated_deck(solid, anchors, np.array([3499,1958,1009])-lo)
+    if cells is None or len(cells) != 318:
+        raise ValueError('Review changed Spire deck before updating the 3D preview')
+    cells += lo[:2]
+    return list(slices(np.column_stack((cells,np.full(len(cells),1009)))))
+
+
 def evidence():
     points = [q for (_, name), group in pickle.load(open('spawns.pkl', 'rb')).items()
               if name.lower().startswith(('door','prop_door','prop_logic','base_logic','prop_trap',
@@ -153,7 +186,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--write', action='store_true')
     parser.add_argument('--reviewed-only', action='store_true')
+    parser.add_argument('--spire-deck', action='store_true')
     args = parser.parse_args()
+    if args.spire_deck:
+        rows = spire_deck()
+        if args.write:
+            Path('../../src/live_deck.inc').write_text(
+                '// audit_reach.py --spire-deck --write\n' +
+                ''.join(f'    {{{x}, {end}, {z}}},\n' for x,z,_,end,_,_ in rows))
+        else:
+            print(rows)
+        raise SystemExit(0)
     rows = audit({k[0] for k,_,_ in REVIEWED} if args.reviewed_only else None)
     if args.write:
         if len(rows) != len(REVIEWED):

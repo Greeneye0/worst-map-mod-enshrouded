@@ -120,6 +120,25 @@ void FrameCells(int site, const Grid& grid, float x, float z, int reach,
 }
 
 // Only used in the 3D view. Preserve vertically stacked playable rooms.
+// The western roof shares Y with the playable eastern room. This is
+// weaker evidence than a sealed volume, so keep the navigation grid
+// intact and let a player on the deck override the visual mask.
+namespace spire_deck {
+struct Strip { int left, right, z; };
+inline constexpr Strip strips[] = {
+#include "live_deck.inc"
+};
+inline bool Inside(float x, float z) {
+    if (x<3489 || x>=3508 || z<1940 || z>=1970) return false;
+    for (auto s : strips)
+        if (z>=s.z && z<s.z+1 && x>=s.left && x<s.right) return true;
+    return false;
+}
+inline bool Preview(int site, float lo, float hi, float x, float y, float z) {
+    return site==17 && lo==1009 && hi==1014 &&
+           !(y>=1008.5f && y<1013 && Inside(x,z));
+}
+}
 struct Sealed {
     int site, part, fileLevel, x0, z0, y0, x1, z1, y1;
     bool Contains(float x, float y, float z) const {
