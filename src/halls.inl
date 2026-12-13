@@ -817,12 +817,13 @@ struct SpikeTime {
 };
 std::vector<SpikeTime> g_spikeTime;
 // The moving collider is an attachment. Its animation parent stays at the rail end.
-int g_rodSlot = -1, g_rodCollider = -1, g_rodLink = -1;
+int g_rodRender = -1, g_rodSlot = -1, g_rodCollider = -1, g_rodLink = -1;
 std::vector<Trap> g_liveRods;
 void* g_ballsReg = nullptr;
 void UpdateFireballsInner(uint8_t* reg, int site) {
     if (g_ballsReg != reg) {
         g_ballsReg = reg;
+        g_rodRender = EcsTypeByName(reg, "RenderTransform");
         g_rodSlot = EcsTypeByName(reg, "SlotAttachment");
         g_rodCollider = EcsTypeByName(reg, "ClientCollider");
         g_rodLink = EcsTypeByName(reg, "LinkClientToggleStateToParentToggleState");
@@ -838,7 +839,7 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
     struct Lane { float x, y, z, dx, dz, len; uint8_t kind; };
     std::vector<Lane> lanes;
     std::vector<const Trap*> rails;
-    const bool canTrack = g_rodSlot >= 0 && g_rodCollider >= 0 && g_rodLink >= 0;
+    const bool canTrack = g_rodRender >= 0 && g_rodSlot >= 0 && g_rodCollider >= 0 && g_rodLink >= 0;
     for (const Trap& tr : g_traps) {
         if (tr.kind == 4 && canTrack && NearDungeon(tr.x, tr.z, site)) rails.push_back(&tr);
         // fire lanes and the spark-shooting electric traps (not the steady beams: pad[0] bit 1)
@@ -866,8 +867,15 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
         if (!rails.empty() && EcsComponent(rec, static_cast<uint16_t>(g_rodSlot), &sz) &&
             EcsComponent(rec, static_cast<uint16_t>(g_rodCollider), &sz) &&
             EcsComponent(rec, static_cast<uint16_t>(g_rodLink), &sz)) {
-            float q[3];
-            if (EcsPosition(rec, static_cast<uint16_t>(posType), q)) {
+            // Animated attachments can retain an old CurrentTransform for seconds.
+            // RenderTransform starts with the visible pose, followed by the stale pose.
+            const auto* render = EcsComponent(rec, static_cast<uint16_t>(g_rodRender), &sz);
+            if (render && sz == 0xb0) {
+                int64_t fixed[3];
+                std::memcpy(fixed, render, sizeof(fixed));
+                float q[3];
+                for (int axis = 0; axis < 3; ++axis)
+                    q[axis] = static_cast<float>(static_cast<double>(fixed[axis]) / 4294967296.0);
                 for (const Trap* rail : rails) {
                     if (std::fabs(q[1] - rail->y) > 0.5f ||
                         std::fabs(q[0] - rail->x) > std::fabs(rail->ex - rail->x) + 0.65f ||
