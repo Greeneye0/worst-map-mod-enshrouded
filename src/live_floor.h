@@ -134,6 +134,14 @@ inline bool Inside(float x, float z) {
         if (z>=s.z && z<s.z+1 && x>=s.left && x<s.right) return true;
     return false;
 }
+// Floor 7's central roof is a separate height tier. The same roof
+// that is ignored by the automatic cut must not raise its focus when
+// a pan moves beyond the last nearby sample of the playable floor.
+inline float AutoFocus(int site, float base, int deck, float target, bool onLevel, float playerY) {
+    if (site != 17 || base != 1009 || deck != 1013 || target < deck) return target;
+    if (onLevel && playerY >= deck-0.5f) return target;
+    return base;
+}
 inline bool Preview(int site, float lo, float hi, float x, float y, float z) {
     return site==17 && lo==1009 && hi==1014 &&
            !(y>=1008.5f && y<1013 && Inside(x,z));

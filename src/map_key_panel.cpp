@@ -21870,6 +21870,11 @@ void DrawInner(uint8_t* client, void* w) {
                 goal = selected && live_floor::HeightAt(*selected, cx0, cz0, y) ? y - py : g_panYGoal;
                 if (g_followOn) goal = g_followY - py; // (slid by hand: the height of the floor found under the view)
             }
+            // Apply after both the grid lookup and hand-pan follow. Keep
+            // manual cut offsets independent from automatic focus.
+            if (selected && g_cutAuto && g_cutMode==1 && !g_plan)
+                goal = live_floor::spire_deck::AutoFocus(dHere,selected->lo,selected->rows.raisedDeck,
+                                                         py+goal,shown==mine,py)-py;
             g_panYGoal = goal;
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;

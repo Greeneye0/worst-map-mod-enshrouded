@@ -80,6 +80,13 @@ int main(int argc, char** argv) {
             level.lo=1009; level.hi=1014;
             level.rows.Build(level);
             assert(level.rows.raisedDeck==1013);
+            // Pan from the Y1009 room to the top of its roof and back.
+            assert(live_floor::HeightAt(level,3513,1972,y) && y==1013);
+            assert(deck::AutoFocus(17,level.lo,level.rows.raisedDeck,y,true,1009)==1009);
+            assert(deck::AutoFocus(17,level.lo,level.rows.raisedDeck,y,false,1023)==1009);
+            assert(deck::AutoFocus(17,level.lo,level.rows.raisedDeck,y,true,1013)==1013);
+            assert(deck::AutoFocus(17,level.lo,level.rows.raisedDeck,1010,true,1009)==1010);
+            assert(deck::AutoFocus(16,level.lo,level.rows.raisedDeck,y,true,1009)==1013);
             assert(level.rows.CutTarget(1009,1013,1.5f)==1010.5f);
             assert(level.rows.CutTarget(1013,1013,1.5f)==1014.5f);
             Grid steps{0,0,5,1,{1009,1009,1010,1010,1011,1011,1012,1012,1013,1013},1009,1014};
