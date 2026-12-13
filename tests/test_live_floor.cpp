@@ -109,6 +109,22 @@ int main(int argc, char** argv) {
     assert(!live_floor::Excluded(17,3519,1023,1940));
     assert(!live_floor::Excluded(17,3508,1031,1939));
     assert(!live_floor::Excluded(16,3519,1036,1953));
+    namespace jump = live_floor::spire_jump;
+    assert(jump::OnFloor(17,1023,1026) && !jump::OnFloor(17,1031,1037));
+    assert(!jump::OnFloor(16,1023,1026));
+    assert(jump::Landing(17,3516,1023,1950) && jump::Landing(17,3516,1023,1956));
+    assert(jump::Landing(17,3524,1023,1953));
+    assert(!jump::Landing(17,3519,1020,1953) && !jump::Landing(17,3516,1020,1950));
+    assert(!jump::Landing(17,3519,1023,1953) && !jump::Landing(16,3516,1023,1950));
+    for (int x=3513; x<3527; ++x)
+        for (int z=1946; z<=1960; ++z)
+            for (float h : {1020.f,1023.f}) {
+                bool covered=false;
+                jump::Frame([&](float u,float v,float w) {
+                    if (h==v && std::abs(x-u)<=1 && std::abs(z-w)<=1) covered=true;
+                });
+                assert(covered);
+            }
     auto filtered = stairs;
     live_floor::RemoveSealed(filtered,17,3,1);
     assert(!live_floor::Excluded(17,3519,1031,1953));

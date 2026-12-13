@@ -22249,8 +22249,9 @@ void DrawInner(uint8_t* client, void* w) {
     if (haveSpot && live_floor::Excluded(d, spotX, spotY, spotZ)) haveSpot = false;
     if (selected && g_cutAuto && haveSpot) {
         haveSpot = std::fabs(spotX-fx) < g_range && std::fabs(spotZ-fz) < g_range &&
-            live_floor::Pickable(*selected, backgroundFloors, measured && !spotWall,
-                [&](const auto& lv) { return halls::LevelScore(lv, spotX, spotY, spotZ); });
+            ((measured && !spotWall && live_floor::spire_jump::Landing(d,spotX,spotY,spotZ)) ||
+             live_floor::Pickable(*selected, backgroundFloors, measured && !spotWall,
+                [&](const auto& lv) { return halls::LevelScore(lv, spotX, spotY, spotZ); }));
     }
     if (g_uiOver) hoverPin = haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
     // The hazard meshes use world space. Keep the map symbols for doors, switches and barriers.

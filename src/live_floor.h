@@ -29,6 +29,29 @@ bool Pickable(const Grid& selected, const std::vector<const Grid*>& others,
     return false;
 }
 
+// Springlands Spire, floor 8. The walk grid drops the isolated pillars.
+// Keep the visual footprint separate from the three measured landing pads.
+namespace spire_jump {
+constexpr int site = 17, height = 1023;
+inline bool OnFloor(int dungeon, float lo, float hi) {
+    return dungeon == site && lo == height && hi == 1026;
+}
+inline bool Landing(int dungeon, float x, float y, float z) {
+    if (dungeon != site || std::fabs(y-height) > 0.5f) return false;
+    return (x >= 3515 && x < 3517 && ((z >= 1949 && z < 1952) || (z >= 1955 && z < 1958))) ||
+           (x >= 3523 && x < 3525 && z >= 1952 && z < 1955);
+}
+template<class Stamp>
+void Frame(Stamp stamp) {
+    // Cover the pool and the platform plane even at grazing angles.
+    for (int z=1946; z<=1960; z+=2)
+        for (int x=3514; x<=3526; x+=2) {
+            stamp(float(x),1020.0f,float(z));
+            stamp(float(x),float(height),float(z));
+        }
+}
+} // namespace spire_jump
+
 // Only used in the 3D view. Preserve vertically stacked playable rooms.
 struct Sealed {
     int site, part, fileLevel, x0, z0, y0, x1, z1, y1;

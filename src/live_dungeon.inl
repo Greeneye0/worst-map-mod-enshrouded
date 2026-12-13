@@ -114,6 +114,8 @@ struct LiveDungeonMesh {
                     stamp(a);
                 }
             }
+        if (live_floor::spire_jump::OnFloor(site,lv.lo,lv.hi))
+            live_floor::spire_jump::Frame([&](float wx,float wy,float wz) { stamp({wx,wy,wz}); });
         for (const auto& well : lv.rows.wells) {
             if (std::abs(well.x-cx)>reach || std::abs(well.z-cz)>reach) continue;
             stamp({float(lv.x0+2*well.x+1),well.y+0.8f,float(lv.z0+2*well.z+1)});
