@@ -6,6 +6,29 @@
 #include <vector>
 
 namespace live_floor {
+// The exclusive upper bound includes the last metre of stairs. Avoid
+// cutting across a short flight as the focus moves between its ends.
+inline bool CompactBand(float lo, float hi) {
+    return hi > lo && hi - lo <= 6.0f;
+}
+
+// Intersect the same inclined clipping plane the renderer uses.
+inline float Entry(float cameraAbove, float verticalRate, float slopeRate) {
+    if (cameraAbove <= 0) return 0;
+    const float closing = slopeRate - verticalRate;
+    return closing > 0.0001f ? cameraAbove / closing : 1e9f;
+}
+
+template<class Grid, class Score>
+bool Pickable(const Grid& selected, const std::vector<const Grid*>& others,
+              bool liveSurface, Score score) {
+    if (score(selected) <= 3.0f) return true;
+    if (liveSurface)
+        for (const auto* level : others)
+            if (level && score(*level) <= 3.0f) return true;
+    return false;
+}
+
 // Capture a button on press. A quick press and release can both arrive
 // between frames. Only replay such a tap on controls, never on a world action.
 struct Click {

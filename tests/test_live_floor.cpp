@@ -10,6 +10,13 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    assert(live_floor::CompactBand(1031,1037));
+    assert(!live_floor::CompactBand(1047,1056));
+    assert(live_floor::Entry(12,-1,0)==12);
+    assert(live_floor::Entry(12,-1,0.5f)==8);
+    assert(live_floor::Entry(12,-1,-0.5f)==24);
+    assert(live_floor::Entry(12,-1,-1)>2000);
+    assert(live_floor::Entry(-1,-1,0)==0);
     Grid well{0,0,5,5,std::vector<uint16_t>(50,800)};
     live_floor::Rows ring;
     well.span[24]=65535;
@@ -50,6 +57,7 @@ int main(int argc, char** argv) {
     uint32_t header[2]{};
     f.read(reinterpret_cast<char*>(header), sizeof header);
     assert(f && header[0]==0x31524c46);
+    Grid lower{}, stairs{};
     unsigned checked=0, high=0;
     for (unsigned n=0; n<header[1]; ++n) {
         int a[7]{};
@@ -59,6 +67,10 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==17 && a[1]==3) {
+            if (a[2]==0) lower=level;
+            if (a[2]==1) stairs=level;
+        }
         if (level.span.empty()) continue;
         live_floor::Rows rows;
         rows.Build(level);
@@ -80,5 +92,17 @@ int main(int argc, char** argv) {
             if (ground-low>=62) ++high;
         }
     }
+    // Springlands Spire. A hit on floor 8 through a gap on floor 9.
+    assert(live_floor::HeightAt(stairs,3519,1955,y) && y>=1035);
+    assert(live_floor::HeightAt(lower,3507,1946,y) && y==1023);
+    const auto score = [](const Grid& grid) {
+        float height=0;
+        return live_floor::HeightAt(grid,3507,1946,height) ? std::fabs(height-1023) : 1e9f;
+    };
+    std::vector<const Grid*> other{nullptr,&lower};
+    assert(live_floor::Pickable(stairs,other,true,score));
+    assert(!live_floor::Pickable(stairs,other,false,score));
+    assert(!live_floor::Pickable(stairs,other,true,[](const Grid&){return 9.0f;}));
+    assert(live_floor::Pickable(lower,{},false,score));
     std::printf("%u floor grids, %u occupied cells checked, %u far above local minimum\n",header[1],checked,high);
 }

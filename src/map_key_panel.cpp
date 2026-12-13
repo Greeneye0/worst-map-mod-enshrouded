@@ -18639,6 +18639,7 @@ Lean LeanNow() {
 }
 // the cut's height over the floor at the view's middle
 float g_wallTrim = 0.0f;
+float g_cutOffset = 0.0f; // user adjustment relative to the automatic cut
 float CutOver() { return g_cutHeight - g_wallTrim + LeanNow().lift; }
 // how far the cut stands over (or under) its height at the view's middle, at a place
 float LeanAt(double x, double z) {
@@ -19926,7 +19927,7 @@ void ResetMouse() {
     g_manualFloor = g_floorSlid = -1;
     g_floorKeep = false;
     g_floorFollow = g_followOn = g_floorAnchorOn = false;
-    g_wallTrim = 0.0f;
+    g_wallTrim = g_cutOffset = 0.0f;
     g_curX = g_curY = -1.0f;
     g_curLeft = g_curRight = g_curDragged = g_glide = false;
     g_click = {};
@@ -20774,7 +20775,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -20797,10 +20798,10 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
     // keep the cut horizontal and clear the highest walkable metre (hi is
     // exclusive). Keep the normal slope fit for climbing halls.
     if (storey && g_cutAuto && g_cutMode == 1 && g_leanOn &&
-        storey->hi > storey->lo && storey->hi - storey->lo <= 5.0f) {
-        const float clearance = std::clamp(g_cutHeight - g_wallTrim - 0.65f, 0.65f, 1.6f);
+        live_floor::CompactBand(storey->lo, storey->hi)) {
+        const float clearance = std::clamp(g_cutHeight - trim - 0.65f, 0.65f, 1.6f);
         const float target = storey->hi - 1.0f + clearance;
-        const float lift = std::clamp(target - h0 - g_cutHeight + g_wallTrim, 0.0f, g_leanLiftMax);
+        const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
         AcquireSRWLockExclusive(&g_leanLock);
         g_leanGX = g_leanGZ = 0.0f;
         g_leanAX = ax, g_leanAZ = az, g_leanLift = lift;
@@ -21855,9 +21856,14 @@ void DrawInner(uint8_t* client, void* w) {
     // walking plane even at maximum tilt. The plane itself stays level.
     const float trim = selected && g_cutAuto && g_cutMode == 1
         ? 1.25f * std::clamp((0.88f + view[6]) * 2.0f, 0.0f, 1.0f) : 0.0f;
-    g_wallTrim = trim;
+    static int cutSite = -1, cutFloor = -1;
+    const bool adjustCut = selected && g_cutMode == 1 && !g_plan;
+    if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
+    cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), selected);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), selected, trim);
+    // Apply after fitting so the automatic clearance cannot undo the adjustment.
+    g_wallTrim = trim - g_cutOffset;
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
     const float fx = px + g_panX, fz = pz + g_panZ;
@@ -22062,7 +22068,7 @@ void DrawInner(uint8_t* client, void* w) {
         char text[64];
         std::snprintf(text, sizeof(text), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), g_floorShown + 1, g_floorCount);
         const float sb = 34.0f, gap = 6.0f, lw = floors ? umm_lang::TextWidth(text) * 1.6f + 24.0f : 0.0f, mw2 = 54.0f;
-        const float toolW = 6 * (sb + gap) + 3 * 72 + 84;
+        const float toolW = 6 * (sb + gap) + 3 * 72 + 84 + (adjustCut ? 112 + 2 * (sb + gap) : 0);
         const float rowW = mw2 + toolW + 18 + (floors ? gap + sb + gap + lw + gap + sb : 0.0f);
         const float rx = viewport[0] + viewport[2] * 0.5f - rowW * 0.5f, ry = viewport[1] + 114.0f;
         const auto over = [&](float x, float bw) { return g_curX >= x && g_curX < x + bw && g_curY >= ry && g_curY < ry + sb; };
@@ -22082,6 +22088,16 @@ void DrawInner(uint8_t* client, void* w) {
             toolX += 72;
             for (int k = 0; k < 2; ++k, toolX += sb + gap)
                 button(toolX, sb, labels[i*2+k], true, 4+i*2+k, false);
+        }
+        if (adjustCut) {
+            char cut[32];
+            std::snprintf(cut, sizeof(cut), "Cut %+.0fm", g_cutOffset);
+            button(toolX, 112, cut, true, 13, g_cutOffset != 0);
+            toolX += 112;
+            button(toolX, sb, "-", g_cutOffset > -5, 11, false);
+            toolX += sb + gap;
+            button(toolX, sb, "+", g_cutOffset < 6, 12, false);
+            toolX += sb + gap;
         }
         button(toolX, 84, "Reset", true, 10, false);
         button(rx, mw2, "2D", true, 2, false);
@@ -22173,14 +22189,19 @@ void DrawInner(uint8_t* client, void* w) {
                 // from where the line passes the cut (with no level cut: 6 m over the floor), 60 m on at most
                 const float top = viewY + (g_cutMode == 1 ? CutOver() : 6.0f);
                 const float len = std::sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
-                const float k0 = std::max(0.0f, (top - camY) / dirY), k1 = k0 + 60.0f / len;
+                const Lean lean = g_cutMode == 1 ? LeanNow() : Lean{};
+                const auto planeY = [&](float x, float z) {
+                    return top + static_cast<float>(lean.gx*(x-lean.ax) + lean.gz*(z-lean.az));
+                };
+                const float k0 = live_floor::Entry(camY-planeY(camX,camZ), dirY, lean.gx*dirX+lean.gz*dirZ);
+                const float k1 = k0 + 60.0f / len;
                 const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
                 float met[3];
-                measured = LiveRay(GameClientOf(client), a, b, met);
+                measured = k0 < 2000.0f && LiveRay(GameClientOf(client), a, b, met);
                 if (measured) {
                     spotX = met[0], spotY = met[1], spotZ = met[2];
-                    spotWall = g_cutMode == 1 && met[1] >= top - 0.1f;
-                } else if (selected) {
+                    spotWall = g_cutMode == 1 && met[1] >= planeY(spotX,spotZ) - 0.1f;
+                } else if (selected && k0 < 2000.0f) {
                     // Project against this floor's half-metre detail cells when
                     // live terrain is unavailable. Never authorize travel on
                     // a baked estimate. Heights are stored in sixteenths.
@@ -22193,7 +22214,7 @@ void DrawInner(uint8_t* client, void* w) {
                         const size_t at=size_t((z-area->z0)*2)*area->w+size_t((x-area->x0)*2);
                         if (!area->mat[at] || area->flags[at]==2) continue;
                         const float y=area->yBase+area->height[at]/16.0f;
-                        if (camY+dirY*t > y || y>top+0.1f) continue;
+                        if (camY+dirY*t > y || y>planeY(x,z)+0.1f) continue;
                         const float surface = (y-camY)/dirY;
                         // Intersect the flat cell exactly, retaining the entry
                         // point when the ray hits the side of a step.
@@ -22207,7 +22228,13 @@ void DrawInner(uint8_t* client, void* w) {
             }
         }
     }
-    if (selected && g_cutAuto && haveSpot && !inRange(spotX, spotY, spotZ)) haveSpot = false;
+    // Pins stay on the selected storey. A visible landing through a
+    // stairwell can belong to a different storey in this same dungeon.
+    if (selected && g_cutAuto && haveSpot) {
+        haveSpot = std::fabs(spotX-fx) < g_range && std::fabs(spotZ-fz) < g_range &&
+            live_floor::Pickable(*selected, backgroundFloors, measured && !spotWall,
+                [&](const auto& lv) { return halls::LevelScore(lv, spotX, spotY, spotZ); });
+    }
     if (g_uiOver) hoverPin = haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
     // The hazard meshes use world space. Keep the map symbols for doors, switches and barriers.
     if (halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0) {
@@ -22289,7 +22316,10 @@ void DrawInner(uint8_t* client, void* w) {
             else if (g_uiOver == 8 || g_uiOver == 9) {
                 g_distGoal = std::clamp(g_distGoal * (g_uiOver == 8 ? 1.2f : 1.0f / 1.2f), 12.0f, g_distMax);
                 g_distChosen = true;
+            } else if (g_uiOver >= 11 && g_uiOver <= 13) {
+                g_cutOffset = g_uiOver == 13 ? 0.0f : g_cutOffset + (g_uiOver == 12 ? 1.0f : -1.0f);
             } else if (g_uiOver == 10) {
+                g_cutOffset = 0;
                 g_tilt = 1.553f, g_yaw = 0, g_cutAuto = true;
                 PickCut();
             } else if (g_uiOver >= 100 && d >= 0 && static_cast<uint32_t>(g_uiOver - 100) < halls::g_dungeons[d].Beacons()) {
@@ -22342,8 +22372,8 @@ void DrawInner(uint8_t* client, void* w) {
     }
     if (!g_curRight) {
         // the name under the pointer
-        if (g_uiOver >= 4 && g_uiOver <= 10) {
-            const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut"};
+        if (g_uiOver >= 4 && g_uiOver <= 13) {
+            const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut", "Lower cut by 1 m", "Raise cut by 1 m", "Reset cut height"};
             DrawSolidRectAbs(w, g_curX - 138, viewport[1] + 152, 276, 30, 0xff15191au, 0.95f);
             DrawLabelAbs(g_curX - 138, viewport[1] + 152, 276, 30, tips[g_uiOver - 4], 0xffffffffu, 1, TextAlignH::Center, TextAlignV::Center);
         } else if (!g_uiOver && hoverName[0] && hoverY > viewport[1] + 196) {
