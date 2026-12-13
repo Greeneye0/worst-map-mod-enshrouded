@@ -180,6 +180,18 @@ int main(int argc, char** argv) {
     assert(!live_floor::LowerLight(padRoom,3516,1968,1004,y));
     assert(!live_floor::LowerLight(padRoom,3516,1968,1023,y));
     assert(!live_floor::LowerLight(padRoom,3490,1900,1009,y));
+    // Floor 3 trail from floor 4, a deep shaft, and blocked candidates.
+    Grid landing{3494,1960,1,1,{973,973},973,977};
+    Grid upperRoom{3494,1960,1,1,{979,979},977,983};
+    std::vector<const Grid*> levels{nullptr,&landing};
+    auto trail=[&](float focus,float x,float y,float z,float cost) {
+        return live_floor::LowerStep(17,focus,x,y,z,upperRoom,levels,[&](const Grid&){ return cost; });
+    };
+    assert(trail(979,3499,973.05f,1965,0));
+    assert(trail(995,3499,973.05f,1965,0));
+    assert(!trail(979,3522,973.05f,1969,0));
+    assert(!trail(979,3499,980,1965,0));
+    assert(!trail(979,3499,973,1965,5));
     assert(live_floor::PadHit(0.2f,-0.15f,0.1f));
     assert(!live_floor::PadHit(0,8,0));
     assert(!live_floor::PadHit(1,0,0));

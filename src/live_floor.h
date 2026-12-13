@@ -260,6 +260,18 @@ WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
     return {vx*slope,vz*slope,rise-farEdge*slope};
 }
 
+// A visible shaft can be deeper than the light and preview band.
+// Validate the offset footprint against lower walk grids before tracing.
+template<class Grid,class Score>
+bool LowerStep(int site,float focus,float x,float y,float z,const Grid& selected,
+               const std::vector<const Grid*>& others,Score score) {
+    if (y>=focus || Excluded(site,x,y,z)) return false;
+    if (spire_jump::Landing(site,x,y,z)) return true;
+    for (const auto* level:others)
+        if (level && level->lo<selected.lo && score(*level)<=3) return true;
+    return false;
+}
+
 template<class Grid>
 void RemoveSealed(Grid& grid, int site, int part, int fileLevel) {
     int low = 65535, high = -1;

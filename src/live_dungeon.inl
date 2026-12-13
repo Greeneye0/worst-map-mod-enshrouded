@@ -383,32 +383,43 @@ struct LiveDungeonMesh {
         out.Quad(point(-9, 0), point(0, 10), point(9, 0), point(0, 0));
         out.Quad(point(-3, 0), point(3, 0), point(3, -9), point(-3, -9));
     }
-    // A pad's own emissive effect can disappear at oblique cut angles.
-    // Mark the disk in world space, only through a clear opening.
-    void LowerPads(int site, const halls::DetailLevel& below, float focus, uint8_t* client) {
-        if (site < 0 || !client || !ui_mesh::Ready()) return;
-        const auto& dungeon = halls::g_dungeons[site];
+    // Trace from the rendered cut, not through the roof that was clipped
+    // away. The first solid must be at the projected marker's surface.
+    bool SurfaceVisible(P target,float focus,uint8_t* client,bool window=false) const {
+        if (!client) return false;
         const Lean lean = LeanNow();
         const float cx = -(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]);
         const float cy = -(v[4]*v[12]+v[5]*v[13]+v[6]*v[14]);
         const float cz = -(v[8]*v[12]+v[9]*v[13]+v[10]*v[14]);
         const float above = cy-focus-CutOver()-LeanAt(cx,cz);
+        const float dx=target.x-cx, dy=target.y-cy, dz=target.z-cz;
+        if (dy>=-0.5f) return false;
+        float start=live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz);
+        if (start>=1.0f) return false;
+        if (window && live_floor::spire_jump::Window::Inside(cx+dx*start,cz+dz*start)) {
+            const float below=(1027.0f-cy)/dy;
+            if (below>=1 || !live_floor::spire_jump::Window::Inside(cx+dx*below,cz+dz*below)) return false;
+            start=std::max(start,below);
+        }
+        const float end=1.0f-0.8f/dy;
+        const float a[3]={cx+dx*start,cy+dy*start,cz+dz*start};
+        const float b[3]={cx+dx*end,cy+dy*end,cz+dz*end};
+        float hit[3];
+        return LiveRay(client,a,b,hit) &&
+               live_floor::PadHit(hit[0]-target.x,hit[1]-target.y,hit[2]-target.z);
+    }
+    // A pad's own emissive effect can disappear at oblique cut angles.
+    // Mark the disk in world space, only through a clear opening.
+    void LowerPads(int site, const halls::DetailLevel& below, float focus, uint8_t* client) {
+        if (site < 0 || !client || !ui_mesh::Ready()) return;
+        const auto& dungeon = halls::g_dungeons[site];
         for (uint32_t i=0; i<dungeon.Pads(); ++i) {
             const auto& pad = halls::g_beacons[dungeon.firstBeacon+dungeon.Beacons()+i];
             if (!live_floor::VisibleBelow(focus,pad.y) || halls::LevelScore(below,pad.x,pad.y,pad.z)>3 ||
                 live_floor::Excluded(site,pad.x,pad.y,pad.z)) continue;
             halls::spin::Vtx q{};
             if (!Project({pad.x,pad.y,pad.z},q) || !out.Inside(q)) continue;
-            const float dx=pad.x-cx, dy=pad.y-cy, dz=pad.z-cz;
-            if (dy >= -0.5f) continue;
-            const float start=live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz);
-            if (start>=1.0f) continue;
-            const float end=1.0f-0.8f/dy;
-            const float a[3]={cx+dx*start,cy+dy*start,cz+dz*start};
-            const float b[3]={cx+dx*end,cy+dy*end,cz+dz*end};
-            float hit[3];
-            if (!LiveRay(client,a,b,hit) ||
-                !live_floor::PadHit(hit[0]-pad.x,hit[1]-pad.y,hit[2]-pad.z)) continue;
+            if (!SurfaceVisible({pad.x,pad.y,pad.z},focus,client)) continue;
             auto point = [&](int k, float radius) {
                 const float angle=k*0.26179939f;
                 return P{pad.x+radius*std::cos(angle),pad.y,pad.z+radius*std::sin(angle)};
@@ -426,7 +437,7 @@ struct LiveDungeonMesh {
         int remaining=400;
         for (size_t i=steps.size(); i-- && remaining>0;) {
             const auto &s=steps[i];
-            if (s.side>1 || alpha[i]<=0 || !visible(s.x,s.y,s.z)) continue;
+            if (s.side>1 || alpha[i]<=0) continue;
             const auto &a=i && steps[i-1].side<=1 ? steps[i-1] : s;
             const auto &b=i+1<steps.size() && steps[i+1].side<=1 ? steps[i+1] : s;
             const float len=std::hypot(b.x-a.x,b.z-a.z);
@@ -435,7 +446,7 @@ struct LiveDungeonMesh {
             const P foot{s.x-dz*off,s.y+0.05f,s.z+dx*off};
             halls::spin::Vtx q{},ahead{};
             if (!Project(foot,q) || !out.Inside(q) ||
-                !Project({foot.x+dx,foot.y,foot.z+dz},ahead)) continue;
+                !Project({foot.x+dx,foot.y,foot.z+dz},ahead) || !visible(s,foot)) continue;
             const float x=ahead.x-q.x,y=ahead.y-q.y,n=std::hypot(x,y);
             if (n<0.01f) continue;
             const float size=std::clamp(0.14f*std::fabs(p[0])*vp[2]/Depth(foot),3.0f,12.0f);

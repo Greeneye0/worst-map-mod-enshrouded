@@ -22131,7 +22131,17 @@ void DrawInner(uint8_t* client, void* w) {
     if (selected) {
         if (!g_lootSection.empty()) {
             halls::LoadSteps(g_lootSection);
-            mesh.Footprints(inRange);
+            int probes=96; // Newest on-screen lower steps first. Keep the selected trail independent.
+            mesh.Footprints([&](const halls::Step& step, LiveDungeonMesh::P foot) {
+                if (inRange(step.x,step.y,step.z)) return true;
+                if (probes<=0 || !floorBelow || g_cutMode!=1 ||
+                    std::fabs(foot.x-fx)>=g_range || std::fabs(foot.z-fz)>=g_range ||
+                    live_floor::Excluded(d,step.x,step.y,step.z)) return false;
+                if (!live_floor::LowerStep(d,viewY,foot.x,foot.y,foot.z,*selected,backgroundFloors,
+                    [&](const auto& level) { return halls::LevelScore(level,foot.x,step.y,foot.z); })) return false;
+                --probes;
+                return mesh.SurfaceVisible(foot,viewY,GameClientOf(client),spireWindow);
+            });
         }
         mesh.Passages(d,*selected);
     }
