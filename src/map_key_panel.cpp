@@ -19826,7 +19826,7 @@ void SetBright(bool on) {
 // Before this generation of the mod goes (a hot reload): the view off and the game's own near distance back. Left set,
 // the game's own camera would draw nothing nearer than the cut.
 void UnhookRawImport();
-void FillLights(bool on, float fx, float feetY, float fz);
+void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below = nullptr);
 void LightReach(uint8_t* uiClient, bool raise);
 void Features(uint8_t* uiClient, bool on);
 void SizeBias(bool on);
@@ -20948,7 +20948,7 @@ bool FillFloor(double x, double z, double reach, float top, float bottom, float 
 }
 bool g_fillInDungeon = false; // your character is in a dungeon (DrawInner)
 int g_fillByFloor = 1, g_fillSkipped = 0; // (dev op "live byfloor 0|1"; dev: lights left out last frame)
-void FillLights(bool on, float fx, float feetY, float fz) {
+void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below) {
     if (!g_fill) {
         if (!on) return;
         static uint64_t s_tried = 0;
@@ -21005,6 +21005,21 @@ void FillLights(bool on, float fx, float feetY, float fz) {
                 g_fill->position[count][2] = standZ;
                 ++count;
             }
+    // The visible storey below gets spare lights only, never displacing
+    // the selected floor. Keep the same world lattice as the primary pass.
+    if (byFloor && below && g_dist < 75.0f) {
+        const uint32_t limit = std::min<uint32_t>(kFillMax,count+9);
+        for (int i=-1; i<=1 && count<limit; ++i)
+            for (int j=-1; j<=1 && count<limit; ++j) {
+                const float x=float(cx+i*step), z=float(cz+j*step);
+                float ground;
+                if (!live_floor::LowerLight(*below,x,z,feetY,ground)) continue;
+                g_fill->position[count][0]=x;
+                g_fill->position[count][1]=ground+std::min(g_lightHeight,(feetY-ground)*0.5f);
+                g_fill->position[count][2]=z;
+                ++count;
+            }
+    }
     g_fill->red = 255.0f, g_fill->green = 244.0f, g_fill->blue = 225.0f;
     // Auto exposure brightens the small lit area against a dark background.
     // Ease down the fill at overview zoom while retaining the close-up light.
@@ -21896,7 +21911,7 @@ void DrawInner(uint8_t* client, void* w) {
     SizeBias(true);
     Features(client, true);
     LightReach(client, true);
-    FillLights(true, fx, viewY, fz);
+    FillLights(true, fx, viewY, fz, g_cutMode == 1 ? floorBelow : nullptr);
     if (g_capInfo > 0 && g_log) {
         --g_capInfo;
         // (the camera as the frame drew it: world = view's inverse; proj[0] and proj[5] are the picture's scales)
@@ -22061,6 +22076,8 @@ void DrawInner(uint8_t* client, void* w) {
             ++drawn;
         }
     }
+    if (floorBelow && g_cutMode == 1)
+        mesh.LowerPads(d,*floorBelow,viewY,GameClientOf(client));
     if (selected) mesh.Passages(d, *selected);
     // what this is, top middle
     {

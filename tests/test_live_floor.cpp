@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     uint32_t header[2]{};
     f.read(reinterpret_cast<char*>(header), sizeof header);
     assert(f && header[0]==0x31524c46);
-    Grid lower{}, stairs{};
+    Grid lower{}, stairs{}, padRoom{};
     unsigned checked=0, high=0;
     for (unsigned n=0; n<header[1]; ++n) {
         int a[7]{};
@@ -69,6 +69,7 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==17 && a[1]==2 && a[2]==1) padRoom=level;
         if (a[0]==17 && a[1]==3) {
             if (a[2]==0) lower=level;
             if (a[2]==1) stairs=level;
@@ -94,6 +95,15 @@ int main(int argc, char** argv) {
             if (ground-low>=62) ++high;
         }
     }
+    // Floor 7 at Y 1009 looks down to the paired pad on floor 6.
+    assert(live_floor::LowerLight(padRoom,3516,1968,1009,y) && y==1001);
+    assert(!live_floor::LowerLight(padRoom,3516,1968,1004,y));
+    assert(!live_floor::LowerLight(padRoom,3516,1968,1023,y));
+    assert(!live_floor::LowerLight(padRoom,3490,1900,1009,y));
+    assert(live_floor::PadHit(0.2f,-0.15f,0.1f));
+    assert(!live_floor::PadHit(0,8,0));
+    assert(!live_floor::PadHit(1,0,0));
+    assert(!live_floor::PadHit(0,-8,0));
     // Springlands Spire. A hit on floor 8 through a gap on floor 9.
     assert(live_floor::HeightAt(stairs,3519,1955,y) && y>=1035);
     assert(live_floor::HeightAt(lower,3507,1946,y) && y==1023);

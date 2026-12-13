@@ -60,6 +60,23 @@ inline bool VisibleBelow(float focusY, float ground) {
     return drop > 0 && drop <= 16.0f;
 }
 
+// Fill an exposed lower room only where the ordinary 4.5 m band stops.
+// Exact cell lookup avoids borrowing a neighbouring corridor across a wall.
+template<class Grid>
+bool LowerLight(const Grid& grid, float x, float z, float focus, float& y) {
+    const int i=int(std::floor((x-grid.x0)*0.5f)), j=int(std::floor((z-grid.z0)*0.5f));
+    if (i<0 || i>=grid.w || j<0 || j>=grid.h) return false;
+    const auto h=grid.span[2*(size_t(j)*grid.w+i)];
+    if (h==65535 || focus-h<=4.5f || !VisibleBelow(focus,float(h))) return false;
+    y=float(h);
+    return true;
+}
+
+// A pad marker requires the first terrain hit to be on its own surface.
+inline bool PadHit(float dx, float dy, float dz) {
+    return std::fabs(dy)<=0.55f && dx*dx+dz*dz<=0.75f*0.75f;
+}
+
 template<class Grid, class Stamp>
 void FrameCells(int site, const Grid& grid, float x, float z, int reach,
                 float focusY, bool below, Stamp stamp) {

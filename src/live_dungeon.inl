@@ -210,6 +210,43 @@ struct LiveDungeonMesh {
         out.Quad(point(-9, 0), point(0, 10), point(9, 0), point(0, 0));
         out.Quad(point(-3, 0), point(3, 0), point(3, -9), point(-3, -9));
     }
+    // A pad's own emissive effect can disappear at oblique cut angles.
+    // Mark the disk in world space, only through a clear opening.
+    void LowerPads(int site, const halls::DetailLevel& below, float focus, uint8_t* client) {
+        if (site < 0 || !client || !ui_mesh::Ready()) return;
+        const auto& dungeon = halls::g_dungeons[site];
+        const Lean lean = LeanNow();
+        const float cx = -(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]);
+        const float cy = -(v[4]*v[12]+v[5]*v[13]+v[6]*v[14]);
+        const float cz = -(v[8]*v[12]+v[9]*v[13]+v[10]*v[14]);
+        const float above = cy-focus-CutOver()-LeanAt(cx,cz);
+        for (uint32_t i=0; i<dungeon.Pads(); ++i) {
+            const auto& pad = halls::g_beacons[dungeon.firstBeacon+dungeon.Beacons()+i];
+            if (!live_floor::VisibleBelow(focus,pad.y) || halls::LevelScore(below,pad.x,pad.y,pad.z)>3 ||
+                live_floor::Excluded(site,pad.x,pad.y,pad.z)) continue;
+            halls::spin::Vtx q{};
+            if (!Project({pad.x,pad.y,pad.z},q) || !out.Inside(q)) continue;
+            const float dx=pad.x-cx, dy=pad.y-cy, dz=pad.z-cz;
+            if (dy >= -0.5f) continue;
+            const float start=live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz);
+            if (start>=1.0f) continue;
+            const float end=1.0f-0.8f/dy;
+            const float a[3]={cx+dx*start,cy+dy*start,cz+dz*start};
+            const float b[3]={cx+dx*end,cy+dy*end,cz+dz*end};
+            float hit[3];
+            if (!LiveRay(client,a,b,hit) ||
+                !live_floor::PadHit(hit[0]-pad.x,hit[1]-pad.y,hit[2]-pad.z)) continue;
+            auto point = [&](int k, float radius) {
+                const float angle=k*0.26179939f;
+                return P{pad.x+radius*std::cos(angle),pad.y,pad.z+radius*std::sin(angle)};
+            };
+            for (int k=0; k<24; ++k) {
+                Face(point(k,0.89f),point(k+1,0.89f),point(k+1,0.76f),point(k,0.76f),0xd4aa60ffu);
+                Face(point(k,0.76f),point(k+1,0.76f),point(k+1,0.16f),point(k,0.16f),0x428338ffu);
+            }
+        }
+        out.Flush();
+    }
     void Passages(int site, const halls::DetailLevel &floor) {
         if (site < 0 || !ui_mesh::Ready())
             return;
