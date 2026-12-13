@@ -483,6 +483,7 @@ void Flood(float px, float py, float pz, int half) {
 // ---- traps in the vaults and spires (data/traps.bin, tools/resources/make_traps.py): spike plates (4 x 4 m), fireball
 // launchers with the lane their balls roll down, electric and beam traps across a corridor, and trap rails
 struct Trap {
+    // Rail pad[1] and pad[2] hold a horizontal roller's half-length along X and Z in metres.
     uint8_t kind, pad[3]; // 1 spikes, 2 fireballs, 3 electric, 4 rail; pad[0] bit 0: a door a switch opens
     float x, y, z, ex, ez; // ex, ez: a lane's / beam's far end
 };
@@ -1218,6 +1219,32 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
         if (!visible(rod)) continue;
         float sx, sy;
         toScreen(rod.x, rod.z, sx, sy);
+        if (rod.pad[1] || rod.pad[2]) {
+            // The rod rises across the passage. Highlight its entire footprint
+            // while it is low, retaining the darker rail colour when raised.
+            const float dx = rod.pad[1], dz = rod.pad[2];
+            auto stripe = [&](float width, uint32_t colour) {
+                const float half = width * 0.5f;
+                if (!g_trapCellsOnGround) {
+                    const float hx = dx > 0 ? dx * ppm : half, hz = dz > 0 ? dz * ppm : half;
+                    rect(sx - hx, sy - hz, hx * 2, hz * 2, colour, 1.0f);
+                } else {
+                    // Follow the projected rail in tilted views.
+                    const int steps = std::min(64, std::max(1, static_cast<int>(std::ceil((dx + dz) * 3.0f * ppm / width))));
+                    for (int j = 0; j <= steps; ++j) {
+                        float x, y;
+                        const float f = 2.0f * j / steps - 1.0f;
+                        toScreen(rod.x + dx * f, rod.z + dz * f, x, y);
+                        rect(x - half, y - half, width, width, colour, 1.0f);
+                    }
+                }
+            };
+            const float width = std::max(4.0f, ppm);
+            stripe(width + 2.0f, 0xff130914u);
+            stripe(width, 0xff3939ffu);
+            stripe(std::max(1.0f, width * 0.32f), 0xffffffffu);
+            continue;
+        }
         if (!in(sx, sy, size + 2.0f)) continue;
         auto disc = [&](float d, uint32_t colour) {
             DrawAssetRectAbs(w, kCirclePrimitive, sx - d * 0.5f, sy - d * 0.5f, d, d, colour, 1.0f);

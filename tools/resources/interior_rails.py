@@ -150,11 +150,19 @@ def axis(p):
     return 0,0
 
 result = bytearray(result)
+# The live horizontal attachment reports its centre. Keep both half-spans
+# in the two unused rail bytes so the whole roller can light up together.
+spans_by_center = {tuple(np.float32((x,y,z))):(dx*r,dz*r) for x,y,z,dx,dz,r in rollers}
+assert len(spans_by_center)==len(rollers)
+assert spans_by_center[6680,745,1242.5]==(4,0)
+assert all(spans_by_center[x,745,1247]==(0,4) for x in (6675.5,6684.5))
 tracks = set()
 for j in range(n+len(records)):
     at = 8+j*24
     if result[at]!=4: continue
     p = struct.unpack_from('<3f',result,at+4)
+    if p in spans_by_center:
+        struct.pack_into('<BB',result,at+2,*spans_by_center[p])
     if p not in longs: continue
     dx,dz = axis(p)
     x,y,z = p
