@@ -849,6 +849,12 @@ const Row kTable[] = {
     // OpenPage: the notice's button that opens the web page in the browser
     {"Open Page", "Seite öffnen", "Ouvrir la page", "Apri pagina", "Abrir página", "Abrir página", "Otwórz stronę",
      "Открыть страницу", "Відкрити сторінку", "Sayfayı aç", "ページを開く", "페이지 열기", "打开页面", "開啟頁面", "เปิดหน้า"},
+    // MapShroud: Settings > World Map, under HD Map: how much Shroud the HD map and minimap show (0 to 100 %; the same
+    // value as Deshrouded's "Shroud on the map" while Deshrouded is on; IsaacOscar). The game's word for the Shroud, as
+    // Deshrouded's strings.h
+    {"Shroud on the Map", "Miasma auf der Karte", "Brume sur la carte", "Manto sulla mappa", "Velo en el mapa",
+     "Mortalha no mapa", "Mgła na mapie", "Пелена на карте", "Саван на мапі", "Haritada Pus", "マップ上のシュラウド",
+     "지도의 어둠의 장막", "地图上的瘴气", "地圖上的瘴氣", "ชราวด์บนแผนที่"},
 };
 // clang-format on
 

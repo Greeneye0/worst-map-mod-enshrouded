@@ -482,7 +482,7 @@ volatile bool g_dungeonFromPin = false, g_escToOverworld = false;
 volatile bool g_spinMouse = false, g_spinEsc = false, g_spinUp = false;
 volatile bool g_spinTurning = false; // a right-drag turns the view: the pointer hidden and held where the drag began
 volatile LONG g_spinWheel = 0;
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
 // The live view's mouse (dev prototype): while it is up the game's raw mouse input is taken (the game would turn its
 // camera, swing and block), its moves, buttons and wheel kept for the view; with the right button held the moves go
 // through to the game, whose own camera turn is the view's turn and tilt.
@@ -2358,7 +2358,7 @@ bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
 bool ModIconHeight(double* xyz);
 bool ModIconKeepOff(); // a chest: land beside it
 bool SpinView(); // the dungeon map's 3D view is up (halls::spin::g_on)
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
 namespace live_view {
 bool OpenFromMap(int floorNumber); // below: the map closed and the live view up on that storey (false: it cannot be)
 }
@@ -10024,6 +10024,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::LevelTint)) + 14.0f, // indented under Level Areas
         TextWidth(T(Str::LevelNumbers)) + 14.0f, // the same
         TextWidth(T(Str::HdMap)),
+        TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
         TextWidth(T(Str::VanillaWorldMap)),
@@ -10673,6 +10674,50 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
             SaveMinimapConfig();
             changed = true;
         }
+        ry += kRowH;
+    }
+
+    // Row A3f: Shroud on the Map, under HD Map: [-] [100%] [+] in steps of 5 % (the HD tiles' steps), 0 to 100 %. While
+    // Deshrouded is on this is its "Shroud on the map" value (hd_world.inl SetMapShroud), else the map's own
+    if (SetRowShown(secOpen, T(Str::MapShroud))) {
+        const bool usable = hdworld::Load() && hdworld::g_on.load() != 0;
+        const int shown = hdworld::MapShroudShown();
+        const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
+        const float plusX = ctrlRight - stepBtnW;
+        const float badgeX = plusX - gap - badgeW;
+        const float minusX = badgeX - gap - stepBtnW;
+        const float by = ry + (kRowH - stepBtnH) * 0.5f;
+        // (HD Map off: the whole row dimmed through the UI's own opacity, as the World Map's dimmed pins, and no button
+        // frames: it does nothing then. A label's own colour and alpha did not dim it: the user's screenshot, 2026-12-12)
+        const float dim = 1.0f;
+        void* dimCtx = nullptr;
+        if (!usable && g_pushUiOpacity && g_popUiOpacity && g_uiCtx) {
+            auto* uiGlobal = static_cast<uint8_t*>(g_uiCtx());
+            dimCtx = uiGlobal ? *reinterpret_cast<void**>(uiGlobal + 0x18) : nullptr;
+            if (dimCtx) g_pushUiOpacity(dimCtx, 0.42f);
+        }
+        DrawLabelAbs(sx + 26.0f, ry, minusX - (sx + 26.0f) - 10.0f, kRowH, T(Str::MapShroud),
+                     usable ? 0xffd6e6eeu : kOffText, 0.96f * dim, TextAlignH::Left, TextAlignV::Center);
+        const bool canLess = usable && shown > 0, canMore = usable && shown < 100;
+        const bool hovMinus = usable && isHov(minusX, by, stepBtnW, stepBtnH);
+        const bool hovPlus = usable && isHov(plusX, by, stepBtnW, stepBtnH);
+        if (usable) DrawKeyButtonAbs(widgetRaw, minusX, by, stepBtnW, stepBtnH, hovMinus, false);
+        DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f * dim,
+                     TextAlignH::Center, TextAlignV::Center);
+        char pct[8];
+        std::snprintf(pct, sizeof(pct), "%d%%", shown);
+        if (usable) DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
+        DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f * dim, TextAlignH::Center,
+                     TextAlignV::Center);
+        if (usable) DrawKeyButtonAbs(widgetRaw, plusX, by, stepBtnW, stepBtnH, hovPlus, false);
+        DrawLabelAbs(plusX, by, stepBtnW, stepBtnH, "+", canMore ? (hovPlus ? kActiveText : kText) : kOffText, 0.95f * dim,
+                     TextAlignH::Center, TextAlignV::Center);
+        if (clicked && ((hovMinus && canLess) || (hovPlus && canMore))) {
+            const int next = (shown / 5 * 5) + (hovPlus ? 5 : (shown % 5 ? 0 : -5));
+            if (hdworld::SetMapShroud(next)) SaveMinimapConfig();
+            changed = true;
+        }
+        if (dimCtx) g_popUiOpacity(dimCtx);
         ry += kRowH;
     }
 
@@ -14851,6 +14896,7 @@ void LoadMinimapConfig() {
     g_levelTintPct = std::max(10, std::min(80, g_levelTintPct));
     g_levelNumbers = GetPrivateProfileIntA("MinimapV2", "LevelNumbers", 1, cfg.c_str()) != 0;
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
+    hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -15129,6 +15175,11 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "LevelAreas", g_levelAreas ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelNumbers", g_levelNumbers ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "HdMap", hdworld::g_on.load() ? "1" : "0", cfg.c_str());
+    {
+        char share[8];
+        std::snprintf(share, sizeof(share), "%d", hdworld::g_ownMapShroud.load());
+        async_io::IniWrite("MinimapV2", "MapShroud", share, cfg.c_str());
+    }
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -16714,6 +16765,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     const float rootX = rootRect[0];
     const float rootY = rootRect[1];
     const float rootW = (rootRect[2] > 100.0f) ? rootRect[2] : 1920.0f;
+    hdworld::NoteUiRoot(rootW); // (the HD minimap's detail for real screen pixels)
     const float rootH = (rootRect[3] > 100.0f) ? rootRect[3] : 1080.0f;
 
     float frameSize = std::max(150.0f, std::min(kMinimapMaxSize, g_minimapSize));
@@ -18112,7 +18164,7 @@ void SafeRunHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocuse
     }
 }
 
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
 // dev (map op "live" on / off): the live-view mockup in the game itself. While playing, with the camera pulled far up
 // over you (Quick Deposit's dev camera op), the map's pins drawn over the world where they stand: the chests, the
 // dungeon's numbered return beacons and teleporters, and the game's own markers the filters show. Projected as GG's
@@ -21949,7 +22001,17 @@ bool SafeDrawInner(uint8_t* client, void* w) {
     }
 }
 // Its own HUD layer while playing (as chest_glow::DrawMarkers)
+bool g_photo = false; // dev: the view stays on behind the World Map (the HD map's base photo: the player never sees it)
 void Draw(uint8_t* client) {
+    if (g_photo && g_on && (!client || (client[0x1cd8] != 5 && client[0x1cd8] != 10))) g_on = false; // (the map or the Skills page was closed: never on screen)
+    if (client && (client[0x1cd8] == 5 || client[0x1cd8] == 10) && g_photo && g_on) { // no layer of its own, no keys: only the camera and what it needs
+        UiState();
+        g_client = client;
+        SetClientNear(GameClientOf(client), true);
+        SetClientFov(GameClientOf(client), true);
+        g_liveTick = GetTickCount64();
+        return;
+    }
     if (!client || client[0x1cd8] != 1) {
         if (g_on) ResetMouse();
         if (client) SetClientNear(GameClientOf(client), false), SetClientFov(GameClientOf(client), false);
@@ -21986,6 +22048,7 @@ void Draw(uint8_t* client) {
     g_endLayer(layer);
 }
 } // namespace live_view
+#include "base_photo.inl" // dev: the HD map's base photos
 #endif
 
 void DrawHudMinimapOverlay() {
@@ -22010,8 +22073,9 @@ void DrawHudMinimapOverlay() {
     {
         UMM_PERF(PerfGlowDraw);
         chest_glow::DrawMarkers(client); // GG's chests on screen, through walls
-#ifdef UMM_DEV_BRIDGE
-        live_view::Draw(client); // dev: the map's pins over the world (the live-view mockup)
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
+        live_view::Draw(client); // the map's pins over the world (dev live-view mockup; off unless a base photo is being taken)
+        base_photo::Tick(client); // the HD map's base photos, taken behind the open World Map
 #endif
     }
 
@@ -23264,6 +23328,7 @@ bool PlaceNameHidden(uint8_t* mapState, uint8_t* pin) {
 uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     UMM_COUNT(HcPin);
     if (!g_origDrawPin) return 0;
+    if (mapState) hdworld::NotePinView(static_cast<uint8_t*>(mapState)); // the HD ground goes where the pins went
     float moved[2] = {};
     bool nudged = false;
     {
@@ -23555,6 +23620,18 @@ void LogPlateNear(uint8_t* entry, const float* rect4) {
 bool CaptureOp(const char* value) {
     if (std::strncmp(value, "clean ", 6) == 0) live_view::g_clean = std::atoi(value + 6) != 0;
     else if (std::strcmp(value, "capinfo") == 0) live_view::g_capInfo = 1;
+    else if (std::strncmp(value, "photo ", 6) == 0) live_view::g_photo = std::atoi(value + 6) != 0; // dev: "photo 1": the view stays on behind the open map
+    else if (std::strncmp(value, "basephoto auto ", 15) == 0) base_photo::g_auto = std::atoi(value + 15); // dev: base photos on their own (base_photo.inl)
+    else if (std::strncmp(value, "basephoto testclose ", 20) == 0) base_photo::g_testClose = std::atoi(value + 20);
+    else if (std::strncmp(value, "basephoto noon ", 15) == 0) base_photo::g_noon = std::atoi(value + 15); // dev: noon on this client for the shot
+    else if (std::strncmp(value, "basephoto sweep ", 16) == 0) base_photo::g_sweep = std::atoi(value + 16); // dev: photos of removed bases taken off
+    else if (std::strcmp(value, "basephoto now") == 0) base_photo::g_force = 1; // dev: one now, whatever the hour (the map must be open, the player in a base)
+    else if (std::strcmp(value, "grab probe") == 0) vein_surface::grab::g_ask = 1; // dev: what the copy-back depends on, to the log (reads only)
+    else if (std::strncmp(value, "grab ", 5) == 0) { // dev: "grab <w> <h>": the middle of the scene colour copied back once (hd_grab.inl)
+        int gw = 256, gh = 256;
+        std::sscanf(value + 5, "%d %d", &gw, &gh);
+        vein_surface::grab::g_askW = gw, vein_surface::grab::g_askH = gh, vein_surface::grab::g_ask = 2;
+    }
     else if (std::strncmp(value, "keyscroll ", 10) == 0) g_mapKeyScroll = static_cast<float>(std::atof(value + 10)); // dev: the Map Key list's scroll
     else if (std::strncmp(value, "hdworld ", 8) == 0) hdworld::g_on = std::atoi(value + 8); // dev: the HD world map on the World Map
     else if (std::strncmp(value, "hdsub ", 6) == 0) hdworld::g_subLayer = std::atoi(value + 6); // dev: its sub-layer in the map layer
@@ -23616,7 +23693,12 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
     const bool worldMap = MapScreen(client[0x1cd8]);
     const bool hud = client[0x1cd8] == 1;
     const bool status = std::strcmp(action, "status") == 0;
+#ifdef UMM_DEV_BRIDGE
+    const bool devLive = std::strcmp(action, "live") == 0 && std::strncmp(value, "basephoto ", 10) == 0; // (the base photo also runs behind the Skills page)
+    if (!status && !worldMap && !hud && !devLive) return -2;
+#else
     if (!status && !worldMap && !hud) return -2;
+#endif
     bool changed = false;
     const int mode = std::strcmp(value, "explored") == 0 ? 0 : std::strcmp(value, "hybrid") == 0 ? 1 : std::strcmp(value, "reveal_all") == 0 ? 2 : -1;
     if (status) {}
@@ -24583,8 +24665,9 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     hall_pan::Install();
     vein_sight::InstallZoneHook();
     vein_surface::Install();
-#ifdef UMM_DEV_BRIDGE
-    live_view::HookCamera(); // dev: the live view's camera (hooks go in while the mod starts)
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+    live_view::HookCamera(); // the live view's camera, dev live view and base photos (the loader takes hooks only while a mod
+    // starts: asked later, the first release test took no photo, 2026-12-12). Passes through unless a photo runs
 #endif
     map_shader::Install();
     // The hovered marker's name (Map Key > Region > Hide drops it for hidden markers); 14 bytes: mov [rsp+10h], rbx;

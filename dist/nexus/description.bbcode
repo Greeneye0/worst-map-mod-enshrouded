@@ -22,7 +22,7 @@
 [*][b]G G: what's nearby glows[/b]: press G twice and the chests, notes and bosses near you glow through walls and floors, and the ore you track is outlined on screen.[/*]
 [*][b]A Map Key & Filters panel[/b] built from the game's own UI art: an icon, a count and an ON/OFF switch for every marker type, whole categories at a click, filters for your custom pins, and padlocks that keep a filter as you set it.[/*]
 [*][b]A Map Desk[/b]: the World Map on a painted cartographer's desk with a lantern and a 3D compass that swings as you drag the map.[/*]
-[*][b]HD Map[/b] (optional add-on): the World Map and the minimap as a photo of Embervale taken from straight above. The pictures are a separate download: [url=https://www.nexusmods.com/enshrouded/mods/515]HD Map and Mini Map - The Worst Addon[/url]. Switch it on under Settings > World Map > HD Map.[/*]
+[*][b]HD Map[/b] (optional add-on): the World Map and the minimap as a photo of Embervale taken from straight above. The pictures are a separate download: [url=https://www.nexusmods.com/enshrouded/mods/515]HD Map and Mini Map - The Worst Addon[/url]. Switch it on under Settings > World Map > HD Map. Shroud on the Map, just under it, sets how much of the Shroud it shows, from none to all of it.[/*]
 [*][b]Two more zoom steps out[/b] on the world map, and [b]Page Up / Page Down[/b] (or numpad + and -) to zoom a step at a time.[/*]
 [*][b]Find on the map[/b]: press [b]Shift+F[/b], type a name or a kind of place, and the map moves to show it.[/*]
 [*][b]Fog and pin modes[/b]: the game's own fog, a light fog over a fully drawn map, or no fog; and pins only where you've been, grayed out in unexplored land, or all of them.[/*]
@@ -299,6 +299,19 @@ They all run on the Greeneye Loader, so they install side by side.
 
 The last 10 versions, newest first.
 
+[b]1.3.69[/b]
+[list]
+[*]HD Map: a new setting, Shroud on the Map (Settings > World Map, under HD Map), sets how much of the Shroud the HD World Map and minimap show, from 0 to 100% (100%, all of it, by default). With [url=https://www.nexusmods.com/enshrouded/mods/518]Deshrouded[/url] 1.0.3 switched on it shows and changes Deshrouded's "Shroud on the map" value, so either menu moves the same setting. Suggested by IsaacOscar.[/*]
+[*]HD Map: changing how much Shroud it shows, or reaching a new Flame level, no longer flashes the game's plain map while the new pictures are painted; the old ones stay until then.[/*]
+[*]HD Map: the Shroud now also covers the narrow seams and pockets between and inside Shroud areas, and reaches a little past their edges as it does in the game, so lava there no longer shows through as red streaks.[/*]
+[*]HD Map: sharper on high-resolution screens such as 4K. The map picked the picture detail by the game's interface scale instead of the screen's real pixels, so a 4K screen got half the detail the pictures have. It now goes by real pixels. Reported by IsaacOscar.[/*]
+[*]HD Map: your own bases now show on it as they are. When you open the World Map while standing in one of your bases, the mod photographs that base from straight above and lays the photo over the add-on's picture. The camera moves behind the open map, so you never see it, and the photo is lit as at noon on your screen only (the time of day isn't changed for anyone). Opened again in a base, the photo is renewed every 10 minutes for what you built since. A base you remove is taken off the map. The photos are kept in greeneye\unlock-map-markers\hdpatches.bin.[/*]
+[*]HD Map: ready for the sharper add-on pictures (HD Map add-on 1.1.0, 4 pixels a meter): more of them are kept on hand, so zooming back and forth stays sharp.[/*]
+[*]HD Map: the Shroud's edges are soft now, as in the game, instead of a hard stepped line.[/*]
+[*]HD Map: zooming is smoother. New detail fades in over the coarser picture instead of snapping in all at once, and a renewed picture fades in without a blurry moment first.[/*]
+[*]HD Map: the pins no longer swim over the picture by a few pixels while you zoom.[/*]
+[/list]
+
 [b]1.3.68[/b]
 [list]
 [*]HD Map: with [url=https://www.nexusmods.com/enshrouded/mods/518]Deshrouded[/url] 1.0.2 on, the World Map and minimap show as much Shroud as its new "Shroud on the map" slider asks (none by default, as before).[/*]
@@ -357,24 +370,7 @@ Reported bugs fixed:
 [*]A map icon the game no longer has is now left out instead of crashing the game.[/*]
 [/list]Also: works with the Enshrouded hotfix of December 3, 2026.
 
-[b]1.3.59[/b]
-[list]
-[*]Updated for the game's December 1 patch.[/*]
-[*]Dungeon maps for over 100 more places: caves, temples, crypts and other dungeons, and the floating islands of Cinder's Cradle.[/*]
-[*]Dungeon maps are drawn in full detail from above, with their water, and the parts you haven't explored stay under fog (it follows your Fog setting; not yet in Hollow Halls).[/*]
-[*]3D dungeon view (feature preview, in progress): the 3D button beside Overworld Map turns the dungeon into a model you can spin. Left drag or W A S D moves it, right drag turns and tilts it, the mouse wheel zooms, C centers it on you, Reset View puts it back, and 2D or Esc returns to the flat map. Mouse and keyboard only for now.[/*]
-[*]Dungeon floors follow the rooms you walk through, with one running number (Floor 3 / 7), and a player on another floor gets a mark.[/*]
-[*]Share Custom Pins (Settings > Look, on by default): the custom pins you place show on the maps of other players who have the mod, and theirs on yours.[/*]
-[*]Chests on Dungeon Maps (Settings > World Map, Show by default): Hide keeps chests off the dungeon maps.[/*]
-[*]"Dungeon Map" in a dungeon pin's click menu opens that dungeon's map. With Hollow Halls Progression it sits above the Return Beacon list.[/*]
-[*]Pins you place on a dungeon map stay on that map and floor.[/*]
-[*]An Ancient Vault's entrance tower opens its own vault's map, and a vault's map is subtitled with its region ("Springlands Dungeon").[/*]
-[*]A chest or creature you pick in Find shows on the map even when chests or creatures are hidden there, until your next pick.[/*]
-[*]With Embervale Teleport, a teleport to a Return Beacon pin lands you beside the beacon instead of inside it.[/*]
-[*]After the December 1 patch, opening the World Map could crash the game, pins sat off the terrain, your own arrow showed twice on the minimap, and the minimap blinked while G G was lit. All fixed.[/*]
-[*]Typing g, [b][[/b] or [b]][/b] in the chat no longer switches G G or zooms the minimap.[/*]
-[*]Comes with Greeneye Loader 1.2.5: installs with Vortex (Enshrouded extension 0.4.1 or newer) and runs on Linux (Steam Deck, Proton) as dinput8.dll: see greeneye\linux\LINUX.txt. Nothing changes on Windows.[/*]
-[/list]Reported bugs fixed:
+Reported bugs fixed:
 [list]
 [*]Holding Ctrl to dodge and pressing D while playing: the game never got the D. Ctrl+D now only works on the map. Reported by poiuytre52 and Celphia26.[/*]
 [/list]

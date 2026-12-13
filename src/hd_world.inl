@@ -12,8 +12,12 @@
 // Off unless the dev op "live hdworld 1" turns it on; no files, no drawing.
 namespace hdworld {
 constexpr int kTilePx = 256, kMaxLods = 12, kWorld = 10240;
-constexpr size_t kMaxTiles = 220; // ~58 MiB of pixels kept
-constexpr int kMaxOnScreen = 48;  // tiles of the chosen detail (the GPU pool's 192 images are shared)
+// ~144 MiB of pixels kept: two or three detail levels of a 4K screen (160 tiles each), so zooming back and forth finds them
+// ready (220 held barely one level of the 4 px/m pack: the same spot went blurry on every zoom, the user, 2026-12-12)
+constexpr size_t kMaxTiles = 576;
+constexpr int kWorkers = 4; // tiles decoded and painted side by side (one alone took ~2 s to sharpen a screen)
+constexpr int kMaxOnScreen = 160; // tiles of the chosen detail (the GPU pool's 384 images are shared; 160 = a 4K screen at a
+                                   // picture pixel for a screen pixel, coarser past it)
 
 struct LodInfo {
     uint32_t n = 0, across = 0;
@@ -23,7 +27,17 @@ struct Tile {
     uint64_t imageKey = 0;
     uint64_t lastUse = 0;
     std::vector<uint32_t> rgba;
+    // A tile painted again (a new base photo): the picture it replaces. That one stays on screen until the new one is on
+    // the GPU, then the new one fades in over it (the user, 2026-12-12: "the map reload still feels rough": the tile fell
+    // back to a blurry coarser one while its new picture was uploaded, then snapped sharp). UI thread only once set.
+    std::shared_ptr<Tile> prev;
+    uint64_t fadeStart = 0;
+    // When it was first drawn at the detail chosen for the view: it fades in over the coarser stand-in it replaces (the
+    // user, 2026-12-12, zooming: the whole map snapped sharp at once a moment after the zoom stopped). UI thread only.
+    uint64_t firstShown = 0;
 };
+constexpr uint64_t kFadeMs = 600;
+constexpr uint64_t kSharpenMs = 300; // a tile's fade in over the blurrier stand-in it replaces
 int g_lods = 0;
 LodInfo g_lod[kMaxLods];
 std::string g_pakPath;
@@ -31,6 +45,7 @@ std::string g_pakPath;
 std::vector<uint8_t> g_runs;                // {u16 count, u8 level} runs, no run crosses a row
 std::vector<uint32_t> g_rowAt;              // per row (z ascending): its first run's byte offset
 std::vector<float> g_cloudRgb, g_cloudLum;  // the cloud texture: colour, and brightness as deviations
+float g_cloudMean[3] = {};                  // its average colour (the cloud seen from far, finer than a pixel)
 uint64_t g_dataKey = 0;
 bool g_tried = false, g_ready = false;
 std::atomic<int> g_on{0}, g_flameForce{-1}, g_subLayer{0x81};
@@ -40,7 +55,15 @@ std::mutex g_lock;
 std::unordered_map<uint64_t, std::shared_ptr<Tile>> g_tiles;
 std::vector<uint64_t> g_queue;
 std::set<uint64_t> g_queued, g_failed;
-bool g_worker = false;
+int g_workers = 0; // running Worker threads (g_lock)
+void Worker();
+// More workers for a longer queue, up to kWorkers. Under g_lock.
+void StartWorkers() {
+    while (g_workers < kWorkers && g_workers < static_cast<int>(g_queue.size())) {
+        ++g_workers;
+        std::thread(Worker).detach();
+    }
+}
 
 // strength: the Shroud's share in 5% steps, 20 = all of it (Deshrouded's map slider, below)
 uint64_t Pack(int k, int tx, int ty, int flame, int strength) {
@@ -139,6 +162,11 @@ bool Load() {
                 for (int c = 0; c < 3; ++c) g_cloudRgb[i * 3 + c] = t[i * 3 + c];
                 g_cloudLum[i] = l, sum += l, sq += static_cast<double>(l) * l;
             }
+            for (int c = 0; c < 3; ++c) {
+                double s = 0;
+                for (int i = 0; i < 256 * 256; ++i) s += g_cloudRgb[i * 3 + c];
+                g_cloudMean[c] = static_cast<float>(s / 65536.0);
+            }
             const float mean = static_cast<float>(sum / 65536.0);
             const float dev = static_cast<float>(std::sqrt(std::max(1e-6, sq / 65536.0 - (sum / 65536.0) * (sum / 65536.0))));
             for (float& l : g_cloudLum) l = (l - mean) / dev;
@@ -149,7 +177,8 @@ bool Load() {
         g_lods = 0;
         return false;
     }
-    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size();
+    // (the trailing constant: how the Shroud is painted from the data; a new one, new GPU pictures after a hot reload)
+    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0002ull;
     g_ready = true;
     if (g_log) g_log("HD world: %d detail levels, %llu pictures, %.1f MiB; zones %.1f MiB", g_lods, static_cast<unsigned long long>(tiles),
                      size.QuadPart / 1048576.0, g_runs.size() / 1048576.0);
@@ -184,12 +213,19 @@ ptrdiff_t FlameOffset() {
 // then a byte that is 1 while it is on. No block, another magic or 0: off. Looked at once a second. Byte 12 (Deshrouded
 // 1.0.2+, its "Shroud on the map" slider, 0..100; older ones leave it 0) is how much Shroud the HD map still shows then:
 // 0 none, else the Shroud painted at that share (IsaacOscar's Nexus bug report, 2026-12-12).
+// The map's own "Shroud on the Map" (Settings, under HD Map; MinimapV2 MapShroud, 0..100, 100 = all of it, the default)
+// applies while Deshrouded is off or not installed. While Deshrouded is on, its slider's value applies, and the map's
+// row shows and changes that one: the map writes a request into the block (byte 13 = the value, byte 14 = a counter
+// that goes up with each request), Deshrouded 1.0.3+ takes it into its settings and its ini and publishes it in byte 12.
+// So both menus move the same value (the user, 2026-12-12: "let's do both places").
 constexpr int kNoShroud = 0xfe; // the "Flame level" of tiles painted without Shroud (a tile's key holds the level)
 constexpr int kFullShroud = 20; // ShroudStrength(): 5% steps
 int g_deshroudedMap = 0;        // byte 12 while on
+std::atomic<int> g_ownMapShroud{100}; // the map's own value, while Deshrouded is off
+uint8_t* g_deshroudedView = nullptr;  // the block, writable (null: none, or Deshrouded made it read-only)
 bool DeshroudedOn() {
     static HANDLE s_map = nullptr;
-    static const uint8_t* s_view = nullptr;
+    static uint8_t* s_view = nullptr;
     static ULONGLONG s_next = 0;
     static bool s_on = false;
     const ULONGLONG now = GetTickCount64();
@@ -198,8 +234,8 @@ bool DeshroudedOn() {
     if (!s_view) {
         wchar_t name[64];
         swprintf_s(name, L"Local\\GreeneyeDeshrouded-%lu", GetCurrentProcessId());
-        s_map = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
-        if (s_map) s_view = static_cast<const uint8_t*>(MapViewOfFile(s_map, FILE_MAP_READ, 0, 0, 16));
+        s_map = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
+        if (s_map) s_view = static_cast<uint8_t*>(MapViewOfFile(s_map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 16));
         if (s_map && !s_view) CloseHandle(s_map), s_map = nullptr;
     }
     bool on = false;
@@ -215,18 +251,37 @@ bool DeshroudedOn() {
             s_view = nullptr, s_map = nullptr;
         }
     }
-    if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map draws %s", on ? "on" : "off", on ? "the Shroud at its map share" : "the Shroud");
+    g_deshroudedView = s_view;
+    if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map draws %s", on ? "on" : "off", on ? "the Shroud at its map share" : "the Shroud at the map's own share");
     return s_on = on;
 }
-// The Shroud's share on the HD map, 0..kFullShroud: all of it unless Deshrouded is on, then its map slider
+// The "Shroud on the Map" value in effect, 0..100: Deshrouded's while it is on, else the map's own
+int MapShroudShown() { return DeshroudedOn() ? g_deshroudedMap : g_ownMapShroud.load(); }
+// The Settings row changed it: Deshrouded's value while it is on (a request it takes within a frame), else the map's
+// own (the caller saves the ini). Returns true when the map's own value changed.
+bool SetMapShroud(int pct) {
+    pct = std::clamp(pct, 0, 100);
+    if (DeshroudedOn() && g_deshroudedView) {
+        g_deshroudedView[13] = static_cast<uint8_t>(pct);
+        uint8_t counter = static_cast<uint8_t>(g_deshroudedView[14] + 1);
+        if (!counter) counter = 1; // (0: no request yet)
+        g_deshroudedView[14] = counter;
+        g_deshroudedMap = pct; // shown at once; Deshrouded publishes it in byte 12
+        if (g_log) g_log("HD world: asked Deshrouded for map Shroud %d%%", pct);
+        return false;
+    }
+    g_ownMapShroud = pct;
+    return true;
+}
+// The Shroud's share on the HD map, 0..kFullShroud
 int ShroudStrength() {
-    if (g_flameForce.load() >= 0 || !DeshroudedOn()) return kFullShroud;
-    return std::clamp((g_deshroudedMap + 2) / 5, 0, kFullShroud);
+    if (g_flameForce.load() >= 0) return kFullShroud;
+    return std::clamp((MapShroudShown() + 2) / 5, 0, kFullShroud);
 }
 int FlameLevel() {
     const int forced = g_flameForce.load();
     if (forced >= 0) return forced;
-    if (DeshroudedOn() && ShroudStrength() == 0) return kNoShroud;
+    if (ShroudStrength() == 0) return kNoShroud;
     uint8_t* client = GetUiClient();
     uint16_t level = 0;
     const ptrdiff_t d = FlameOffset();
@@ -235,7 +290,65 @@ int FlameLevel() {
 }
 
 // One row of the zone levels, columns [xa, xb), into out[0 ..)
+// The zones grown by kGrowMetres (a 2 m grid, kGrid across): the game's Shroud reaches past the edges of its FogZone map
+// data, and the data leaves seams and pockets a few dozen metres wide between and inside zones that are Shroud in the
+// game (the player's Shroud timer runs there; the user's recording at X 4390 Z 1369, 2026-12-12). Unpainted, the photo's
+// lava showed through as red threads inside the grey Shroud. A metre with no zone takes this grid's level: the lowest
+// zone level within kGrowMetres (0: none), so a seam between a passable and a deadly zone stays passable.
+constexpr int kGridM = 2, kGrid = kWorld / kGridM, kGrowCells = 8; // 16 m
+std::vector<uint8_t> g_grown;
+void BuildGrown() {
+    // each cell: the lowest zone level among its metres (0 = none), then the lowest non-zero level in a square
+    // (2 * kGrowCells + 1) cells wide, as two sliding passes (rows, then columns)
+    std::vector<uint8_t> cell(static_cast<size_t>(kGrid) * kGrid, 0);
+    std::vector<uint8_t> row(kWorld);
+    for (int z = 0; z < kWorld; ++z) {
+        const uint8_t* r = g_runs.data() + g_rowAt[z];
+        for (int x = 0; x < kWorld;) {
+            uint16_t c = 0;
+            std::memcpy(&c, r, 2);
+            std::memset(row.data() + x, r[2], std::min<int>(c, kWorld - x));
+            x += c, r += 3;
+            if (!c) break;
+        }
+        uint8_t* out = cell.data() + static_cast<size_t>(z / kGridM) * kGrid;
+        for (int x = 0; x < kWorld; ++x) {
+            const uint8_t l = row[x];
+            uint8_t& o = out[x / kGridM];
+            if (l && (!o || l < o)) o = l;
+        }
+    }
+    auto key = [](uint8_t l) { return l ? l : uint8_t(255); }; // (the lowest non-zero: 0 counts as above every level)
+    std::vector<uint8_t> pass(cell.size());
+    std::vector<uint8_t> line(kGrid);
+    for (int pass2 = 0; pass2 < 2; ++pass2) {
+        const std::vector<uint8_t>& from = pass2 ? pass : cell;
+        std::vector<uint8_t>& to = pass2 ? g_grown : pass;
+        to.assign(cell.size(), 0);
+        for (int a = 0; a < kGrid; ++a) {
+            for (int b = 0; b < kGrid; ++b)
+                line[b] = key(pass2 ? from[static_cast<size_t>(b) * kGrid + a] : from[static_cast<size_t>(a) * kGrid + b]);
+            // sliding minimum over [b - kGrowCells, b + kGrowCells] (a deque of rising values)
+            int dq[kGrid], head = 0, tail = 0;
+            for (int b = 0; b < kGrid + kGrowCells; ++b) {
+                if (b < kGrid) {
+                    while (tail > head && line[dq[tail - 1]] >= line[b]) --tail;
+                    dq[tail++] = b;
+                }
+                const int c = b - kGrowCells;
+                if (c < 0) continue;
+                while (dq[head] < c - kGrowCells) ++head;
+                const uint8_t v = line[dq[head]] == 255 ? 0 : line[dq[head]];
+                (pass2 ? to[static_cast<size_t>(c) * kGrid + a] : to[static_cast<size_t>(a) * kGrid + c]) = v;
+            }
+        }
+    }
+    if (g_log) g_log("HD world: Shroud zones grown by %d m (seams and pockets filled)", kGrowCells * kGridM);
+}
+
 void ZoneRow(int z, int xa, int xb, uint8_t* out) {
+    static std::once_flag s_grown;
+    std::call_once(s_grown, BuildGrown);
     z = std::clamp(z, 0, kWorld - 1);
     const uint8_t* r = g_runs.data() + g_rowAt[z];
     int x = 0;
@@ -246,6 +359,10 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out) {
         if (b > a) std::memset(out + (a - xa), r[2], static_cast<size_t>(b - a));
         x += c, r += 3;
     }
+    if (g_grown.empty()) return;
+    const uint8_t* g = g_grown.data() + static_cast<size_t>(z / kGridM) * kGrid;
+    for (int x = xa; x < xb; ++x)
+        if (!out[x - xa]) out[x - xa] = g[x / kGridM];
 }
 
 inline void CloudAt(float u, float v, float* rgb) { // the cloud texture, repeating, smoothed
@@ -268,39 +385,57 @@ inline float LumAt(float u, float v) {
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
 void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength) {
-    if (flame == kNoShroud || strength <= 0) return; // Deshrouded is on, its map slider at 0
+    if (flame == kNoShroud || strength <= 0) return; // "Shroud on the Map" at 0
     const float share = std::min(strength, kFullShroud) / static_cast<float>(kFullShroud);
     const float ppm = static_cast<float>(g_lod[k].n) / kWorld, tileMetres = kTilePx / ppm;
     const float west = tx * tileMetres, north = (ty + 1) * tileMetres;
-    const int xa = std::clamp(static_cast<int>(west) - 2, 0, kWorld - 1), xb = std::clamp(static_cast<int>(west + tileMetres) + 3, xa + 1, kWorld);
-    std::vector<uint8_t> rows[2] = {std::vector<uint8_t>(static_cast<size_t>(xb - xa)), std::vector<uint8_t>(static_cast<size_t>(xb - xa))};
-    int have[2] = {INT_MIN, INT_MIN};
-    auto row = [&](int z, int keep) -> const uint8_t* { // the row at z, not overwriting the one holding `keep`
-        if (have[0] == z) return rows[0].data();
-        if (have[1] == z) return rows[1].data();
-        const int slot = have[0] == keep ? 1 : 0;
-        ZoneRow(z, xa, xb, rows[slot].data());
-        have[slot] = z;
-        return rows[slot].data();
+    // The zones fade in and out over the ground around each pixel: a box of +-R metres (at least 8 m, at least a pixel)
+    // averaged from a small mask of the tile and its margin, in cells of cs metres (1 m close up, about half a pixel far
+    // out). A point sample made a 1 m step at the zone edge, a hard line at 4 px a metre (the user, 2026-12-12); the box
+    // also keeps far detail levels from flickering at the edges while zooming (it replaces the sub x sub average).
+    const float mpp = 1.0f / ppm; // metres a pixel
+    const int cs = std::max(1, static_cast<int>(mpp * 0.5f));
+    const float R = std::max(8.0f, mpp);
+    const int mx0 = static_cast<int>(std::floor(west - R)) - cs, mz0 = static_cast<int>(std::ceil(north + R)) + cs; // west edge, north edge
+    const int W = static_cast<int>(std::ceil((tileMetres + 2 * R) / cs)) + 3, H = W;
+    const int xa = std::clamp(mx0, 0, kWorld - 1), xb = std::clamp(mx0 + W * cs, xa + 1, kWorld);
+    std::vector<uint8_t> zrow(static_cast<size_t>(xb - xa));
+    std::vector<uint32_t> sumM(static_cast<size_t>(W + 1) * (H + 1), 0), sumD(sumM.size(), 0); // integral images
+    for (int r = 0; r < H; ++r) {
+        ZoneRow(std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1), xa, xb, zrow.data());
+        uint32_t rm = 0, rd = 0;
+        for (int c = 0; c < W; ++c) {
+            const uint8_t l = zrow[std::clamp(mx0 + c * cs + cs / 2, xa, xb - 1) - xa];
+            rm += l ? 1u : 0u, rd += l > flame ? 1u : 0u;
+            const size_t at = static_cast<size_t>(r + 1) * (W + 1) + c + 1, up = static_cast<size_t>(r) * (W + 1) + c + 1;
+            sumM[at] = sumM[up] + rm, sumD[at] = sumD[up] + rd;
+        }
+    }
+    auto box = [&](const std::vector<uint32_t>& t, int c0, int r0, int c1, int r1) { // cells [c0,c1) x [r0,r1)
+        return static_cast<float>(t[static_cast<size_t>(r1) * (W + 1) + c1] + t[static_cast<size_t>(r0) * (W + 1) + c0] -
+                                  t[static_cast<size_t>(r0) * (W + 1) + c1] - t[static_cast<size_t>(r1) * (W + 1) + c0]);
     };
+    // The cloud's detail finer than about two pixels is left out (its average instead): point samples gave each detail
+    // level its own billow pattern, which seemed to crawl while zooming (the user, 2026-12-12).
+    auto keep = [&](float texelMetres) { return std::clamp(texelMetres / mpp - 1.0f, 0.0f, 1.0f); }; // 1 from 2 px a texel, 0 at 1
+    const float wBase = keep(10.0f), wMid = keep(10.0f / 6.0f), wFine = keep(10.0f / 13.0f);
     for (int v = 0; v < kTilePx; ++v) {
-        const float z = north - (v + 0.5f) / ppm, zf = z - 0.5f;
-        const int z0 = static_cast<int>(std::floor(zf));
-        const float fz = zf - z0;
-        const uint8_t* rowA = row(z0, z0 + 1);
-        const uint8_t* rowB = row(z0 + 1, z0);
+        const float z = north - (v + 0.5f) / ppm;
+        const int r0 = std::clamp(static_cast<int>(std::floor((mz0 - (z + R)) / cs)), 0, H - 1);
+        const int r1 = std::clamp(static_cast<int>(std::floor((mz0 - (z - R)) / cs)) + 1, r0 + 1, H);
         for (int u = 0; u < kTilePx; ++u) {
             uint32_t& px = rgba[static_cast<size_t>(v) * kTilePx + u];
             const uint32_t alpha = px >> 24;
             if (!alpha) continue;
-            const float x = west + (u + 0.5f) / ppm, xf = x - 0.5f;
-            const int x0 = std::clamp(static_cast<int>(std::floor(xf)), xa, xb - 1), x1 = std::min(x0 + 1, xb - 1);
-            const float fx = std::clamp(xf - std::floor(xf), 0.0f, 1.0f);
-            const uint8_t l00 = rowA[x0 - xa], l10 = rowA[x1 - xa], l01 = rowB[x0 - xa], l11 = rowB[x1 - xa];
-            if (!(l00 | l10 | l01 | l11)) continue;
-            const float w00 = (1 - fx) * (1 - fz), w10 = fx * (1 - fz), w01 = (1 - fx) * fz, w11 = fx * fz;
-            const float m = (l00 ? w00 : 0) + (l10 ? w10 : 0) + (l01 ? w01 : 0) + (l11 ? w11 : 0);
-            const float dead = (l00 > flame ? w00 : 0) + (l10 > flame ? w10 : 0) + (l01 > flame ? w01 : 0) + (l11 > flame ? w11 : 0);
+            const float x = west + (u + 0.5f) / ppm;
+            const int k0 = std::clamp(static_cast<int>(std::floor((x - R - mx0) / cs)), 0, W - 1);
+            const int k1 = std::clamp(static_cast<int>(std::floor((x + R - mx0) / cs)) + 1, k0 + 1, W);
+            const float n = static_cast<float>((k1 - k0) * (r1 - r0));
+            float m = box(sumM, k0, r0, k1, r1) / n;
+            if (m <= 0) continue;
+            float dead = box(sumD, k0, r0, k1, r1) / n;
+            const float ms = m * m * (3 - 2 * m); // (smoothstep: soft at both ends of the fade; deadly keeps its share)
+            dead *= ms / m, m = ms;
             float r = static_cast<float>(px & 0xff), g = static_cast<float>((px >> 8) & 0xff), b = static_cast<float>((px >> 16) & 0xff);
             // the ground greyed (cool), so nothing under the Shroud keeps a colour of its own
             const float grey = (r + g + b) / 3.0f, kg = 0.92f * m * share;
@@ -309,7 +444,10 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             const float cu = x * 0.1f, cv = z * 0.1f;
             float c1[3], c2[3];
             CloudAt(cu, cv, c1), CloudAt(cu + 25.6f, cv + 38.4f, c2);
-            const float puff = std::clamp(0.6f * LumAt(cu * 6.0f + 31.0f, cv * 6.0f + 18.6f) + 0.4f * LumAt(cu * 13.0f + 97.0f, cv * 13.0f + 58.2f), -2.0f, 2.0f);
+            for (int c = 0; c < 3; ++c) c1[c] = g_cloudMean[c] + (c1[c] - g_cloudMean[c]) * wBase, c2[c] = g_cloudMean[c] + (c2[c] - g_cloudMean[c]) * wBase;
+            const float puff = std::clamp((wMid > 0 ? 0.6f * wMid * LumAt(cu * 6.0f + 31.0f, cv * 6.0f + 18.6f) : 0.0f) +
+                                              (wFine > 0 ? 0.4f * wFine * LumAt(cu * 13.0f + 97.0f, cv * 13.0f + 58.2f) : 0.0f),
+                                          -2.0f, 2.0f);
             const float lift = 0.75f * (1.0f + 0.22f * puff);
             const float cr = (c1[0] + c2[0]) * lift, cg = (c1[1] + c2[1]) * lift, cb = (c1[2] + c2[2]) * lift;
             // deadly: the same cloud, its hue turned to a dusky rose
@@ -350,6 +488,8 @@ bool Decode(IWICImagingFactory* factory, const std::vector<uint8_t>& blob, std::
     return ok;
 }
 
+#include "hd_patch.inl"
+
 void Worker() {
     greeneye::Lease lease; // a hot reload waits for the tile in hand
     const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -364,7 +504,7 @@ void Worker() {
             std::lock_guard<std::mutex> lock(g_lock);
             if (!lease || !factory || f == INVALID_HANDLE_VALUE || g_queue.empty()) {
                 if (!factory || f == INVALID_HANDLE_VALUE) g_queue.clear(), g_queued.clear();
-                g_worker = false;
+                --g_workers;
                 break;
             }
             job = g_queue.back(); // the newest asked first
@@ -384,6 +524,7 @@ void Worker() {
             ok = ReadFile(f, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, t->rgba);
         }
         if (ok) {
+            hdpatch::Paint(t->rgba, k, tx, ty); // (newer photos of the player's bases)
             PaintShroud(t->rgba, k, tx, ty, flame, strength);
             // (the UI blends images as premultiplied colour: the partly covered tiles at the photos' edge)
             uint64_t h = 0xcbf29ce484222325ull ^ job ^ g_dataKey;
@@ -409,6 +550,7 @@ void Worker() {
                 if (it->second->lastUse < oldest->second->lastUse) oldest = it;
             g_tiles.erase(oldest); // (the coarse base tiles are drawn from every frame, so they are never the oldest)
         }
+        if (auto old = g_tiles.find(job); old != g_tiles.end() && old->second->imageKey != t->imageKey) t->prev = old->second;
         g_tiles[job] = std::move(t);
     }
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
@@ -432,22 +574,104 @@ std::shared_ptr<Tile> TileFor(int k, int tx, int ty, int flame, int strength, bo
     }
     if (!ask || g_failed.count(key)) return nullptr;
     if (g_queued.insert(key).second) g_queue.push_back(key);
-    if (!g_worker) {
-        g_worker = true;
-        std::thread(Worker).detach();
-    }
+    StartWorkers();
     return nullptr;
+}
+
+// The last Flame level and Shroud strength whose pictures were all ready on screen: while the pictures of a new one are
+// painted (Shroud on the Map moved, a Flame level reached), a tile not ready yet shows its old picture instead of the
+// game's map (IsaacOscar's slider, the user's recording 2026-12-12: the map flashed to parchment at every step).
+int g_steadyFlame = -1, g_steadyStrength = -1;
+
+// Screen pixels a UI unit: the game's UI is laid out in units of its own (about 1,080 tall), scaled to the window, so a
+// 4K screen shows twice the pixels a zoom level says. The detail is picked for real pixels (IsaacOscar's 4K report,
+// 2026-12-12: at every zoom level a 4K screen got half the detail the pictures have, stretched). Read from the game's
+// window at most twice a second (a window search at most every 5 s, never per frame: Find's FPS lesson).
+std::atomic<float> g_screenPerUi{1.0f};
+void NoteUiRoot(float rootW) {
+    static ULONGLONG s_next = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now < s_next || !(rootW > 100.0f)) return;
+    s_next = now + 500;
+    // the game's window: in front, else the one found before, else (at most every 5 s) this process's largest visible
+    // top-level window
+    static HWND s_game = nullptr;
+    static ULONGLONG s_nextSearch = 0;
+    HWND front = GetForegroundWindow();
+    DWORD pid = 0;
+    if (front && GetWindowThreadProcessId(front, &pid) && pid == GetCurrentProcessId() && !GetWindow(front, GW_OWNER)) s_game = front;
+    if ((!s_game || !IsWindow(s_game)) && now >= s_nextSearch) {
+        s_nextSearch = now + 5000;
+        std::pair<HWND, long> best{nullptr, 10000};
+        EnumWindows([](HWND h, LPARAM out) -> BOOL {
+            DWORD p = 0;
+            RECT r{};
+            if (GetWindowThreadProcessId(h, &p) && p == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER) && GetClientRect(h, &r)) {
+                auto* b = reinterpret_cast<std::pair<HWND, long>*>(out);
+                if (r.right * r.bottom > b->second) *b = {h, r.right * r.bottom};
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&best));
+        s_game = best.first;
+    }
+    RECT rc{};
+    if (!s_game || !GetClientRect(s_game, &rc) || rc.right < 320) return;
+    const float scale = std::clamp(static_cast<float>(rc.right) / rootW, 0.5f, 4.0f);
+    if (std::fabs(scale - g_screenPerUi.load()) > 0.01f) {
+        g_screenPerUi = scale;
+        if (g_log) g_log("HD world: %.2f screen pixels a UI unit (window %ld px wide)", scale, rc.right);
+    }
+}
+
+// A tile's picture on the GPU, with the one it replaces: the old one alone until the new one is uploaded, then the old
+// one underneath (under) and the new one over it at "fade" (0..1)
+uint32_t TileImage(void* widget, Tile& t, uint32_t& under, float& fade) {
+    under = 0, fade = 1.0f;
+    uint32_t id = hdpool::Request(widget, t.rgba.data(), t.imageKey, 9);
+    if (!t.prev) return id;
+    const uint32_t old = hdpool::Request(widget, t.prev->rgba.data(), t.prev->imageKey, 9);
+    if (!id) return old; // (not uploaded yet)
+    const uint64_t now = GetTickCount64();
+    if (!t.fadeStart) t.fadeStart = now;
+    if (!old || now - t.fadeStart >= kFadeMs) {
+        t.prev.reset();
+        return id;
+    }
+    const float x = static_cast<float>(now - t.fadeStart) / kFadeMs;
+    under = old, fade = x * x * (3.0f - 2.0f * x);
+    return id;
 }
 
 // The photos over a map view: the screen rect to fill, where the world's north-west corner is on screen, px a metre
 void DrawView(void* widgetRaw, float left, float top, float right, float bottom, float originX, float originY, float zoom, float mapWorldH) {
     if (!g_on.load() || !widgetRaw || !hdpool::Available() || !g_drawImageSubUv || !(zoom > 0.0f) || !Load()) return;
+    // The base patches changed: the tiles under the old and the new ones are painted again in the background. They stay
+    // on screen as they are until their new picture is ready ("like a block of the map was taken out and then a new one
+    // loaded in instead of just smoothing loading", the user, 2026-12-12: all tiles used to be dropped here).
+    if (const auto before = hdpatch::Current(); hdpatch::Poll()) {
+        const auto after = hdpatch::Current();
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_failed.clear();
+        for (const auto& [key, tile] : g_tiles) {
+            const int k = static_cast<int>((key >> 40) & 0xff), ty = static_cast<int>((key >> 20) & 0xfffff), tx = static_cast<int>(key & 0xfffff);
+            const float metres = kTilePx * static_cast<float>(kWorld) / g_lod[k].n, west = tx * metres, south = ty * metres;
+            bool under = false;
+            for (const auto& set : {before, after}) {
+                if (!set) continue;
+                for (const hdpatch::Patch& p : *set)
+                    if (p.west < west + metres && p.west + p.w / p.ppm > west && p.north > south && p.north - p.h / p.ppm < south + metres) under = true;
+            }
+            if (under && g_queued.insert(key).second) g_queue.push_back(key);
+        }
+        StartWorkers();
+    }
     // the world's part on screen (z rises north, the screen's y falls)
     const float wx0 = (left - originX) / zoom, wx1 = (right - originX) / zoom;
     const float wz1 = mapWorldH - (top - originY) / zoom, wz0 = mapWorldH - (bottom - originY) / zoom;
     // the coarsest detail that still has about a pixel for a screen pixel, coarser while too many tiles would show
     int k = 0;
-    while (k + 1 < g_lods && static_cast<float>(g_lod[k + 1].n) / kWorld >= zoom * 0.75f) ++k;
+    const float screenZoom = zoom * g_screenPerUi.load(); // screen pixels a metre
+    while (k + 1 < g_lods && static_cast<float>(g_lod[k + 1].n) / kWorld >= screenZoom * 0.75f) ++k;
     auto range = [&](int lod, int& tx0, int& tx1, int& ty0, int& ty1) {
         const float metres = kTilePx * static_cast<float>(kWorld) / g_lod[lod].n;
         const int across = static_cast<int>(g_lod[lod].across);
@@ -459,9 +683,11 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
     float tm = range(k, tx0, tx1, ty0, ty1);
     while (k + 1 < g_lods && (tx1 - tx0 + 1) * (ty1 - ty0 + 1) > kMaxOnScreen) tm = range(++k, tx0, tx1, ty0, ty1);
     const int flame = FlameLevel(), strength = ShroudStrength();
-    if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m", flame, k, zoom);
+    if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m (%.3f on screen)", flame, k, zoom, screenZoom);
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
+    const bool haveSteady = g_steadyFlame >= 0 && (g_steadyFlame != flame || g_steadyStrength != strength);
+    bool allNew = true; // every tile on screen drawn from this Flame level and strength
     // The base: the two coarsest levels (5 pictures of the whole world) are kept decoded and on the GPU all the time, so a
     // tile that is not ready yet (being decoded, or its upload still in flight) always has a picture under it and the
     // game's own map never shows through while zooming or panning.
@@ -469,7 +695,11 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
         for (int by = 0; by < static_cast<int>(g_lod[base].across); ++by)
             for (int bx = 0; bx < static_cast<int>(g_lod[base].across); ++bx)
                 if (Has(base, bx, by))
-                    if (std::shared_ptr<Tile> t = TileFor(base, bx, by, flame, strength, true)) hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
+                    if (std::shared_ptr<Tile> t = TileFor(base, bx, by, flame, strength, true)) {
+                        uint32_t under = 0;
+                        float fade = 1.0f;
+                        TileImage(widgetRaw, *t, under, fade);
+                    }
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
             if (!Has(k, tx, ty)) continue;
@@ -478,26 +708,81 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
             const float cx0 = std::max(sx0, left), cx1 = std::min(sx1, right), cy0 = std::max(sy0, top), cy1 = std::min(sy1, bottom);
             if (cx1 <= cx0 || cy1 <= cy0) continue;
             // this tile, or until it is ready (decoded and on the GPU) the nearest coarser one that is (its part over this tile)
-            uint32_t id = 0;
+            uint32_t id = 0, under = 0;
+            float fade = 1.0f;
             float u0 = 0, v0 = 0, u1 = 1, v1 = 1; // this tile's rect in the picture drawn
+            uint32_t sharp = 0;      // this tile's own picture, new on screen: drawn over the stand-in found below at sharpFade
+            float sharpFade = 1.0f;
             for (int up = 0; !id && k + up < g_lods; ++up) {
                 const int ax = tx >> up, ay = ty >> up;
                 if (!Has(k + up, ax, ay)) break;
                 std::shared_ptr<Tile> t = TileFor(k + up, ax, ay, flame, strength, up == 0 || up == 2 || k + up >= g_lods - 2);
-                if (!t) continue;
-                id = hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
-                if (!id) continue;
+                if (t) id = TileImage(widgetRaw, *t, under, fade);
+                if (up == 0 && id && !under) {
+                    const uint64_t now = GetTickCount64();
+                    if (!t->firstShown) t->firstShown = now;
+                    if (now - t->firstShown < kSharpenMs) { // just arrived: find the stand-in to fade it in over
+                        const float x = static_cast<float>(now - t->firstShown) / kSharpenMs;
+                        sharp = id, sharpFade = x * x * (3.0f - 2.0f * x), id = 0;
+                        continue;
+                    }
+                }
+                if (!id && haveSteady) { // the old picture at this detail, while the new one is painted (looked up only)
+                    allNew = false;
+                    t = TileFor(k + up, ax, ay, g_steadyFlame, g_steadyStrength, false);
+                    if (t) id = hdpool::Request(widgetRaw, t->rgba.data(), t->imageKey, 9);
+                }
+                if (!id) {
+                    allNew = false;
+                    continue;
+                }
                 const float span = static_cast<float>(1 << up);
                 u0 = (tx - (ax << up)) / span, u1 = u0 + 1.0f / span;
                 // (rows run north to south, tiles count from the south)
                 v1 = 1.0f - (ty - (ay << up)) / span, v0 = v1 - 1.0f / span;
             }
+            float rect[4] = {cx0, cy0, cx1 - cx0, cy1 - cy0};
+            if (sharp) {
+                const float gu0 = (cx0 - sx0) / (sx1 - sx0), gu1 = (cx1 - sx0) / (sx1 - sx0);
+                const float gv0 = (cy0 - sy0) / (sy1 - sy0), gv1 = (cy1 - sy0) / (sy1 - sy0);
+                if (id) { // the stand-in, then this tile over it
+                    const float fu0 = u0 + (u1 - u0) * gu0, fu1 = u0 + (u1 - u0) * gu1, fv0 = v0 + (v1 - v0) * gv0, fv1 = v0 + (v1 - v0) * gv1;
+                    g_drawImageSubUv(widgetRaw, rect, id, PackXY(fu0, fv0), PackXY(fu1, fv1), colour);
+                    g_drawImageSubUv(widgetRaw, rect, sharp, PackXY(gu0, gv0), PackXY(gu1, gv1), MakePackedColor(0xffffffffu, sharpFade, 1.0f));
+                } else // (no stand-in on the GPU: this tile as it is)
+                    g_drawImageSubUv(widgetRaw, rect, sharp, PackXY(gu0, gv0), PackXY(gu1, gv1), colour);
+                continue;
+            }
             if (!id) continue;
             const float fu0 = u0 + (u1 - u0) * (cx0 - sx0) / (sx1 - sx0), fu1 = u0 + (u1 - u0) * (cx1 - sx0) / (sx1 - sx0);
             const float fv0 = v0 + (v1 - v0) * (cy0 - sy0) / (sy1 - sy0), fv1 = v0 + (v1 - v0) * (cy1 - sy0) / (sy1 - sy0);
-            float rect[4] = {cx0, cy0, cx1 - cx0, cy1 - cy0};
-            g_drawImageSubUv(widgetRaw, rect, id, PackXY(fu0, fv0), PackXY(fu1, fv1), colour);
+            if (under) {
+                g_drawImageSubUv(widgetRaw, rect, under, PackXY(fu0, fv0), PackXY(fu1, fv1), colour);
+                g_drawImageSubUv(widgetRaw, rect, id, PackXY(fu0, fv0), PackXY(fu1, fv1), MakePackedColor(0xffffffffu, fade, 1.0f));
+            } else
+                g_drawImageSubUv(widgetRaw, rect, id, PackXY(fu0, fv0), PackXY(fu1, fv1), colour);
         }
+    if (allNew) g_steadyFlame = flame, g_steadyStrength = strength;
+}
+
+// The map view's zoom and canvas origin, as one set
+struct ViewNow {
+    float zoom, originX, originY;
+};
+ViewNow ReadView(uint8_t* mapView) {
+    auto f = [&](size_t at) { return *reinterpret_cast<float*>(mapView + at); };
+    return {f(0x10), f(0x1c8) + f(0x188) - f(0x1d0), f(0x1cc) + f(0x18c) - f(0x1d4)};
+}
+// The view as the game's pins were drawn with it this frame (DrawPin runs inside the game's map widget, right after its
+// own canvas). Read again later in the frame, at the HD draw, the zoom had moved on while zooming: the pins swam over
+// the photo by a few pixels and settled when the zoom stopped (the user, 2026-12-12: "I think it is caused by the pins").
+ViewNow g_pinView{};
+uint8_t* g_pinViewOf = nullptr;
+bool g_pinViewFresh = false;
+void NotePinView(uint8_t* mapState) {
+    uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
+    if (!mapView || g_pinViewFresh) return; // the first pin of the frame
+    g_pinView = ReadView(mapView), g_pinViewOf = mapView, g_pinViewFresh = true;
 }
 
 // On the World Map
@@ -505,13 +790,18 @@ void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     if (!g_on.load() || !widgetRaw || !mapState) return;
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
-    const float zoom = *reinterpret_cast<float*>(mapView + 0x10); // screen px a metre
+    ViewNow v = ReadView(mapView);
+    if (g_pinViewFresh && g_pinViewOf == mapView) {
+        static int differed = 0, frames = 0;
+        if (v.zoom != g_pinView.zoom || v.originX != g_pinView.originX || v.originY != g_pinView.originY) ++differed;
+        if (++frames == 600 && g_log) g_log("HD world: pin view differed from the live view in %d of 600 frames", differed);
+        v = g_pinView;
+    }
+    g_pinViewFresh = false;
+    const float zoom = v.zoom, originX = v.originX, originY = v.originY; // zoom: screen px a metre
     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
-    const float originX = *reinterpret_cast<float*>(mapView + 0x1c8) + *reinterpret_cast<float*>(mapView + 0x188) -
-                          *reinterpret_cast<float*>(mapView + 0x1d0);
-    const float originY = *reinterpret_cast<float*>(mapView + 0x1cc) + *reinterpret_cast<float*>(mapView + 0x18c) -
-                          *reinterpret_cast<float*>(mapView + 0x1d4);
+    NoteUiRoot(rootRect[2]);
     DrawView(widgetRaw, rootRect[0], rootRect[1], rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f),
              rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f), originX, originY, zoom, mapWorldH);
 }

@@ -136,6 +136,8 @@ bool BrickRaysFixed() {
     volatile LONG* kept = BrickKept();
     return (kept ? *kept : g_brickFixed.load()) >= 2; // (the game makes the variants it uses: 2 seen at a start, 2026-11-27)
 }
+#else
+bool BrickRaysFixed() { return false; } // (release: the level cut's shader patch is dev only; the base photos need no cut)
 #endif
 
 // The game has three makers of shader modules, each with the code and its size at its own place:

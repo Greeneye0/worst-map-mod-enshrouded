@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.68
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.69
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -423,6 +423,32 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.69
+- HD Map: a new setting, Shroud on the Map (Settings > World Map, under HD Map), sets how much
+  of the Shroud the HD World Map and minimap show, 0 to 100% (100% by default). With Deshrouded
+  1.0.3 switched on it shows and changes Deshrouded's "Shroud on the map" value, so either menu
+  moves the same setting. Suggested by IsaacOscar.
+- HD Map: changing how much Shroud it shows, or reaching a new Flame level, no longer flashes
+  the game's plain map while the new pictures are painted; the old ones stay until then.
+- HD Map: the Shroud now also covers the narrow seams and pockets between and inside Shroud
+  areas, and reaches a little past their edges as it does in the game, so lava there no longer
+  shows through as red streaks.
+- HD Map: sharper on high-resolution screens such as 4K. The map picked the picture detail by
+  the game's interface scale instead of the screen's real pixels, so a 4K screen got half the
+  detail the pictures have. It now goes by real pixels. Reported by IsaacOscar.
+- HD Map: your own bases now show on it as they are. When you open the World Map while standing
+  in one of your bases, the mod photographs that base from straight above and lays the photo
+  over the add-on's picture. The camera moves behind the open map, so you never see it, and the
+  photo is lit as at noon on your screen only (the time of day isn't changed for anyone). Opened
+  again in a base, the photo is renewed every 10 minutes for what you built since. A base you
+  remove is taken off the map. The photos are kept in greeneye\unlock-map-markers\hdpatches.bin.
+- HD Map: ready for the sharper add-on pictures (HD Map add-on 1.1.0, 4 pixels a meter): more of
+  them are kept on hand, so zooming back and forth stays sharp.
+- HD Map: the Shroud's edges are soft now, as in the game, instead of a hard stepped line.
+- HD Map: zooming is smoother. New detail fades in over the coarser picture instead of snapping
+  in all at once, and a renewed picture fades in without a blurry moment first.
+- HD Map: the pins no longer swim over the picture by a few pixels while you zoom.
+
 1.3.68
 - HD Map: with Deshrouded 1.0.2 on, the World Map and minimap show as much Shroud as its new
   "Shroud on the map" slider asks (none by default, as before).

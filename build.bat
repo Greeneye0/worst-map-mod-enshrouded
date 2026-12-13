@@ -25,7 +25,7 @@ if not exist build mkdir build
 echo Compiling unlock-map-markers.dll...
 rem The version in the log: mod.json's
 for /f "tokens=2 delims=:, " %%v in ('findstr /c:"\"version\"" mod.json') do set "UMM_VER=%%~v"
-cl /nologo /std:c++20 /O2 /Zi /EHsc /Gy /Zc:inline /MT /LD /W4 /utf-8 /DUMM_VERSION=\"%UMM_VER%\" /I "%GREENEYE_COMMON%" ^
+cl /nologo /std:c++20 /O2 /Zi /EHsc /Gy /Zc:inline /MT /LD /W4 /utf-8 /DUMM_VERSION=\"%UMM_VER%\" /DUMM_BASE_PHOTOS /I "%GREENEYE_COMMON%" ^
     src\main.cpp src\map_key_panel.cpp src\scan.cpp src\lang.cpp src\layout_table.cpp ^
     /Fo:build\ ^
     /Fe:bin\loader\unlock-map-markers.dll ^

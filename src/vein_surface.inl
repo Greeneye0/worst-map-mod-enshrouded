@@ -780,12 +780,19 @@ void DrawPass(void* scope, uint8_t* state) {
     }
 }
 
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+#include "hd_grab.inl"
+#endif
+
 void UpscaleHook(void* scope, uint8_t* upscalers, uint8_t* inputs) {
     UMM_COUNT(HcUpscale);
     g_origUpscale(scope, upscalers, inputs);
     greeneye::Lease lease;
     if (!lease || g_modOff || g_failed.load()) return;
     CheckUiFresh();
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+    grab::Tick(scope, upscalers - 0xf38); // the base photos' frame copy-back (hd_grab.inl)
+#endif
     DrawPass(scope, upscalers - 0xf38);
 }
 

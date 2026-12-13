@@ -308,7 +308,11 @@ bool Init() {
     map_natives::Ensure(greeneye::Host(),g_log);
     for(auto* e:entries)if(!map_natives::At(e->rva))return false;
     auto* host=greeneye::Host();
-    g_state=static_cast<State*>(host->keep("halls.gpu-pool.v2",sizeof(State)));
+    // (a new name whenever State's layout changes: a kept block of the old size read as the new one crashed the game on
+    // a hot reload when kSlots went 192 -> 384, 2026-12-12. A dev reload across the change leaves the old block's GPU
+    // images behind until the game exits)
+    g_state=static_cast<State*>(host->keep("halls.gpu-pool.v3-384",sizeof(State)));
+    static_assert(kSlots==384,"State changed size: give the keep() block above a new name");
     if(!g_state)return false;
     // Transient upload buffers belong to the old DLL. Keep only finished GPU contents.
     g_state->error=0;
