@@ -868,7 +868,7 @@ const Row kTable[] = {
     // QProtected
     {"Altar zone", "Altarbereich", "Zone d’autel", "Zona altare", "Zona de altar", "Área de altar", "Strefa ołtarza", "Зона алтаря", "Зона вівтаря", "Sunak alanı", "祭壇の範囲内", "제단 구역", "祭坛范围内", "祭壇範圍內", "เขตแท่นบูชา"},
     // QNearby
-    {"Players nearby", "Spieler in der Nähe", "Joueurs proches", "Giocatori vicini", "Jugadores cerca", "Jogadores próximos", "Gracze w pobliżu", "Игроки рядом", "Гравці поруч", "Yakında oyuncu var", "付近にプレイヤー", "근처에 플레이어 있음", "附近有玩家", "附近有玩家", "มีผู้เล่นใกล้เคียง"},
+    {"Respawn timer counts down\nwhen no players are nearby", "Respawn-Timer läuft, wenn\nkein Spieler in der Nähe ist", "Le délai de réapparition défile\nsi aucun joueur n’est proche", "Il timer di rigenerazione scorre\nse non ci sono giocatori vicini", "La cuenta atrás de reaparición\navanza sin jugadores cerca", "A contagem de reaparecimento\navança sem jogadores por perto", "Odliczanie do odnowienia trwa,\ngdy w pobliżu nie ma graczy", "Таймер возрождения идёт,\nкогда рядом нет игроков", "Таймер відновлення йде,\nколи поруч немає гравців", "Yakında oyuncu yokken\nyenilenme sayacı işler", "近くにプレイヤーがいない間\n再出現までの時間が減少", "근처에 플레이어가 없을 때\n재생성 시간이 줄어듭니다", "附近没有玩家时\n刷新倒计时才会走动", "附近沒有玩家時\n重生倒數才會進行", "นับเวลาถอยหลังเกิดใหม่\nเมื่อไม่มีผู้เล่นอยู่ใกล้"},
     // QReady
     {"Available again", "Wieder verfügbar", "De nouveau disponible", "Di nuovo disponibile", "Disponible de nuevo", "Disponível de novo", "Znów dostępne", "Снова доступно", "Знову доступно", "Yine mevcut", "再取得可能", "다시 획득 가능", "可再次获取", "可再次取得", "เก็บได้อีกครั้ง"},
 };

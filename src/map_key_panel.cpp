@@ -9037,12 +9037,19 @@ void FlushMapHoverTitles() {
         DrawMapHoverTitleNow(x, y, title.name.c_str(), minimum);
         const auto status = ChestStatus(title.chest);
         if (status.empty()) return;
-        const float top = y + (title.chest >= kEndChestFirst ? 49.0f : 23.0f);
-        const float width = umm_lang::TextWidth(status.c_str()) * 1.55f + 20;
-        DrawLabelAbs(x + 1, top + 1, width, 26, status.c_str(), 0xff000000u, 0.8f,
-                     TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
-        DrawLabelAbs(x, top, width, 26, status.c_str(), 0xffa4dfffu, 1.0f,
-                     TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+        float top = y + (title.chest >= kEndChestFirst ? 49.0f : 23.0f);
+        for (size_t start = 0; start < status.size();) {
+            const auto end = status.find('\n', start);
+            const auto line = status.substr(start, end - start);
+            const float width = umm_lang::TextWidth(line.c_str()) * 1.55f + 20;
+            DrawLabelAbs(x + 1, top + 1, width, 26, line.c_str(), 0xff000000u, 0.8f,
+                         TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+            DrawLabelAbs(x, top, width, 26, line.c_str(), 0xffa4dfffu, 1.0f,
+                         TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+            if (end == std::string::npos) break;
+            start = end + 1;
+            top += 26.0f;
+        }
     };
     if (quest && mine) { // the mod's icon is under the cursor: its name, over the quest's card
         render(quest->x, quest->y, *mine, umm_lang::TextWidth(quest->name.c_str()));
