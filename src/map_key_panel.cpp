@@ -23121,6 +23121,9 @@ int DungeonOfMarker(const uint8_t* m) {
     if (!m || !halls::Load()) return -1;
     const uint32_t prefix = *reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u;
     if (prefix == kChestMarkerUidPrefix || prefix == kModIconMarkerUidPrefix) return -1;
+    const uint32_t orig = GetMarkerOrigTypeHash(m);
+    // A home altar can sit inside a dungeon footprint or beside a vault tower.
+    if (orig == 0xa447cba3u || orig == 0x6a56c5b3u) return -1;
     const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
     const float y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
     const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
@@ -23135,7 +23138,6 @@ int DungeonOfMarker(const uint8_t* m) {
                 static_cast<int>(halls::kHallCount) + n < static_cast<int>(halls::g_dungeonCount))
                 return static_cast<int>(halls::kHallCount) + n;
     }
-    const uint32_t orig = GetMarkerOrigTypeHash(m);
     int best = -1;
     float bestArea = 1e30f;
     for (int d = 0; d < static_cast<int>(halls::g_dungeonCount); ++d) {
