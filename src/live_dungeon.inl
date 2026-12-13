@@ -123,6 +123,16 @@ struct LiveDungeonMesh {
                     }
                 }
         });
+        // At shallow tilt the wall above the lava projects well beyond
+        // the floor stamps. Include its face before hiding cavity solids.
+        if (site==17 && (lv.lo==997 || lv.lo==1001) && cavityCut>0) {
+            const auto lean=LeanNow();
+            for (int i=3510;i<=3519;i+=2) {
+                const float top=cavityCut+float(lean.gx*(i-lean.ax)+lean.gz*(1954-lean.az));
+                for (float h=997;h<=std::min(top,1008.0f);h+=3)
+                    stamp({float(i),h,1954});
+            }
+        }
         // The normal edge feather extends six metres around each floor
         // sample. Cut the roof footprint after feathering so nearby
         // rooms cannot paint the roof back over the relief.

@@ -223,7 +223,7 @@ template<class Grid>
 WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
                       float vx,float vy,float vz) {
     const float extra=WallLimit(site,grid.lo)-cut;
-    if (extra<=0 || vy>=-0.35f) return {};
+    if (extra<=0 || vy>=0) return {};
     float nearEdge=1e6f,farEdge=-1e6f;
     for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
         const auto y=grid.span[2*(size_t(j)*grid.w+i)];
@@ -247,7 +247,9 @@ WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
         const float wall=(3514-ax)*vx+(1954-az)*vz+5*std::fabs(vx);
         farEdge+=weight*(std::clamp(wall,nearEdge,farEdge)-farEdge);
     }
-    const float rise=extra*std::clamp((-vy-0.35f)*6.0f,0.0f,1.0f);
+    // Foreground clearance is already trimmed at grazing angles. Keep
+    // the far end pinned to the slab even at minimum tilt (0.35 radians).
+    const float rise=extra;
     // From overhead there is no distinct foreground edge.
     const float slope=rise/std::max(7.0f,farEdge-nearEdge);
     return {vx*slope,vz*slope,rise-farEdge*slope};

@@ -21,12 +21,12 @@ int main(int argc, char** argv) {
         assert(std::fabs(wall.lift+10*std::fabs(wall.gz)-2.95f)<0.001f);
     }
     assert(std::fabs(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-1,0).lift-2.95f)<0.001f);
-    assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.34f,0.94f).lift==0);
+    assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.34f,0.94f).lift>0);
     assert(live_floor::BoundaryRise(16,wallRoom,3515,1964,1005,0,-1,0).lift==0);
     // A remote wing must not lower the shaft wall as the camera tilts.
     Grid wing{3490,1938,13,20,std::vector<uint16_t>(520,65535),997,1003};
     wing.span[0]=wing.span[1]=wing.span[518]=wing.span[519]=1001;
-    for (float down : {0.53f,0.8f}) {
+    for (float down : {std::sin(0.35f),0.35f,0.42f,0.53f,0.8f}) {
         const auto plane=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-down,-std::sqrt(1-down*down));
         assert(std::fabs(1003+plane.lift-6*plane.gz-1007.95f)<0.001f);
         assert(std::fabs(plane.lift+18*plane.gz)<0.001f);
