@@ -19833,7 +19833,9 @@ void SetBright(bool on) {
 // Before this generation of the mod goes (a hot reload): the view off and the game's own near distance back. Left set,
 // the game's own camera would draw nothing nearer than the cut.
 void UnhookRawImport();
-void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below = nullptr);
+struct CursorLight { float x,y,z; };
+void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below = nullptr,
+                const CursorLight* cursor = nullptr);
 void LightReach(uint8_t* uiClient, bool raise);
 void Features(uint8_t* uiClient, bool on);
 void SizeBias(bool on);
@@ -20955,7 +20957,7 @@ bool FillFloor(double x, double z, double reach, float top, float bottom, float 
 }
 bool g_fillInDungeon = false; // your character is in a dungeon (DrawInner)
 int g_fillByFloor = 1, g_fillSkipped = 0; // (dev op "live byfloor 0|1"; dev: lights left out last frame)
-void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below) {
+void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below, const CursorLight* cursor) {
     if (!g_fill) {
         if (!on) return;
         static uint64_t s_tried = 0;
@@ -21026,6 +21028,15 @@ void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLev
                 g_fill->position[count][2]=z;
                 ++count;
             }
+    }
+    // Append after the fixed lights so moving the pointer never reindexes
+    // the lattice. At capacity replace only the outermost slot.
+    if (cursor) {
+        const auto slot = std::min(count,uint32_t(kFillMax-1));
+        g_fill->position[slot][0]=cursor->x;
+        g_fill->position[slot][1]=cursor->y;
+        g_fill->position[slot][2]=cursor->z;
+        count=slot+1;
     }
     g_fill->red = 255.0f, g_fill->green = 244.0f, g_fill->blue = 225.0f;
     // Auto exposure brightens the small lit area against a dark background.
@@ -21931,7 +21942,7 @@ void DrawInner(uint8_t* client, void* w) {
     SizeBias(true);
     Features(client, true);
     LightReach(client, true);
-    FillLights(true, fx, viewY, fz, g_cutMode == 1 ? floorBelow : nullptr);
+    if (g_clean) FillLights(true, fx, viewY, fz, g_cutMode == 1 ? floorBelow : nullptr);
     if (g_capInfo > 0 && g_log) {
         --g_capInfo;
         // (the camera as the frame drew it: world = view's inverse; proj[0] and proj[5] are the picture's scales)
@@ -22459,6 +22470,16 @@ void DrawInner(uint8_t* client, void* w) {
             }
         }
     }
+    // Confirm support immediately under the hit. A horizontal wall hit,
+    // projected floor estimate or reference plane must never light a room.
+    const CursorLight cursor{spotX,spotY+1.35f,spotZ};
+    bool illuminate = false;
+    if (selected && haveSpot && measured && !spotWall && !hoverPin && !g_menu && !g_curRight && !g_uiOver) {
+        const float start[]={cursor.x,cursor.y,cursor.z}, end[]={spotX,spotY-0.15f,spotZ};
+        float ground[3];
+        illuminate = LiveRay(GameClientOf(client),start,end,ground) && std::fabs(ground[1]-spotY)<0.12f;
+    }
+    FillLights(true,fx,viewY,fz,g_cutMode==1 ? floorBelow : nullptr,illuminate ? &cursor : nullptr);
     if (!g_curRight) {
         // the name under the pointer
         if (g_uiOver >= 4 && g_uiOver <= 13) {
@@ -22505,6 +22526,13 @@ void DrawInner(uint8_t* client, void* w) {
             float gx0 = 0.0f, gy0 = 0.0f, gx1 = 0.0f, gy1 = 0.0f;
             if (toScreen(spotX, spotY, spotZ, gx0, gy0) && toScreen(spotX + g_rightX, spotY, spotZ + g_rightZ, gx1, gy1)) {
                 const float rr = std::max(9.0f, std::min(60.0f, std::fabs(gx1 - gx0) + std::fabs(gy1 - gy0))); // a metre across the screen: the ring's radius
+                // Keep a coloured contact patch even without Radiance.
+                if (illuminate) {
+                    for (float scale : {0.90f,0.68f,0.46f,0.24f}) {
+                        const float r=rr*scale;
+                        DrawAssetRectAbs(w,kCirclePrimitive,gx0-r,gy0-r*flat,2*r,2*r*flat,ringColor,0.10f);
+                    }
+                }
                 DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr - 1.5f, gy0 - rr * flat - 1.5f, 2.0f * rr + 3.0f, 2.0f * rr * flat + 3.0f, 0xff000000u, 0.7f);
                 DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr, gy0 - rr * flat, 2.0f * rr, 2.0f * rr * flat, ringColor, 0.95f);
                 if (off && flat < 0.995f) {
@@ -22519,7 +22547,8 @@ void DrawInner(uint8_t* client, void* w) {
                         }
                         float lr = rr;
                         if (toScreen(spotX + g_rightX, viewY, spotZ + g_rightZ, lx1, ly1)) lr = std::max(9.0f, std::min(60.0f, std::fabs(lx1 - lx) + std::fabs(ly1 - ly)));
-                        DrawAssetRectAbs(w, kCircleOutlinePrimitive, lx - lr, ly - lr * flat, 2.0f * lr, 2.0f * lr * flat, 0xffe8e4dcu, 0.6f);
+                        if (illuminate) lr = std::clamp(lr*0.4f,6.0f,16.0f);
+                        DrawAssetRectAbs(w, kCircleOutlinePrimitive, lx - lr, ly - lr * flat, 2.0f * lr, 2.0f * lr * flat, 0xffe8e4dcu, illuminate ? 0.38f : 0.6f);
                     }
                 }
             }
