@@ -82,13 +82,25 @@ bool OnDungeonFloor(float x, float y, float z, int d, int reach = 4, float up = 
 // The archipelago is an open-air, multi-floor site. More interiors can follow it.
 int g_islandDungeon = -1;
 bool IsIslands(int d) { return d >= 0 && d == g_islandDungeon; }
+#include "interior_lifts.inl"
+// A moving platform has no static floor at its current height. Limit this
+// exception to the shaft and require a mapped landing in the same dungeon.
+bool InDungeonLift(float x, float y, float z, int d) {
+    for (const auto& lift : kLiftShafts) {
+        if (std::fabs(x-lift.x) > 4.0f || std::fabs(z-lift.z) > 4.0f ||
+            y < lift.bottom-1.0f || y > lift.top+2.0f) continue;
+        if (OnDungeonFloor(lift.x, lift.bottom, lift.z, d, 3, 4.0f)) return true;
+    }
+    return false;
+}
 // The vault whose box holds this spot: 12 m round its floors, 20 m under the lowest and 25 m over the highest; -1 none
 int VaultAt(float x, float y, float z) {
     for (uint32_t d = kHallCount; d < g_dungeonCount; ++d) {
         if (d >= kCaveFirst) {
             const Dungeon& v = g_dungeons[d];
             if (x >= v.minX - 3.0f && x <= v.maxX + 3.0f && z >= v.minZ - 3.0f && z <= v.maxZ + 3.0f &&
-                y >= g_minY[d] - 4.0f && y <= g_maxY[d] + 4.0f && OnDungeonFloor(x, y, z, static_cast<int>(d), 2, 3.0f))
+                ((y >= g_minY[d] - 4.0f && y <= g_maxY[d] + 4.0f && OnDungeonFloor(x, y, z, static_cast<int>(d), 2, 3.0f)) ||
+                 InDungeonLift(x, y, z, static_cast<int>(d))))
                 return static_cast<int>(d);
             continue;
         }
@@ -552,7 +564,18 @@ void LoadTraps() {
     g_trapMask.assign(n, 0xffffu);
     g_windowCells.clear();
     for (uint32_t i = 0; i < n; ++i) {
-        const Trap& t = g_traps[i];
+        Trap& t = g_traps[i];
+        // A lift's guide rails use the same placements as spike tracks.
+        if (t.kind == 4) {
+            for (const auto& lift : kLiftShafts) {
+                const float dx = std::fabs(t.x - lift.x), dz = std::fabs(t.z - lift.z);
+                if (t.y >= lift.bottom - 0.1f && t.y <= lift.top + 0.1f &&
+                    std::fabs(std::max(dx, dz) - 4.0f) < 0.1f && std::fabs(std::min(dx, dz) - 1.5f) < 0.1f) {
+                    t.kind = 0;
+                    break;
+                }
+            }
+        }
         if (t.kind != 7) continue;
         const float hx = t.ex - t.x, hz = t.ez - t.z; // half its length along its way
         const int16_t wy = static_cast<int16_t>(std::lround(t.y));
@@ -793,10 +816,16 @@ struct SpikeTime {
     uint32_t periodMs = 0;
 };
 std::vector<SpikeTime> g_spikeTime;
+// The moving collider is an attachment. Its animation parent stays at the rail end.
+int g_rodSlot = -1, g_rodCollider = -1, g_rodLink = -1;
+std::vector<Trap> g_liveRods;
 void* g_ballsReg = nullptr;
 void UpdateFireballsInner(uint8_t* reg, int site) {
     if (g_ballsReg != reg) {
         g_ballsReg = reg;
+        g_rodSlot = EcsTypeByName(reg, "SlotAttachment");
+        g_rodCollider = EcsTypeByName(reg, "ClientCollider");
+        g_rodLink = EcsTypeByName(reg, "LinkClientToggleStateToParentToggleState");
         g_ballsUsedItem = EcsTypeByName(reg, "UsedItem");
         g_ballsPos = EcsTypeByName(reg, "CurrentTransform");
         g_ballsNet = EcsTypeByName(reg, "NetworkActor");
@@ -808,7 +837,10 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
     // this site's fire lanes
     struct Lane { float x, y, z, dx, dz, len; uint8_t kind; };
     std::vector<Lane> lanes;
+    std::vector<const Trap*> rails;
+    const bool canTrack = g_rodSlot >= 0 && g_rodCollider >= 0 && g_rodLink >= 0;
     for (const Trap& tr : g_traps) {
+        if (tr.kind == 4 && canTrack && NearDungeon(tr.x, tr.z, site)) rails.push_back(&tr);
         // fire lanes and the spark-shooting electric traps (not the steady beams: pad[0] bit 1)
         if (!(tr.kind == 2 || (tr.kind == 3 && !(tr.pad[0] & 2))) || !NearDungeon(tr.x, tr.z, site)) continue;
         const float dx = tr.ex - tr.x, dz = tr.ez - tr.z, len = std::hypot(dx, dz);
@@ -824,13 +856,30 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
             if (tr.kind == 1 && NearDungeon(tr.x, tr.z, site))
                 plateCells[pkey(static_cast<int>(std::floor(tr.x / 2.0f)), static_cast<int>(std::floor(tr.z / 2.0f)))].push_back(i);
         }
-    if (lanes.empty() && plateCells.empty()) { g_balls.clear(); return; }
+    if (lanes.empty() && plateCells.empty() && rails.empty()) { g_balls.clear(); g_ballsTick = GetTickCount64(); return; }
     const uint64_t now = GetTickCount64();
     const float dt = g_ballsTick ? std::min(0.5f, (now - g_ballsTick) / 1000.0f) : 0.0f;
     std::vector<Ball> prev;
     prev.swap(g_balls);
     ForEachEcsEntity(reg, [&](uint8_t* rec) {
         uint16_t sz = 0;
+        if (!rails.empty() && EcsComponent(rec, static_cast<uint16_t>(g_rodSlot), &sz) &&
+            EcsComponent(rec, static_cast<uint16_t>(g_rodCollider), &sz) &&
+            EcsComponent(rec, static_cast<uint16_t>(g_rodLink), &sz)) {
+            float q[3];
+            if (EcsPosition(rec, static_cast<uint16_t>(posType), q)) {
+                for (const Trap* rail : rails) {
+                    if (std::fabs(q[1] - rail->y) > 0.5f ||
+                        std::fabs(q[0] - rail->x) > std::fabs(rail->ex - rail->x) + 0.65f ||
+                        std::fabs(q[2] - rail->z) > std::fabs(rail->ez - rail->z) + 0.65f) continue;
+                    Trap rod = *rail;
+                    rod.x = rod.ex = q[0];
+                    rod.z = rod.ez = q[2];
+                    g_liveRods.push_back(rod);
+                    break;
+                }
+            }
+        }
         // a spike plate (it has the logic flag and a network actor): its firing time
         if (!plateCells.empty() && EcsComponent(rec, static_cast<uint16_t>(g_ballsLogic), &sz) && sz == 1) {
             const uint8_t* na = EcsComponent(rec, static_cast<uint16_t>(g_ballsNet), &sz);
@@ -888,6 +937,7 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
 void UpdateFireballs(float px, float py, float pz) {
     const uint64_t now = GetTickCount64();
     if (now - g_ballsTick < 66ULL) return;
+    g_liveRods.clear();
     LoadTraps();
     const int site = DungeonAt(px, py, pz); // (a Hollow Hall too, since traps.bin holds theirs: 2026-11-29)
     if (site < 0 || g_traps.empty()) {
@@ -901,6 +951,7 @@ void UpdateFireballs(float px, float py, float pz) {
     __try {
         UpdateFireballsInner(reg, site);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_liveRods.clear();
         g_balls.clear();
         g_ballsTick = now;
     }
@@ -911,6 +962,7 @@ bool TrapShown(const Trap& tr); // below: on the level the map shows
 template <class InBand>
 bool TrapOnLevel(const Trap& tr, InBand inBand) {
     if (inBand(tr.y)) return true;
+    if (tr.kind < 10) return false; // live rods and balls have no alternate switch height
     const size_t i = static_cast<size_t>(&tr - g_traps.data());
     return &tr >= g_traps.data() && i < g_traps.size() && g_trapAltY.size() == g_traps.size() && !std::isnan(g_trapAltY[i]) &&
            inBand(g_trapAltY[i]);
@@ -938,7 +990,7 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
         if (x1 > x0 && y1 > y0) DrawSolidRectAbs(w, x0, y0, x1 - x0, y1 - y0, c, al);
     };
     for (const Trap& tr : g_traps) {
-        if (!visible(tr)) continue;
+        if (!tr.kind || !visible(tr)) continue;
         float sx, sy;
         toScreen(tr.x, tr.z, sx, sy);
         const uint8_t live = g_trapLive.size() == g_traps.size() ? g_trapLive[&tr - g_traps.data()] : 0;
@@ -1117,10 +1169,24 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
                         rect(sx - h + (c + 0.5f) * ppm - d * 0.5f, sy - h + (r + 0.5f) * ppm - d * 0.5f, d, d,
                                          spikeGrow > 1.05f ? 0xff6060ffu : 0xff2020b0u, std::min(1.0f, 0.8f * fade * pulse));
             }
-        } else if (tr.kind == 4) { // a piece of trap rail: a dark red block
-            const float s = std::max(2.0f, 1.4f * ppm);
-            if (!overlaps(sx, sy, s * 0.5f)) continue;
-            rect(sx - s * 0.5f, sy - s * 0.5f, s, s, 0xff1c1c90u, 0.7f);
+        } else if (tr.kind == 4) {
+            // A long rail stores one end in ex/ez. Old point records have zero span.
+            const float dx = tr.ex - tr.x, dz = tr.ez - tr.z;
+            const float width = std::max(2.0f, ppm);
+            const float half = width * 0.5f;
+            if (g_trapCellsOnGround && (dx != 0.0f || dz != 0.0f)) {
+                // Project along the track when the map is tilted or rotated.
+                for (int j = -3; j <= 3; ++j) {
+                    float x, y;
+                    toScreen(tr.x + dx * (j * 0.25f), tr.z + dz * (j * 0.25f), x, y);
+                    rect(x - half, y - half, width, width, 0xff2020b8u, 0.85f);
+                }
+            } else {
+                // The flat map and minimap rotate the entire canvas together.
+                const float w = dx != 0.0f ? 4.0f * ppm : width, h = dz != 0.0f ? 4.0f * ppm : width;
+                if (!overlaps(sx, sy, std::max(w, h) * 0.5f)) continue;
+                rect(sx - w * 0.5f, sy - h * 0.5f, w, h, 0xff2020b8u, 0.85f);
+            }
         } else { // a fireball or spark launcher (its live balls show its lane), or a steady electric beam (a line)
             const uint32_t c = tr.kind == 2 ? 0xff1a8cffu : 0xffffe08cu;
             const float len = std::hypot(tr.ex - tr.x, tr.ez - tr.z);
@@ -1137,6 +1203,20 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
             if (in(sx, sy, rr)) DrawAssetRectAbs(w, kCirclePrimitive, sx - rr * 0.5f, sy - rr * 0.5f, rr, rr, c, 0.95f);
         }
         kinds |= 1u << tr.kind;
+    }
+    // White centres and a dark rim distinguish rods from tracks and fireballs.
+    const float size = std::max(6.0f, std::min(21.0f, 1.5f * ppm));
+    for (const Trap& rod : g_liveRods) {
+        if (!visible(rod)) continue;
+        float sx, sy;
+        toScreen(rod.x, rod.z, sx, sy);
+        if (!in(sx, sy, size + 2.0f)) continue;
+        auto disc = [&](float d, uint32_t colour) {
+            DrawAssetRectAbs(w, kCirclePrimitive, sx - d * 0.5f, sy - d * 0.5f, d, d, colour, 1.0f);
+        };
+        disc(size + 2.0f, 0xff130914u);
+        disc(size, 0xff3939ffu);
+        disc(size * 0.54f, 0xffffffffu);
     }
     // The fireballs rolling now: a glowing orange ball where each is this frame (moved on by its speed since it was read)
     const float since = std::min(0.25f, (GetTickCount64() - g_ballsTick) / 1000.0f);
@@ -1784,8 +1864,8 @@ bool MapFloorAtForDev(float x, float y, float z, int& d, int& number, int& total
 // dungeon near it, on the level shown
 bool TrapShown(const Trap& tr) {
     if (!NearDungeon(tr.x, tr.z, g_mapDungeon)) return false;
-    const size_t i = static_cast<size_t>(&tr - g_traps.data());
-    const bool alt = &tr >= g_traps.data() && i < g_traps.size() && g_trapAltY.size() == g_traps.size() && !std::isnan(g_trapAltY[i]);
+    const size_t i = tr.kind >= 10 ? static_cast<size_t>(&tr - g_traps.data()) : g_traps.size();
+    const bool alt = i < g_traps.size() && g_trapAltY.size() == g_traps.size() && !std::isnan(g_trapAltY[i]);
     if (!NearAFloor(g_mapDungeon, tr.x, tr.y, tr.z) && !(alt && NearAFloor(g_mapDungeon, tr.x, g_trapAltY[i], tr.z))) return false;
     LevelPos at(tr.x, tr.z);
     return TrapOnLevel(tr, OnMapLevel);

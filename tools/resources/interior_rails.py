@@ -137,6 +137,32 @@ result = (magic+struct.pack('<I',n+len(records))+base[8:end]+new+
           tag+struct.pack('<I',len(sources))+base[end+8:offset]+
           b''.join(struct.pack('<3f',*p) for p in sources[ns:])+links)
 assert len(result)==16+28*(n+len(records))+12*len(sources)
+# Recover horizontal 4 m sections from the spacing between piece centres.
+# A neighbouring 1 m piece is 2.5 m away, another long piece is 4 m away.
+longs = {tuple(np.float32(p)) for (_,name),ps in spawns.items()
+         if name.startswith('Prop_Trap_Rail_Straight_4m') for p in ps}
+def axis(p):
+    x,y,z = p
+    for dx,dz in ((1,0),(0,1)):
+        if all(any((x+i*dx*r,y,z+i*dz*r) in group for r,group in ((2.5,rails),(4,longs)))
+               for i in (-1,1)):
+            return dx,dz
+    return 0,0
+
+result = bytearray(result)
+tracks = set()
+for j in range(n+len(records)):
+    at = 8+j*24
+    if result[at]!=4: continue
+    p = struct.unpack_from('<3f',result,at+4)
+    if p not in longs: continue
+    dx,dz = axis(p)
+    x,y,z = p
+    if dx or dz:
+        struct.pack_into('<2f',result,at+16,x+2*dx,z+2*dz)
+        tracks.add((x,y,z,dx,dz))
+print(len(tracks),'long rails')
+assert sum(6653<x<6667 and 1236<z<1250 and y==744 for x,y,z,dx,dz in tracks)==10
 all_traps = list(struct.iter_unpack('<B3x5f',result[8:end+len(new)]))
 fire = [(x,y,z,ex,ez) for k,x,y,z,ex,ez in all_traps
         if k==2 and 6675<x<6685 and abs(y-744)<1 and 1220<z<1232]
