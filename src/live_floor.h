@@ -214,6 +214,7 @@ inline bool Excluded(int site, float x, float y, float z) {
 inline float WallLimit(int site,float base) {
     if (site!=17) return 0;
     if (base==918) return 925.75f;
+    if (base==973) return 978.95f;
     if (base==977) return 986.75f;
     if (base==993) return 999.95f;
     if (base==997 || base==1001) return 1007.95f;
@@ -236,64 +237,50 @@ inline float LandingLift(int site,int base,float ax,float az,float vx,float vy,f
     return ShaftWeight(ax,az,vx,vz)*LandingPreview(vy)*std::clamp(8.0f-distance*0.22f,0.0f,5.5f);
 }
 
-// A single near plane can expose more real masonry at the back of
-// the visible room without adding height to the foreground partition.
-struct WallRise { float gx=0,gz=0,lift=0; };
-
-// Floor seven's south switch sits just below the Y1015 ceiling ribs.
-// Lean away from the lower central roof, keeping the cut below Y1011
-// at (3508,1962). Fade back to the level cut outside the switch room.
-inline WallRise SwitchWall(int site,float base,int deck,float ax,float az,float cut,
-                           float vx,float vy,float vz,float distance) {
-    if (site!=17 || base!=1009 || deck!=1013 || cut>1010.76f) return {};
-    const float weight=std::clamp((15-std::hypot(ax-3522,az-1953))/6,0.f,1.f)
-                      *std::clamp((-vz+0.45f*vx)*3,0.f,1.f);
-    if (weight<=0) return {};
-    constexpr float gx=0.16f,gz=-0.24f;
-    const float lift=1014.95f+gx*(ax-3523)+gz*(az-1946.5f)-cut;
-    // Keep the camera above the plane even at minimum tilt and zoom.
-    const float approach=lift-distance*(gx*vx+gz*vz);
-    const float clearance=1009-cut-distance*vy-1.2f;
-    const float blend=approach>0 ? std::clamp(clearance/approach,0.f,weight) : weight;
-    return {blend*gx,blend*gz,blend*lift};
+// The renderer has one clipping plane. Keep it horizontal across the
+// whole room. The switch gallery has a taller ceiling than the central
+// roof, whose low ribs still need the normal RoofTrim when focused.
+inline float RoomTop(int site,float base,float x,float z,float vx,float vy,float vz) {
+    if (site!=17) return 0;
+    if (base==1009) {
+        // Vote over nearby air columns. Ignore solid walls and open
+        // shafts so a pillar or a gap under the cursor cannot set the cut.
+        int high=0,low=0;
+        for (int i=int(x)-4;i<=int(x)+4;++i) for (int j=int(z)-4;j<=int(z)+4;++j) {
+            if (i<3480 || i>=3536 || j<1928 || j>=1984) continue;
+            const auto column=spire_deck::columns[0][(i-3480)*56+j-1928]>>(1009-992);
+            if (column&3) continue;
+            if (column&0x3c) ++low;       // Y1011..1014
+            else if (column&0xc0) ++high; // Y1015 ribs and Y1016 slab
+        }
+        return high>=8 && high>low ? 1014.95f : 0;
+    }
+    const float top=WallLimit(site,base);
+    if (base==997 || base==1001)
+        return top+3.05f*ShaftWeight(x,z,vx,vz)*LandingPreview(vy);
+    return top;
 }
-template<class Grid>
-WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
-                      float vx,float vy,float vz) {
-    const float extra=WallLimit(site,grid.lo)-cut;
-    if (extra<=0 || vy>=0) return {};
-    float nearEdge=1e6f,farEdge=-1e6f;
-    for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
+
+// Preserve the projected face beside a missing or sealed walk cell.
+// The final voxel mask can still remove cavity floors behind that face.
+template<class Grid,class Stamp>
+void FrameWalls(int site,const Grid& grid,float top,Stamp stamp) {
+    if (site!=17 || top<=grid.lo) return;
+    auto valid=[&](int i,int j) {
+        if (i<0 || j<0 || i>=grid.w || j>=grid.h) return false;
         const auto y=grid.span[2*(size_t(j)*grid.w+i)];
-        if (y==65535) continue;
-        const float x=float(grid.x0+2*i+1),z=float(grid.z0+2*j+1);
-        if (Excluded(site,x,y,z)) continue;
-        const float depth=(x-ax)*vx+(z-az)*vz;
-        nearEdge=std::min(nearEdge,depth);
-        farEdge=std::max(farEdge,depth);
+        return y!=65535 && !Excluded(site,float(grid.x0+2*i+1),y,float(grid.z0+2*j+1));
+    };
+    for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
+        if (!valid(i,j)) continue;
+        const float y=grid.span[2*(size_t(j)*grid.w+i)];
+        auto edge=[&](int dx,int dz) {
+            if (valid(i+dx,j+dz)) return;
+            for (float h=top;h>y+1;h-=3)
+                stamp(float(grid.x0+2*i+1+dx),h,float(grid.z0+2*j+1+dz));
+        };
+        edge(-1,0); edge(1,0); edge(0,-1); edge(0,1);
     }
-    if (farEdge<nearEdge) return {};
-    const float margin=std::fabs(vx)+std::fabs(vz);
-    nearEdge-=margin;
-    farEdge+=margin;
-    float landing=0;
-    // The Spire lava shaft ends at z=1954. The remote west wing extends
-    // another 16 m south and otherwise steals the rise from this wall.
-    // Blend back to the full span as the camera leaves the shaft.
-    if (grid.lo==997 || grid.lo==1001) {
-        const float weight=ShaftWeight(ax,az,vx,vz);
-        const float wall=(3514-ax)*vx+(1954-az)*vz+5*std::fabs(vx);
-        farEdge+=weight*(std::clamp(wall,nearEdge,farEdge)-farEdge);
-        // At a shallow angle the climb should end on the 1009 m landing.
-        // Fade out the extra headroom before the overhead floor plan.
-        landing=3.05f*weight*LandingPreview(vy);
-    }
-    // Foreground clearance is already trimmed at grazing angles. Keep
-    // the far end pinned to the slab even at minimum tilt (0.35 radians).
-    const float span=std::max(7.0f,farEdge-nearEdge);
-    const float rise=extra+landing;
-    const float slope=rise/span;
-    return {vx*slope,vz*slope,rise-farEdge*slope};
 }
 
 // A visible shaft can be deeper than the light and preview band.

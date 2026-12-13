@@ -13,18 +13,17 @@ struct Grid {
 
 int main(int argc, char** argv) {
     namespace deck = live_floor::spire_deck;
-    for (float tilt : {0.35f,0.52f,0.85f}) {
-        const float vz=-std::cos(tilt),vy=-std::sin(tilt);
-        const auto wall=live_floor::SwitchWall(17,1009,1013,3522,1954,1010.75f,0,vy,vz,12);
-        auto height=[&](float x,float z) {
-            return 1010.75f+wall.lift+wall.gx*(x-3522)+wall.gz*(z-1954);
-        };
-        assert(height(3523,1946.5f)>1014.8f && height(3523,1946.5f)<1015);
-        assert(height(3508,1962)<1011);
-        assert(height(3522,1954-12*vz)<1009-12*vy-1);
+    for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
+        for (float facing : {-1.f,1.f}) {
+            const float vz=facing*std::cos(tilt),vy=-std::sin(tilt);
+            assert(live_floor::RoomTop(17,1009,3522,1954,0,vy,vz)==1014.95f);
+            assert(live_floor::RoomTop(17,1009,3508,1962,0,vy,vz)==0);
+            assert(live_floor::RoomTop(16,1009,3522,1954,0,vy,vz)==0);
+        }
     }
-    assert(live_floor::SwitchWall(17,1009,1013,3508,1962,1010.75f,0,-.5f,-.86f,12).lift==0);
-    assert(live_floor::SwitchWall(17,1009,1013,3522,1954,1010.75f,0,-.5f,.86f,12).lift==0);
+    assert(live_floor::RoomTop(17,1009,3513,1972,0,-1,0)==0);
+    assert(live_floor::RoomTop(17,1009,3516,1947,0,-1,0)==1014.95f);
+    assert(live_floor::RoomTop(17,973,3522,1957,0,-1,0)==978.95f);
     Grid swingRoom{3492,1968,1,1,{978,981},977,982};
     Grid underSwing{3492,1958,1,1,{973,974},973,977};
     Grid overSwing{3492,1958,1,1,{993,993},993,997};
@@ -41,33 +40,26 @@ int main(int argc, char** argv) {
     }
     assert(!live_floor::LedgeHook(17,gap,3508,981,1952));
     assert(!live_floor::LedgeHook(17,gap,3508,978,1946.5f));
-    Grid wallRoom{3514,1954,1,10,std::vector<uint16_t>(20,1001),997,1003};
-    for (float facing : {-0.6f,0.6f}) {
-        const auto wall=live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.8f,facing);
-        assert(wall.gz*facing>0);
-        assert(std::fabs(wall.lift-10*std::fabs(wall.gz))<0.001f);
-        const float farRise=wall.lift+10*std::fabs(wall.gz);
-        if (facing<0) assert(farRise>2.95f && farRise<4);
-        else assert(std::fabs(farRise-2.95f)<0.001f);
-    }
-    assert(std::fabs(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-1,0).lift-2.95f)<0.001f);
-    assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.34f,0.94f).lift>0);
-    assert(live_floor::BoundaryRise(16,wallRoom,3515,1964,1005,0,-1,0).lift==0);
-    // A remote wing must not lower the shaft wall as the camera tilts.
-    Grid wing{3490,1938,13,20,std::vector<uint16_t>(520,65535),997,1003};
-    wing.span[0]=wing.span[1]=wing.span[518]=wing.span[519]=1001;
+    Grid wallRoom{3514,1954,2,1,{1001,1001,1001,1001},997,1003};
+    int faces=0;
+    auto count=[&](float x,float y,float z) {
+        assert(x!=3516 || z!=1955);
+        if (y==1007.95f) ++faces;
+    };
+    live_floor::FrameWalls(17,wallRoom,1007.95f,count);
+    assert(faces==6);
+    wallRoom.span[2]=65535;
+    faces=0;
+    live_floor::FrameWalls(17,wallRoom,1007.95f,[&](float,float y,float) {
+        if (y==1007.95f) ++faces;
+    });
+    assert(faces==4);
     for (float down : {std::sin(0.35f),0.35f,0.42f,0.53f,0.8f}) {
-        const auto plane=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-down,-std::sqrt(1-down*down));
-        const float top=1003+plane.lift-6*plane.gz;
+        const float top=live_floor::RoomTop(17,997,3514,1960,0,-down,-std::sqrt(1-down*down));
         if (down<0.6f) assert(std::fabs(top-1011)<0.001f);
         else assert(top>1007.95f && top<1009);
-        assert(std::fabs(plane.lift+18*plane.gz)<0.001f);
     }
-    const auto overhead=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-1,0);
-    assert(std::fabs(1003+overhead.lift-1007.95f)<0.001f);
-    const auto close=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-0.35f,-0.93675f);
-    const float lift=live_floor::LandingLift(17,997,3514,1960,0,-0.35f,-0.93675f,12);
-    assert(1003+close.lift+12*0.93675f*close.gz<1001+lift+12*0.35f-1);
+    assert(live_floor::RoomTop(17,997,3514,1960,0,-1,0)==1007.95f);
     assert(live_floor::LandingLift(17,997,3514,1960,0,-1,0,16)==0);
     assert(live_floor::LandingLift(17,997,3514,1960,0,-0.5f,0.866f,16)==0);
     assert(live_floor::LandingLift(17,1009,3514,1960,0,-0.5f,-0.866f,16)==0);

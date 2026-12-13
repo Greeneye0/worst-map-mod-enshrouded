@@ -20895,7 +20895,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, int site, const float* view) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -20922,11 +20922,9 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         const float clearance = std::clamp(g_cutHeight - trim - 0.65f, 0.65f, 1.6f);
         const float target = storey->rows.CutTarget(h0, storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
-        const auto wall=live_floor::BoundaryRise(site,*storey,ax,az,h0+g_cutHeight-trim+lift,
-                                                 view[2],view[6],view[10]);
         AcquireSRWLockExclusive(&g_leanLock);
-        g_leanGX = wall.gx, g_leanGZ = wall.gz;
-        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift+wall.lift;
+        g_leanGX = g_leanGZ = 0;
+        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift;
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -21803,6 +21801,7 @@ void DrawInner(uint8_t* client, void* w) {
     // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
     // height under its middle (or the nearest of its floor within some 24 m).
     const halls::DetailLevel* selected = nullptr;
+    float roomTop = 0;
     const halls::DetailLevel* floorBelow = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
@@ -22048,8 +22047,13 @@ void DrawInner(uint8_t* client, void* w) {
             live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
             live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
             reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist);
-        const float lift = selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo
-            ? live_floor::LandingLift(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10],g_dist) : 0;
+        if (selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo && !reveal &&
+            live_floor::CompactBand(selected->lo,selected->hi))
+            roomTop=live_floor::RoomTop(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10]);
+        // Keep the eye clear of the level cut at close zoom and shallow tilt.
+        const float lift=roomTop>0 ? std::max(
+            live_floor::LandingLift(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10],g_dist),
+            roomTop+1.25f-(py+g_panYGoal-g_dist*view[6])) : 0;
         g_landingLift += (lift-g_landingLift)*live_floor::Blend(elapsed,12.0f);
         if (std::fabs(lift-g_landingLift)<0.02f) g_landingLift=lift;
         const float cameraGoal = g_panYGoal + reveal*(live_floor::spire_jump::height-py-g_panYGoal);
@@ -22079,24 +22083,19 @@ void DrawInner(uint8_t* client, void* w) {
     if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, adjustCut && !reveal ? cutSite : -1, view);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
         ? live_floor::spire_deck::RoofTrim(cutSite,selected->lo,selected->rows.raisedDeck,
                                           g_feetY,g_cutHeight+LeanNow().lift,trim)
         : trim;
-    if (adjustCut && g_cutAuto && g_leanOn && !reveal) {
-        const auto wall=live_floor::SwitchWall(cutSite,selected->lo,selected->rows.raisedDeck,
-            px+g_panX,pz+g_panZ,g_feetY+g_cutHeight+LeanNow().lift-autoTrim,
-            view[2],view[6],view[10],g_dist);
-        if (wall.gz!=0) {
-            AcquireSRWLockExclusive(&g_leanLock);
-            g_leanGX=wall.gx, g_leanGZ=wall.gz, g_leanLift+=wall.lift;
-            ReleaseSRWLockExclusive(&g_leanLock);
-        }
-    }
     g_wallTrim = autoTrim - g_cutOffset;
+    if (roomTop>0 && adjustCut && g_leanOn) {
+        const float eyeY=-(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]);
+        const float top=std::min(roomTop,eyeY-1.1f);
+        g_wallTrim=std::min(autoTrim,g_feetY+g_cutHeight+LeanNow().lift-top)-g_cutOffset;
+    }
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
     const float fx = px + g_panX, fz = pz + g_panZ;

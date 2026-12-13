@@ -123,22 +123,13 @@ struct LiveDungeonMesh {
                     }
                 }
         });
-        // At shallow tilt the wall above the lava projects well beyond
-        // the floor stamps. Include its face before hiding cavity solids.
+        live_floor::FrameWalls(site,lv,cavityCut,mark);
+        // The climb ends inside the floor grid, at the lip of the shaft.
         if (site==17 && (lv.lo==997 || lv.lo==1001) && cavityCut>0) {
-            const auto lean=LeanNow();
             for (int i=3510;i<=3519;i+=2) {
-                const float top=cavityCut+float(lean.gx*(i-lean.ax)+lean.gz*(1954-lean.az));
-                for (float h=997;h<=std::min(top,1011.0f);h+=3)
+                for (float h=997;h<=std::min(cavityCut,1011.0f);h+=3)
                     stamp({float(i),h,1954});
-                if (top>1009) stamp({float(i),1009,1952});
-            }
-        }
-        if (site==17 && lv.lo==1009 && cavityCut>0) {
-            const auto lean=LeanNow();
-            for (int i=3510;i<=3527;i+=2) {
-                const float top=cavityCut+float(lean.gx*(i-lean.ax)+lean.gz*(1946-lean.az));
-                if (top>1011) stamp({float(i),std::min(top,1015.f),1946});
+                if (cavityCut>1009) stamp({float(i),1009,1952});
             }
         }
         // The normal edge feather extends six metres around each floor
