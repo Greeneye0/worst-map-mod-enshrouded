@@ -3791,8 +3791,86 @@ bool MapBeaconAt(float x, float z) {
     return false;
 }
 
+char PadLetter(uint32_t i) { return static_cast<char>('A' + (i/2)%26); }
+
+bool PadLink(const Dungeon& d, uint32_t i, PadExit& link) {
+    if (i >= d.Pads()+d.Exits()) return false;
+    const auto first = d.firstBeacon+d.Beacons();
+    const Beacon& p = g_beacons[first+i];
+    if (i < d.Pads()) {
+        if ((i^1u) >= d.Pads()) return false;
+        link = {p,g_beacons[first+(i^1u)],false};
+        return true;
+    }
+    for (const auto& exit : kPadExits) {
+        const auto& a = exit.source;
+        if (std::fabs(p.x-a.x)<0.1f && std::fabs(p.y-a.y)<0.1f && std::fabs(p.z-a.z)<0.1f) {
+            link = exit;
+            return true;
+        }
+    }
+    return false;
+}
+
+void DrawPadBadge(void* widget, uint32_t i, bool paired, float x, float y) {
+    const float r = paired ? 15.0f : 11.0f;
+    const uint32_t ink = paired ? 0xffd8c85au : 0xff3cc8f8u;
+    DrawAssetRectAbs(widget,kCirclePrimitive,x-r,y-r,2*r,2*r,0xff0a0e10u,0.85f);
+    DrawAssetRectAbs(widget,kCircleOutlinePrimitive,x-r,y-r,2*r,2*r,ink,0.95f);
+    if (paired) {
+        const char letter[] = {PadLetter(i),0};
+        DrawLabelAbs(x-r,y-r+1,2*r,2*r,letter,ink,0.95f,TextAlignH::Center,TextAlignV::Center,nullptr,0.75f);
+    } else DrawAssetRectAbs(widget,kCircleOutlinePrimitive,x-6,y-6,12,12,ink,0.95f);
+}
+
+void DrawPadDestination(void* widgetRaw,int site,const PadExit& link,float px,float py,float right) {
+    if (link.outside) {
+        const char* label=umm_lang::T(umm_lang::Str::OverworldMap);
+        const float w=umm_lang::TextWidth(label)*1.4f+20;
+        const float x=px+18+w<right ? px+18 : px-18-w;
+        DrawSolidRectAbs(widgetRaw,x,py-14,w,28,0xff15191au,0.94f);
+        DrawLabelAbs(x,py-14,w,28,label,0xff3cc8f8u,1,TextAlignH::Center,TextAlignV::Center);
+        return;
+    }
+    const auto number = [&](const Beacon& b) {
+        int part, level;
+        PlaceLevel(site,b.x,b.y,b.z,part,level);
+        return SplitParts(site) ? part : LevelsBelow(site,part)+level;
+    };
+    const int fp=number(link.source), fq=number(link.target);
+    const float y=link.source.y, ty=link.target.y;
+    constexpr float level=1.0f;
+    if (!(fp >= 0 && fq >= 0 ? fp != fq : std::fabs(ty - y) > 6.0f)) return;
+    const bool up = ty > y;
+    const uint32_t ink = 0xffd8c85au;
+    const float h = 22.0f, w = fq >= 0 ? 40.0f : 24.0f, x0 = px + 19 + w < right ? px + 18 : px - 18 - w, y0 = py - h * 0.5f;
+    // the chip: a dark pill with a thin teal edge
+    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 - 1.0f, y0 - 1.0f, h + 2.0f, h + 2.0f, ink, 0.55f * level);
+    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 + w - h - 1.0f, y0 - 1.0f, h + 2.0f, h + 2.0f, ink, 0.55f * level);
+    DrawSolidRectAbs(widgetRaw, x0 + h * 0.5f, y0 - 1.0f, w - h, h + 2.0f, ink, 0.55f * level);
+    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0, y0, h, h, 0xff0a0e10u, 0.92f * level);
+    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 + w - h, y0, h, h, 0xff0a0e10u, 0.92f * level);
+    DrawSolidRectAbs(widgetRaw, x0 + h * 0.5f, y0, w - h, h, 0xff0a0e10u, 0.92f * level);
+    // the arrow: a filled triangle (1 px rows) over a stem, 12 px tall
+    const float cx = x0 + 12.0f, top = y0 + 4.0f, triH = 7.0f, stemH = 5.0f;
+    for (int k = 0; k < static_cast<int>(triH); ++k) {
+        const float f = (k + 0.5f) / triH, half = 0.5f + 5.0f * f; // narrow at the tip
+        const float ry = up ? top + k : top + stemH + triH - 1.0f - k;
+        DrawSolidRectAbs(widgetRaw, cx - half, ry, half * 2.0f, 1.0f, ink, 0.95f * level);
+    }
+    DrawSolidRectAbs(widgetRaw, cx - 1.5f, up ? top + triH : top, 3.0f, stemH, ink, 0.95f * level);
+    if (fq >= 0) {
+        char num[8];
+        std::snprintf(num, sizeof(num), "%d", fq + 1);
+        DrawLabelAbs(x0 + 20.0f, y0, w - 22.0f, h, num, 0xfff0ecdcu, 0.95f * level, TextAlignH::Center, TextAlignV::Center,
+                     nullptr, 0.85f);
+    }
+}
+
+int g_clickedPad = -1;
+
 bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx, float my,
-                    bool clicked) {
+                    bool clicked, bool padClickAllowed) {
     if (!MapActive() || !widgetRaw) return false;
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     // In the 3D view too (from DrawSpinPins, no map state): each thing where it stands in the view ("3d view is not
@@ -3813,37 +3891,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     constexpr float kBadge = 26.0f;
     bool anyHovered = false;
     int shownPads = 0, shownExits = 0, shownBeacons = 0; // on the floor shown, for the legend
-    // A pad that takes you to another floor, while hovered: a chip to the ring's right, a smooth arrow up or down and
-    // the floor it takes you to (only on hover, no text title: 2026-11-09)
-    auto floorArrow = [&](float px, float py, float y, float ty, float level) {
-        const int fp = FloorCount(g_mapDungeon) > 1 ? FloorAt(g_mapDungeon, y) : -1;
-        const int fq = FloorCount(g_mapDungeon) > 1 ? FloorAt(g_mapDungeon, ty) : -1;
-        if (!(fp >= 0 && fq >= 0 ? fp != fq : std::fabs(ty - y) > 6.0f)) return;
-        const bool up = ty > y;
-        const uint32_t ink = 0xffd8c85au;
-        const float h = 22.0f, w = fq >= 0 ? 40.0f : 24.0f, x0 = px + 18.0f, y0 = py - h * 0.5f;
-        // the chip: a dark pill with a thin teal edge
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 - 1.0f, y0 - 1.0f, h + 2.0f, h + 2.0f, ink, 0.55f * level);
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 + w - h - 1.0f, y0 - 1.0f, h + 2.0f, h + 2.0f, ink, 0.55f * level);
-        DrawSolidRectAbs(widgetRaw, x0 + h * 0.5f, y0 - 1.0f, w - h, h + 2.0f, ink, 0.55f * level);
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0, y0, h, h, 0xff0a0e10u, 0.92f * level);
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x0 + w - h, y0, h, h, 0xff0a0e10u, 0.92f * level);
-        DrawSolidRectAbs(widgetRaw, x0 + h * 0.5f, y0, w - h, h, 0xff0a0e10u, 0.92f * level);
-        // the arrow: a filled triangle (1 px rows) over a stem, 12 px tall
-        const float cx = x0 + 12.0f, top = y0 + 4.0f, triH = 7.0f, stemH = 5.0f;
-        for (int k = 0; k < static_cast<int>(triH); ++k) {
-            const float f = (k + 0.5f) / triH, half = 0.5f + 5.0f * f; // narrow at the tip
-            const float ry = up ? top + k : top + stemH + triH - 1.0f - k;
-            DrawSolidRectAbs(widgetRaw, cx - half, ry, half * 2.0f, 1.0f, ink, 0.95f * level);
-        }
-        DrawSolidRectAbs(widgetRaw, cx - 1.5f, up ? top + triH : top, 3.0f, stemH, ink, 0.95f * level);
-        if (fq >= 0) {
-            char num[8];
-            std::snprintf(num, sizeof(num), "%d", fq + 1);
-            DrawLabelAbs(x0 + 20.0f, y0, w - 22.0f, h, num, 0xfff0ecdcu, 0.95f * level, TextAlignH::Center, TextAlignV::Center,
-                         nullptr, 0.85f);
-        }
-    };
+    int padClick = -1;
     // The door, switch, barrier or trap under the cursor (as DrawMapPlan draws them: a vault's, on the level shown), for
     // Embervale Teleport: it lands beside it (keepOff), never on a plate or in a doorway. No title (the map shows none).
     if (haveCursor && IsVault(g_mapDungeon) && !in3d) {
@@ -3869,66 +3917,26 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
             NoteHoverSpot(best->x, best->y, best->z, umm_lang::T(s), true);
         }
     }
-    // A vault's teleport pads (they link its sections): a teal ring with its pair's letter, the two pads that take you to
-    // each other alike (A and A, B and B: make_halls.py stores pad 2k beside its partner 2k + 1), dimmed off your floor
-    // like the beacons, under them
-    for (uint32_t i = 0; i < d.Pads(); ++i) {
+    for (uint32_t i = 0; i < d.Pads() + d.Exits(); ++i) {
         const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + i];
-        float px = 0.0f, py = 0.0f;
-        if (!place(p.x, p.y, p.z, px, py) || py - 15.0f < top) continue;
-        LevelPos at(p.x, p.z);
-        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
-        // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
-        // stood on showed dimmed, "there isn't one", 2026-11-09)
-        if (!OnMapLevel(p.y)) continue;
-        ++shownPads;
-        const float level = !OnMapLevel(p.y) ? 0.4f : 1.0f;
-        // 30 px with the letter at 0.75: at 22 px a C filled its ring, at 28 px / 0.85 a B still did ("cramped",
-        // 2026-11-09); kPadLetterDy nudges the letter to the ring's optical middle
-        constexpr float kPadRing = 30.0f, kPadLetterDy = 1.0f;
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, px - kPadRing * 0.5f, py - kPadRing * 0.5f, kPadRing, kPadRing, 0xff0a0e10u, 0.85f * level);
-        DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, px - kPadRing * 0.5f, py - kPadRing * 0.5f, kPadRing, kPadRing, 0xffd8c85au,
-                         0.95f * level);
-        const char letter[2] = {static_cast<char>('A' + (i / 2) % 26), 0};
-        DrawLabelAbs(px - kPadRing * 0.5f, py - kPadRing * 0.5f + kPadLetterDy, kPadRing, kPadRing, letter, 0xffd8c85au, 0.95f * level,
-                     TextAlignH::Center, TextAlignV::Center, nullptr, 0.75f);
-        // Hovered, with its partner on another floor: where it takes you (up or down, which floor)
-        if (const uint32_t j = i ^ 1u; j < d.Pads() && haveCursor && std::hypot(mx - px, my - py) <= kPadRing * 0.5f + 2.0f) {
-            floorArrow(px, py, p.y, g_beacons[d.firstBeacon + d.Beacons() + j].y, level);
-            anyHovered = true;
+        float px = 0, py = 0;
+        const bool paired = i < d.Pads();
+        if (!place(p.x,p.y,p.z,px,py) || py - (paired ? 15 : 11) < top) continue;
+        LevelPos at(p.x,p.z);
+        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon,p.y) != g_mapFloor) || OffMapLevel(p.y) || !OnMapLevel(p.y)) continue;
+        if (paired) ++shownPads;
+        else ++shownExits;
+        DrawPadBadge(widgetRaw, i, paired, px, py);
+        if (!haveCursor || std::hypot(mx-px,my-py) > (paired ? 17 : 13)) continue;
+        anyHovered = true;
+        char name[96];
+        if (paired) std::snprintf(name,sizeof(name),"%s %c",umm_lang::T(umm_lang::Str::Teleporter),PadLetter(i));
+        NoteHoverSpot(p.x,p.y,p.z,paired ? name : umm_lang::T(umm_lang::Str::OneWayTeleport),true);
+        PadExit link{};
+        if (PadLink(d,i,link)) {
+            DrawPadDestination(widgetRaw,g_mapDungeon,link,px,py,viewRight);
+            if (clicked && padClickAllowed) padClick = int(i);
         }
-        if (haveCursor && std::hypot(mx - px, my - py) <= kPadRing * 0.5f + 2.0f) {
-            char name[96];
-            std::snprintf(name, sizeof(name), "%s %s", umm_lang::T(umm_lang::Str::Teleporter), letter);
-            NoteHoverSpot(p.x, p.y, p.z, name, true);
-        }
-    }
-    // The pads that take you out of the vault (to its entrance in the Ancient Lands): an amber double ring
-    for (uint32_t i = 0; i < d.Exits(); ++i) {
-        const Beacon& p = g_beacons[d.firstBeacon + d.Beacons() + d.Pads() + i];
-        float px = 0.0f, py = 0.0f;
-        if (!place(p.x, p.y, p.z, px, py) || py - 11.0f < top) continue;
-        LevelPos at(p.x, p.z);
-        if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, p.y) != g_mapFloor) || OffMapLevel(p.y)) continue; // only the floor shown's pads
-        // ... and on the level shown: a floor can hold levels a room's height apart (a pad 12 m under the ledge you
-        // stood on showed dimmed, "there isn't one", 2026-11-09)
-        if (!OnMapLevel(p.y)) continue;
-        ++shownExits;
-        const float level = !OnMapLevel(p.y) ? 0.4f : 1.0f;
-        if (haveCursor && std::hypot(mx - px, my - py) <= 13.0f) NoteHoverSpot(p.x, p.y, p.z, umm_lang::T(umm_lang::Str::OneWayTeleport), true);
-        DrawAssetRectAbs(widgetRaw, kCirclePrimitive, px - 11.0f, py - 11.0f, 22.0f, 22.0f, 0xff0a0e10u, 0.85f * level);
-        DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, px - 11.0f, py - 11.0f, 22.0f, 22.0f, 0xff3cc8f8u, 0.95f * level);
-        DrawAssetRectAbs(widgetRaw, kCircleOutlinePrimitive, px - 6.0f, py - 6.0f, 12.0f, 12.0f, 0xff3cc8f8u, 0.95f * level);
-        // where it takes you, while hovered (traps.bin kind 8: its destination's height)
-        LoadTraps();
-        for (const Trap& t : g_traps)
-            if (t.kind == 8 && std::fabs(t.x - p.x) < 1.0f && std::fabs(t.z - p.z) < 1.0f && std::fabs(t.y - p.y) < 2.0f) {
-                if (haveCursor && std::hypot(mx - px, my - py) <= 13.0f) { // hovered: where it takes you
-                    floorArrow(px - 3.0f, py, p.y, t.ex, level);
-                    anyHovered = true;
-                }
-                break;
-            }
     }
     for (uint32_t i = 0; i < d.Beacons(); ++i) {
         const Beacon& b = g_beacons[d.firstBeacon + i];
@@ -3970,6 +3978,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     if (IsVault(g_mapDungeon))
         DrawVaultLegend(widgetRaw, rootRect[0] + 24.0f, rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 64.0f - 16.0f, g_mapTrapKinds, shownBeacons,
                         shownPads, shownExits);
+    if (padClick >= 0) g_clickedPad = padClick;
     return anyHovered; // you and the other players: DrawDungeonMapPlayers (map_key_panel.cpp)
 }
 

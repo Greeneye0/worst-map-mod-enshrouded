@@ -81,4 +81,11 @@ assert {(3508,981,1946.5), (3508,981,1957.5)} <= hooks  # Opposite ledges above 
 lines += ['};','constexpr HookPoint kLedgeHooks[] = {']
 for values in sorted(hooks | ledge_hints):
     lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
+# Keep full one-way destinations for map navigation. Paired pads are already in halls.bin.
+lines += ['};', 'struct PadExit { Beacon source, target; bool outside; };', 'constexpr PadExit kPadExits[] = {']
+for dataset, outside in [('spire_pads.pkl', 'false'), ('vault_pads.pkl', 'true')]:
+    sites = pickle.loads(Path(dataset).read_bytes())
+    for source, target in sorted(link for site in sites.values() for link in site['exits']):
+        points = ['{' + ', '.join(f'{n:.2f}f' for n in p) + '}' for p in (source, target)]
+        lines.append('    {' + ', '.join(points + [outside]) + '},')
 Path('../../src/interior_passages.inl').write_text('\n'.join(lines+['};','']))

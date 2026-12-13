@@ -487,6 +487,8 @@ volatile bool g_dungeonFromPin = false, g_escToOverworld = false;
 volatile bool g_spinMouse = false, g_spinEsc = false, g_spinUp = false;
 volatile bool g_spinTurning = false; // a right-drag turns the view: the pointer hidden and held where the drag began
 volatile LONG g_spinWheel = 0;
+volatile LONG g_floorWheelRaw = 0, g_floorWheelWindow = 0;
+volatile bool g_floorWheelEnabled = false;
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
 // The live view's mouse (dev prototype): while it is up the game's raw mouse input is taken (the game would turn its
 // camera, swing and block), its moves, buttons and wheel kept for the view; with the right button held the moves go
@@ -909,6 +911,8 @@ bool g_vanillaWorldMap = false;
 // own floor plan (halls.inl); off, they show the overworld as the game does
 std::atomic<int> g_openDungeonMap{-1}; // "Dungeon Map" picked in a dungeon pin's menu: opened on the map's next frame
 bool g_dungeonMaps = true;
+int g_dungeonView = 0; // 0 default, 2 flat, 3 perspective
+
 // Settings > Advanced > Nearby Creatures Only: the creature rows' spawn points are left off the minimap, which shows the
 // live creatures within 75 m instead (creature_live.inl), and G G lights them; the World Map keeps the spawn points
 // ("creatures should still be visible on the main map", 2026-11-11)
@@ -1585,6 +1589,23 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
             }
         }
 #endif
+        if (g_floorWheelEnabled && !g_mapKeyWheelCapture && !g_settingsOpen && !g_findDialogOpen &&
+            GetTickCount64()-g_mapKeyLastFrameTick<250 && (GetAsyncKeyState(VK_CONTROL)&0x8000)) {
+            // The game reads raw input, while some mice also send a window message.
+            // Consume both and count only one stream per frame.
+            if (msg->message==WM_MOUSEWHEEL) {
+                InterlockedExchangeAdd(&g_floorWheelWindow,GET_WHEEL_DELTA_WPARAM(msg->wParam));
+                msg->message=WM_NULL;
+            } else if (msg->message==WM_INPUT) {
+                RAWINPUT ri{};
+                UINT size=sizeof(ri);
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam),RID_INPUT,&ri,&size,sizeof(RAWINPUTHEADER))!=UINT(-1) &&
+                    ri.header.dwType==RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags&RI_MOUSE_WHEEL)) {
+                    InterlockedExchangeAdd(&g_floorWheelRaw,static_cast<SHORT>(ri.data.mouse.usButtonData));
+                    msg->message=WM_NULL;
+                }
+            }
+        }
         if (g_spinMouse && GetTickCount64() - g_mapKeyLastFrameTick < 250) {
             if (msg->message == WM_MOUSEWHEEL) {
                 InterlockedExchangeAdd(&g_spinWheel, GET_WHEEL_DELTA_WPARAM(msg->wParam));
@@ -3516,6 +3537,8 @@ std::vector<MarkStep> g_markUndo, g_markRedo;
 std::atomic<int> g_devHistoryStep{0}; // 1 undo, 2 redo, from the bridge
 #endif
 uint64_t g_historySeq = 1;
+bool ReplayPadView(uint8_t* mapState,bool undo,uint64_t newerThan);
+void ClearPadRedo();
 bool ToggleChestClearedNearWorldPos(float wx, float wz, float maxRadiusMeters);
 bool TogglePlaceDone(int32_t x, int32_t z, bool& nowDone);
 extern bool g_markClickOnWorldMap;
@@ -3528,6 +3551,7 @@ void NoteMarkStep(int kind, float wx, float wz, float r, float shift, float ches
     g_markUndo.push_back({kind, wx, wz, r, shift, chestR, onMap, ++g_historySeq});
     if (g_markUndo.size() > 50) g_markUndo.erase(g_markUndo.begin());
     g_markRedo.clear();
+    ClearPadRedo();
     g_filterRedo.clear();
 }
 
@@ -3646,6 +3670,7 @@ void UpdateFilterHistory(uint8_t* client, uint8_t* mapState, bool keysFree) {
         if (g_filterUndo.size() > kMaxSteps) g_filterUndo.erase(g_filterUndo.begin());
         g_filterRedo.clear();
         g_markRedo.clear();
+        ClearPadRedo();
         changed = true;
     }
     const bool first = g_filterLastSeen.states.empty();
@@ -3669,6 +3694,8 @@ void UpdateFilterHistory(uint8_t* client, uint8_t* mapState, bool keysFree) {
         auto& mFrom = undo ? g_markUndo : g_markRedo;
         auto& mTo = undo ? g_markRedo : g_markUndo;
         const auto& fFrom = undo ? g_filterUndo : g_filterRedo;
+        if (ReplayPadView(mapState,undo,std::max(mFrom.empty() ? uint64_t{} : mFrom.back().seq,
+                                               fFrom.empty() ? uint64_t{} : fFrom.back().seq))) return;
         if (!mFrom.empty() && (fFrom.empty() || mFrom.back().seq > fFrom.back().seq)) {
             MarkStep s = mFrom.back();
             mFrom.pop_back();
@@ -10218,7 +10245,12 @@ float SettingsCardWidth() {
 
 bool SetVanillaWorldMap(bool on); // below
 void SaveMinimapConfig();
-// Dungeon Maps on or off; off, an open dungeon map turns back into the overworld at once
+void RememberDungeonView(int mode) {
+    if (g_dungeonView == mode) return;
+    g_dungeonView = mode;
+    async_io::IniWrite("MinimapV2","DungeonView",mode == 3 ? "3" : "2",GetMinimapConfigPath().c_str());
+}
+// Turning off dungeon maps returns an open dungeon map to the overworld.
 void SetDungeonMaps(bool on) {
     g_dungeonMaps = on;
     if (!on) {
@@ -11476,6 +11508,8 @@ constexpr int kMapZoomWindow = 5;
 constexpr int kOverworldFirstStep = 2;
 int g_mapZoomWindowStart = kOverworldFirstStep;
 
+#include "pad_navigation.inl"
+
 // Zooms the World Map to the closest step that fits w x h metres into areaW x areaH (UI units); the window of steps
 // slides along when that step is outside it
 void FitMapZoom(uint8_t* mapState, float w, float h, float areaW, float areaH) {
@@ -11565,7 +11599,7 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
 bool s_lmbRmbWas = false;
 uint64_t g_spinPivotTick = 0; // the spin view last turned: its pivot's mark shows, and fades out after
 // The spin view's pins (step 2: you and the chests on the level shown; no stems, nothing hidden behind walls yet)
-void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked);
+void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked, bool padClick);
 uint64_t g_spinPinHoverTick = 0; // a pin of the spin view under the cursor (its name shows; a click is the pin's)
 // The ground under the cursor in the spin view (no pin there): where a new pin would stand. A ghost pin shows it (the
 // user, 2026-11-25: "an intuitive way ... to visually see what x, y, z the marker is going at", no numbers to read),
@@ -11830,11 +11864,22 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // entrance (where the game puts you on it; your own spot is the empty rock of the halls' corner)
         s_openOnEntrance = false;
         halls::OnMapOpen(client);
+        g_padUndo.clear();
+        g_padRedo.clear();
+        if (g_pendingExit && nowMapTick>g_pendingExit) g_pendingExit=0;
+        const bool restoreDungeon = g_screenBeforeMap == 1 && g_dungeonMaps && halls::MapActive() &&
+                                    !g_pendingExit && g_dungeonView != 0;
+        if (restoreDungeon && g_dungeonView == 3) {
+#ifdef UMM_DEV_BRIDGE
+            if (live_view::OpenFromMap(-1)) return;
+#endif
+            halls::spin::Enter(halls::g_mapPx,halls::g_mapPy,halls::g_mapPz);
+        }
         // In an Ancient Spire (you mostly come to it by its teleport, onto its top): the overworld first, the spire's
         // floors one click or Ctrl+D away (the user, 2026-11-14)
         if (halls::g_mapDungeon >= static_cast<int>(halls::kHallCount + halls::kVaultCount) &&
             halls::g_mapDungeon < static_cast<int>(halls::kOtherFirst) && halls::g_mapFloor >= 0 && // (spires only)
-            halls::g_mapFloor == SpireArrivalFloor(client, halls::g_mapDungeon))
+            !restoreDungeon && halls::g_mapFloor == SpireArrivalFloor(client, halls::g_mapDungeon))
             halls::g_mapOverworld = true; // (on its arrival floor only: past its first teleporter, the spire's map)
         // On Cinder's Cradle's floating islands: their own map, as any dungeon's. The overworld came first for a day
         // ("my map is acting like I'm in some giant dungeon", the user, 2026-11-25, standing at an entrance tower on
@@ -11897,7 +11942,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         g_worldMapOpenCenterFrames == 0 && nowMapTick - g_renderStallTick.load(std::memory_order_relaxed) > 1500ULL)
         g_worldMapOpenCenterFrames = 2;
     g_lastWorldMapFrameTick = nowMapTick;
+    if (g_pendingExit) {
+        if (nowMapTick <= g_pendingExit && halls::g_mapDungeon == g_exitOrigin.site) {
+            PushPadView(g_exitOrigin);
+            ApplyPadView(mapState,g_exitDestination);
+        }
+        g_pendingExit = 0;
+    }
     g_dungeonMapUp = halls::MapActive();
+    if (!g_dungeonView && g_dungeonMapUp && !halls::spin::g_on) RememberDungeonView(2);
     // "Dungeon Map" picked in a dungeon pin's menu: its map, its whole plan in view
     g_mapSubMenu = mapState[0xf8];
     if (!halls::MapActive()) g_dungeonFromPin = false; // (left it by its button or key)
@@ -11995,6 +12048,17 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         const bool upDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.floorUp);
         const bool downDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.floorDown);
         if (upDown && !s_upWas) halls::StepFloor(+1);
+        if (UiDrawPassNow()) {
+            static LONG carry=0;
+            const LONG raw=InterlockedExchange(&g_floorWheelRaw,0);
+            const LONG window=InterlockedExchange(&g_floorWheelWindow,0);
+            if (g_floorWheelEnabled && focused && halls::MapActive() && !g_findDialogOpen && !g_settingsOpen) {
+                carry+=raw ? raw : window;
+                while (carry>=WHEEL_DELTA) { halls::StepFloor(1); carry-=WHEEL_DELTA; }
+                while (carry<=-WHEEL_DELTA) { halls::StepFloor(-1); carry+=WHEEL_DELTA; }
+                if (!KeyIsDown(VK_CONTROL)) carry=0;
+            } else carry=0;
+        }
         // the Dungeon Map / Overworld Map button's key
         static bool s_toggleWas = false;
         const bool toggleDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.dungeonToggle);
@@ -12599,9 +12663,17 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 halls::NoteDungeonName(halls::g_mapDungeon, DungeonTitle(client, halls::g_mapDungeon).c_str());
         }
         // Hollow Halls Progression: a reached beacon's badge travels there
-        if (!halls::spin::g_on && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked)) ClearMapViewClickLatch(mapState);
+        const bool padClick = g_mapCursorIn && !g_settingsOpen && !g_findDialogOpen &&
+            !(mx >= g_lastPanelX && mx <= g_lastPanelX+g_lastPanelW && my >= g_lastPanelY && my <= g_lastPanelY+g_lastPanelH) &&
+            !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_SHIFT) && !KeyIsDown(VK_MENU);
+        halls::g_clickedPad = -1;
+        if (!halls::spin::g_on && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
         if (!halls::spin::g_on) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
-        DrawSpinPins(root.raw, rootRect, client, haveCursor, mx, my, clicked);
+        DrawSpinPins(root.raw, rootRect, client, haveCursor, mx, my, clicked, padClick);
+        if (halls::g_clickedPad >= 0) {
+            FollowMapPad(mapState,halls::g_clickedPad);
+            clicked = false;
+        }
         if (overworldLayers) DrawLevelBadgesOnMap(root.raw, rootRect, mapState); // (over the mod's icons)
         DrawStackedPinsCard(root.raw, mapState); // (over every icon)
         FlushMapHoverTitles(); // over every icon
@@ -12688,6 +12760,13 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 DrawLabelAbs(rx + sb + gap, ry, lw, sb, text, key_style::kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
                 if (isHovered(rx + sb + gap, ry, lw, sb)) ClearMapViewClickLatch(mapState);
                 stepButton(rx + sb + gap + lw + gap, "+", canUp, +1);
+                if (!halls::spin::g_on && isHovered(rx,ry,rowW,sb)) {
+                    const char* hint="Ctrl + mouse wheel to change floors";
+                    const float width=umm_lang::TextWidth(hint)*1.5f+26;
+                    const float left=std::min(rx+rowW+10,rootRect[0]+rootW-width-4);
+                    DrawSolidRectAbs(root.raw,left,ry,width,sb,0xff15191au,0.96f);
+                    DrawLabelAbs(left,ry,width,sb,hint,0xffffffffu,1,TextAlignH::Center,TextAlignV::Center);
+                }
             }
             // The spin view (every dungeon floor with full-detail areas): [3D] beside the button, back with it or Esc
             const auto spinSet = halls::MapActive() ? halls::MapDetails() : nullptr;
@@ -12708,7 +12787,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                              TextAlignH::Center, TextAlignV::Center);
                 if (h3) ClearMapViewClickLatch(mapState);
                 if ((clicked && h3) || (g_spinEsc && halls::spin::g_on)) {
-                    if (halls::spin::g_on) halls::spin::Leave();
+                    if (halls::spin::g_on) { halls::spin::Leave(); RememberDungeonView(2); }
                     else {
                         float px = 0.0f, pz = 0.0f, py = halls::g_mapPy;
                         GetHudPlayerWorldPos(client, px, pz);
@@ -12722,6 +12801,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             live = live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel);
 #endif
                         if (!live) halls::spin::Enter(px, py, pz);
+                        if (live || halls::spin::g_on) RememberDungeonView(3);
                     }
                 }
                 // [Reset View] beside it while the view is up: its turn, tilt and zoom as they start
@@ -13081,6 +13161,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         }
         g_panelCurrentlyHovered = panelHovered;
         EnsureMapKeyWheelHook(foreground);
+        g_floorWheelEnabled = halls::MapActive() && !halls::spin::g_on && !panelHovered && !g_keySearchFocused &&
+            !g_findDialogOpen && !g_settingsOpen && !OtherPanelOverMap() &&
+            (halls::FloorCount(halls::g_mapDungeon)>1 || halls::LevelCount(halls::g_mapDungeon,halls::g_mapFloor)>1);
         g_mapKeyWheelCapture = (panelHovered && !settingsHovered && scrollMax > 0.0f) || g_findDialogOpen;
         if (!g_findDialogOpen) { // while Find is open its list takes the wheel (below)
             const LONG wheel = InterlockedExchange(&g_mapKeyWheelDelta, 0);
@@ -15265,6 +15348,7 @@ void LoadMinimapConfig() {
     g_panelCollapsed = GetPrivateProfileIntA("MinimapV2", "MapKeyCollapsed", 0, cfg.c_str()) != 0;
     g_vanillaWorldMap = GetPrivateProfileIntA("MinimapV2", "VanillaWorldMap", 0, cfg.c_str()) != 0;
     g_vanillaMinimap = GetPrivateProfileIntA("MinimapV2", "VanillaMinimap", 0, cfg.c_str()) != 0;
+    g_dungeonView = GetPrivateProfileIntA("MinimapV2","DungeonView",0,cfg.c_str());
     g_dungeonMaps = GetPrivateProfileIntA("MinimapV2", "DungeonMaps", 1, cfg.c_str()) != 0;
     shared_pins::g_enabled = GetPrivateProfileIntA("MinimapV2", "SharedPins", 1, cfg.c_str()) != 0;
     g_nearCreatures = GetPrivateProfileIntA("MinimapV2", "NearbyCreatures", 0, cfg.c_str()) != 0;
@@ -15832,7 +15916,7 @@ void DrawDottedPlayerArrow(void* widget, float sx, float sy, float faceDirX, flo
     }
 }
 
-void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked) {
+void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked, bool padClick) {
     if (!halls::spin::g_on || !widget || !client || !UiDrawPassNow()) return;
     // The pin under the cursor (the nearest within its own size): its name beside it, and it is the mod's "icon under
     // the cursor" for the rest of the map's code: a click opens the game's marker menu on it (Send Ping, Set as
@@ -15855,7 +15939,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
     if (!halls::spin::g_set) return;
     const halls::spin::DrawKey key(widget, halls::spin::kPinsKey); // over the picture
     halls::spin::DrawTraps3D(widget, left, top, right, bottom);
-    halls::DrawMapBeacons(widget, rootRect, nullptr, haveCursor, mx, my, clicked); // (teleporters, numbered beacons, the legend)
+    halls::DrawMapBeacons(widget, rootRect, nullptr, haveCursor, mx, my, clicked, padClick); // (teleporters, numbered beacons, the legend)
     float sx = 0.0f, sy = 0.0f;
     if (ChestsOnThisMap() || !g_findPickedChests.empty()) {
         const bool allChests = ChestsOnThisMap(); // (else Find's picks only)
@@ -19892,6 +19976,7 @@ float g_panX = 0.0f, g_panZ = 0.0f, g_turn = 0.0f;
 // cut and the lights, goes to that floor's height; g_panY is how far that is from your feet, eased.
 bool g_openPending = false;  // the view has just come up: its first frame sets how far it opens from
 int g_floorShift = 0;        // floors from yours (0: yours)
+int g_padPart = -1; // remote part of a vault reached via a map pad
 int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
 int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
@@ -19933,7 +20018,7 @@ void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
     g_floorShift = 0, g_panY = g_panYGoal = 0.0f;
-    g_manualFloor = g_floorSlid = -1;
+    g_padPart = g_manualFloor = g_floorSlid = -1;
     g_floorKeep = false;
     g_floorFollow = g_followOn = g_floorAnchorOn = false;
     g_wallTrim = g_cutOffset = 0.0f;
@@ -21119,25 +21204,27 @@ void NextCut() {
     // the view has changed and then stood still for 0.4 s with no mouse button down (a drag, a zoom, a floor step
     // with its slide: one step back each), 64 at most; undo goes back through them, redo forward again, and a new
     // change after an undo drops what redo held.
-void History(bool keys) {
+void History(bool keys, bool checkpoint = false) {
     {
         struct ViewState {
             float panX, panZ, dist, yaw, tilt;
-            int floor, manualFloor;
+            int floor, manualFloor, padPart;
         };
         static ViewState s_settled{}, s_seen{};
         static std::vector<ViewState> s_undo, s_redo;
         static uint64_t s_changed = 0;
         static bool s_undoWas = false, s_redoWas = false;
-        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift, g_manualFloor};
+        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift, g_manualFloor, g_padPart};
         const auto same = [](const ViewState& a, const ViewState& b) {
             return std::fabs(a.panX - b.panX) + std::fabs(a.panZ - b.panZ) < 0.5f && std::fabs(a.dist - b.dist) < 0.5f && std::fabs(a.yaw - b.yaw) < 0.01f &&
-                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor && a.manualFloor == b.manualFloor;
+                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor && a.manualFloor == b.manualFloor && a.padPart == b.padPart;
         };
         const auto apply = [&](const ViewState& v) {
             g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
             g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
             g_manualFloor = v.manualFloor;
+            g_padPart = v.padPart;
+            g_floorWant = -1;
             g_floorShift = v.floor, g_floorKeep = true;
             g_floorFollow = false;
             g_floorAnchorOn = true; // (the place looked at is the one put back)
@@ -21146,6 +21233,15 @@ void History(bool keys) {
         };
         const uint64_t tick = GetTickCount64();
         if (g_historyReset) g_historyReset = false, s_settled = s_seen = live, s_undo.clear(), s_redo.clear();
+        if (checkpoint) {
+            if (!same(live,s_settled)) {
+                s_undo.push_back(s_settled);
+                if (s_undo.size()>64) s_undo.erase(s_undo.begin());
+            }
+            s_settled = s_seen = live;
+            s_redo.clear();
+            return;
+        }
         if (!same(live, s_seen)) s_seen = live, s_changed = tick;
         else if (!same(live, s_settled) && tick - s_changed > 400 && !g_curLeft && !g_curRight) {
             s_undo.push_back(s_settled);
@@ -21191,13 +21287,33 @@ void Keys() {
     }
     static bool s_was = false;
     if (focus && g_on && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) g_liveEsc = true; // (Esc leaves, however the press arrives)
+    // Wait for the M that opened the map to be released before accepting a close.
+    static bool mapHeld=false;
+    const bool mapDown=focus && KeyIsDown('M');
+    if (g_on && mapDown && !mapHeld && !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_MENU) && !KeyIsDown(VK_SHIFT))
+        g_liveEsc=true;
+    mapHeld=mapDown;
     const bool toggle = focus && BindingDown(g_keys.liveView);
     if ((toggle && !s_was) || fromMap) {
         g_on = !g_on && HookCamera();
         if (g_on) HookRawImport();
         if (g_on) g_openPending = true, g_historyReset = true;
+        if (g_on && !fromMap && g_dungeonMaps && g_client && g_client[0x1cd8] == 1) {
+            float x=0,y=0,z=0;
+            if (GetHudPlayerWorldPos(g_client,x,z) && LocalPlayerY(g_client,y) && halls::DungeonAt(x,y,z)>=0)
+                RememberDungeonView(3);
+        }
         g_panX = g_panZ = 0.0f;
         ResetMouse();
+        if (fromMap && GetTickCount64()<g_returnLive) {
+            g_returnLive=0;
+            g_padPart=halls::SplitParts(g_exitOrigin.site) ? g_exitOrigin.part : -1;
+            g_glide=true;
+            g_glideX=g_exitOrigin.camera.tx;
+            g_glideZ=g_exitOrigin.camera.tz;
+            g_floorSlid=g_floorWant;
+            g_floorAnchorOn=true;
+        }
         if (g_log) g_log("Live view %s (%.0f m up)", g_on ? "on" : "off", g_dist);
     }
     s_was = toggle;
@@ -21235,7 +21351,7 @@ void Keys() {
     const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
     if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
     // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
-    if (BindingDown(g_keys.liveHome)) g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    if (BindingDown(g_keys.liveHome)) g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
     // End: what stands between the camera and you cut away, or not
     static bool s_end = false;
     const bool end = BindingDown(g_keys.liveInside);
@@ -21668,6 +21784,7 @@ void DrawInner(uint8_t* client, void* w) {
         room_cut::g_midX.store(px + g_panX), room_cut::g_midZ.store(pz + g_panZ), room_cut::g_midReach.store(std::max(150.0f, g_dist * 1.2f));
         int part = -1, level = 0;
         if (dHere >= 0) halls::PlaceLevel(dHere, px, py, pz, part, level);
+        if (g_padPart >= 0 && halls::SplitParts(dHere)) part = g_padPart;
         const int total = dHere >= 0 ? halls::LevelTotal(dHere, part) : 0;
         g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
         // A mapped single room still needs the indoor lighting, local height
@@ -22126,8 +22243,6 @@ void DrawInner(uint8_t* client, void* w) {
             ++drawn;
         }
     }
-    if (floorBelow && g_cutMode == 1)
-        mesh.LowerPads(d,*floorBelow,viewY,GameClientOf(client));
     if (selected) {
         if (!g_lootSection.empty()) {
             halls::LoadSteps(g_lootSection);
@@ -22402,12 +22517,41 @@ void DrawInner(uint8_t* client, void* w) {
             hover(tsx, tsy, umm_lang::T(s), tr.x, tr.y, tr.z);
         }
     }
+    bool legendPads=false, legendExits=false;
+    halls::PadExit padLink{};
+    if (d>=0 && selected) {
+        const auto& site=halls::g_dungeons[d];
+        float nearest=1e9f, padX=0, padY=0;
+        int picked=-1;
+        for (uint32_t i=0;i<site.Pads()+site.Exits();++i) {
+            const auto& b=halls::g_beacons[site.firstBeacon+site.Beacons()+i];
+            if (!toScreen(b.x,b.y,b.z,sx,sy) || sy<viewport[1]+170) continue;
+            if (!inRange(b.x,b.y,b.z) && !(floorBelow && g_cutMode==1 &&
+                mesh.LowerPad(d,b,*floorBelow,viewY,GameClientOf(client)))) continue;
+            const bool paired=i<site.Pads();
+            if (paired) legendPads=true;
+            else legendExits=true;
+            halls::DrawPadBadge(w,i,paired,sx,sy);
+            const float distance=std::hypot(sx-g_curX,sy-g_curY);
+            if (distance<nearest && distance<=(paired ? 17 : 13)) {
+                nearest=distance;
+                picked=int(i);
+                padX=sx;
+                padY=sy;
+            }
+        }
+        if (picked>=0 && !g_uiOver && !g_menu && !g_curRight && halls::PadLink(site,picked,padLink)) {
+            g_uiOver=-100-picked;
+            hoverPin=haveSpot=false;
+            halls::DrawPadDestination(w,d,padLink,padX,padY,viewport[0]+viewport[2]);
+        }
+    }
     // Draw after the moving traps so the player stays identifiable on every floor.
     mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
     // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
     // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
     // switches; the beacons in view).
-    if (d >= 0) halls::DrawVaultLegend(w, viewport[0] + 24.0f, viewport[1] + viewport[3] - 40.0f, g_legendKinds, legendBeacons, false, false);
+    if (d >= 0) halls::DrawVaultLegend(w, viewport[0] + 24.0f, viewport[1] + viewport[3] - 40.0f, g_legendKinds, legendBeacons, legendPads, legendExits);
     if (d < 0) g_legendKinds = 0;
     // your waypoint, where it stands (the game's own, from the UI state: Waypoint())
     float wpx = 0.0f, wpy = 0.0f, wpz = 0.0f;
@@ -22434,7 +22578,35 @@ void DrawInner(uint8_t* client, void* w) {
             over = static_cast<int>((g_curY - g_menuY) / kRow);
         if (clicked && g_uiOver) {
             g_menu = false;
-            if (g_uiOver == -1 || g_uiOver == 1) g_floorStepReq += g_uiOver;
+            if (g_uiOver<=-100 && d>=0) {
+                History(false,true);
+                if (padLink.outside) {
+                    if (PostGameKey('M')) {
+                        g_exitOrigin={};
+                        g_exitOrigin.live=true;
+                        g_exitOrigin.site=d;
+                        g_exitOrigin.part=selectedPart;
+                        g_exitOrigin.level=selectedLevel;
+                        g_exitOrigin.camera.tx=g_panX;
+                        g_exitOrigin.camera.tz=g_panZ;
+                        g_exitDestination=PadLanding(g_exitOrigin,padLink);
+                        g_pendingExit=GetTickCount64()+3000;
+                        g_on=false;
+                        ResetMouse();
+                    }
+                } else {
+                    PadView source{};
+                    source.site=d;
+                    const auto target=PadLanding(source,padLink);
+                    g_padPart=halls::SplitParts(d) ? target.part : -1;
+                    g_floorWant=halls::LevelsBelow(d,target.part)+target.level;
+                    g_floorSlid=g_floorWant;
+                    g_floorAnchorOn=g_glide=true;
+                    g_floorFollow=g_followOn=false;
+                    g_glideX=target.x-px;
+                    g_glideZ=target.z-pz;
+                }
+            } else if (g_uiOver == -1 || g_uiOver == 1) g_floorStepReq += g_uiOver;
             else if (g_uiOver == 4 || g_uiOver == 5) g_yaw += g_uiOver == 4 ? 0.261799f : -0.261799f;
             else if (g_uiOver == 6 || g_uiOver == 7) g_tilt = std::clamp(g_tilt + (g_uiOver == 6 ? 0.174533f : -0.174533f), g_tiltMin, 1.553f);
             else if (g_uiOver == 8 || g_uiOver == 9) {
@@ -22458,6 +22630,7 @@ void DrawInner(uint8_t* client, void* w) {
                 if (g_log) g_log("Live view: beacon list: to beacon %u at %.0f %.0f %.0f, floor %d", halls::ShownBeaconNumber(d, static_cast<uint32_t>(g_uiOver - 100)), b.x, b.y, b.z, g_floorWant + 1);
             } else if (g_uiOver == 2) {
                 // back to the World Map: the view off, the game given its map key (M as the game ships)
+                if (d>=0) RememberDungeonView(2);
                 g_showMapAfter = PostGameKey('M');
                 g_on = false, g_panX = g_panZ = 0.0f, g_floorShift = 0, ResetMouse();
             }
@@ -22755,6 +22928,7 @@ void DrawHudMinimapOverlay() {
     uint8_t screen = client[0x1cd8];
     if (!MapScreen(screen)) {
         g_worldMapWasOpen = false;
+        g_floorWheelEnabled = false;
         g_screenBeforeMap = screen;
     }
     // (no minimap under the live view either: it shows round your character while the view looks elsewhere, over
@@ -24927,6 +25101,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             long dx = 0, dy = 0, b = 0, wh = 0;
             if (std::sscanf(value + 6, "%ld %ld %ld %ld", &dx, &dy, &b, &wh) >= 3) {
                 InterlockedExchangeAdd(&g_liveDx, dx), InterlockedExchangeAdd(&g_liveDy, dy), InterlockedExchangeAdd(&g_liveWheel, wh);
+                if ((b & 1) && !(g_liveButtons & 1)) InterlockedIncrement(&g_liveLeftDowns);
                 InterlockedExchange(&g_liveButtons, b & 3);
             }
         } else if (std::strncmp(value, "cut ", 4) == 0) { // "cut <m>": what is nearer the camera than that short of you is not drawn; 0 off

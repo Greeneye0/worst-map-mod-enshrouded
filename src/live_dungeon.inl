@@ -410,26 +410,23 @@ struct LiveDungeonMesh {
     }
     // A pad's own emissive effect can disappear at oblique cut angles.
     // Mark the disk in world space, only through a clear opening.
-    void LowerPads(int site, const halls::DetailLevel& below, float focus, uint8_t* client) {
-        if (site < 0 || !client || !ui_mesh::Ready()) return;
-        const auto& dungeon = halls::g_dungeons[site];
-        for (uint32_t i=0; i<dungeon.Pads(); ++i) {
-            const auto& pad = halls::g_beacons[dungeon.firstBeacon+dungeon.Beacons()+i];
-            if (!live_floor::VisibleBelow(focus,pad.y) || halls::LevelScore(below,pad.x,pad.y,pad.z)>3 ||
-                live_floor::Excluded(site,pad.x,pad.y,pad.z)) continue;
-            halls::spin::Vtx q{};
-            if (!Project({pad.x,pad.y,pad.z},q) || !out.Inside(q)) continue;
-            if (!SurfaceVisible({pad.x,pad.y,pad.z},focus,client)) continue;
-            auto point = [&](int k, float radius) {
-                const float angle=k*0.26179939f;
-                return P{pad.x+radius*std::cos(angle),pad.y,pad.z+radius*std::sin(angle)};
-            };
-            for (int k=0; k<24; ++k) {
-                Face(point(k,0.89f),point(k+1,0.89f),point(k+1,0.76f),point(k,0.76f),0xd4aa60ffu);
-                Face(point(k,0.76f),point(k+1,0.76f),point(k+1,0.16f),point(k,0.16f),0x428338ffu);
-            }
+    bool LowerPad(int site, const halls::Beacon& pad, const halls::DetailLevel& below, float focus, uint8_t* client) {
+        if (site < 0 || !client || !ui_mesh::Ready()) return false;
+        if (!live_floor::VisibleBelow(focus,pad.y) || halls::LevelScore(below,pad.x,pad.y,pad.z)>3 ||
+            live_floor::Excluded(site,pad.x,pad.y,pad.z)) return false;
+        halls::spin::Vtx q{};
+        if (!Project({pad.x,pad.y,pad.z},q) || !out.Inside(q)) return false;
+        if (!SurfaceVisible({pad.x,pad.y,pad.z},focus,client)) return false;
+        auto point = [&](int k, float radius) {
+            const float angle=k*0.26179939f;
+            return P{pad.x+radius*std::cos(angle),pad.y,pad.z+radius*std::sin(angle)};
+        };
+        for (int k=0; k<24; ++k) {
+            Face(point(k,0.89f),point(k+1,0.89f),point(k+1,0.76f),point(k,0.76f),0xd4aa60ffu);
+            Face(point(k,0.76f),point(k+1,0.76f),point(k+1,0.16f),point(k,0.16f),0x428338ffu);
         }
         out.Flush();
+        return true;
     }
     template<class Visible> void Footprints(Visible visible) {
         const auto &alpha=halls::StepAlphas();
