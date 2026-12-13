@@ -1571,6 +1571,7 @@ struct DetailLevel {
     float lo, hi; // its own cells' heights: lo <= y < hi
     int x0 = 0, z0 = 0, w = 0, h = 0; // its cells' box (m; w, h in cells of 2 m); w 0: no grid
     std::vector<uint16_t> span; // [w * h * 2]: lowest, highest own cell (m); 0xffff none
+    int fileLevel = 0; // original route index of the detail tiles
 };
 // How far a point is from a level's own cells: 0 on them (1 m under to 2.5 m over a cell within 2 m), more with every
 // metre off; 1e9 with none within 6 m in plan
@@ -1643,6 +1644,25 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
                     std::memcpy(lv.span.data(), bin.data() + at, n * 2);
                 }
                 at += n * 2;
+            }
+        }
+        // The generator follows the route from the entrance, which can be
+        // halfway up a dungeon. Reorder once after attaching the original
+        // grids so every view uses the same bottom-to-top numbering.
+        for (auto& entry : g_detailLevels) {
+            auto& levels = entry.second;
+            for (size_t i = 0; i < levels.size(); ++i) levels[i].fileLevel = static_cast<int>(i);
+            if (levels.size() < 2 || std::any_of(levels.begin(), levels.end(),
+                [](const DetailLevel& lv) { return !(lv.lo < lv.hi); })) continue;
+            // Take the earliest route stop with no remaining storey wholly
+            // below it. Overlapping ranges are not a sortable comparator.
+            for (auto first = levels.begin(); first != levels.end(); ++first) {
+                float lowestCeiling = first->hi;
+                for (auto it = first + 1; it != levels.end(); ++it)
+                    lowestCeiling = std::min(lowestCeiling, it->hi);
+                auto next = std::find_if(first, levels.end(),
+                    [lowestCeiling](const DetailLevel& lv) { return lv.lo < lowestCeiling; });
+                if (next != first) std::rotate(first, next, next + 1);
             }
         }
     }
@@ -2492,9 +2512,11 @@ std::shared_ptr<const DetailSet> DetailsFor(int dungeon, int floor, int level) {
     if (const auto it = g_detailSets.find(key); it != g_detailSets.end()) return it->second;
     auto& slot = g_detailSets[key];
     auto set = std::make_shared<DetailSet>();
+    const auto* levels = DetailLevels(dungeon, floor);
+    const int fileLevel = levels && level < static_cast<int>(levels->size()) ? (*levels)[level].fileLevel : level;
     for (int a = 0; a < 256; ++a) {
         char rel[64];
-        std::snprintf(rel, sizeof(rel), "detail\\d%d_f%d_l%d_a%d.bin", dungeon, floor, level, a);
+        std::snprintf(rel, sizeof(rel), "detail\\d%d_f%d_l%d_a%d.bin", dungeon, floor, fileLevel, a);
         const std::string path = greeneye::DataPath(rel);
         FILE* f = nullptr;
         if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) break;
