@@ -157,6 +157,10 @@ int main(int argc, char** argv) {
     assert(!jump::Window::Active(17,lower.lo,lower.hi,1026));
     assert(!jump::Window::Active(17,filtered.lo,filtered.hi,1029));
     assert(!jump::Window::Active(16,filtered.lo,filtered.hi,1034));
+    assert(jump::Window::Reveal(3519,1955,12)==1);
+    assert(jump::Window::Reveal(3519,1955,40)==0);
+    assert(jump::Window::Reveal(3505,1954,12)==0);
+    assert(jump::Window::Reveal(3519,1955,26)==0.5f);
     assert(jump::Window::Inside(3519,1953));
     assert(!jump::Window::Inside(3508,1939));
     assert(!jump::Window::Inside(3522,1966));

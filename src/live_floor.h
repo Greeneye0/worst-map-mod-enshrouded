@@ -43,6 +43,16 @@ struct Window {
     static bool Active(int dungeon, float lo, float hi, float cut) {
         return dungeon==site && lo==1031 && hi==1033 && cut>=1030;
     }
+    // Ease into the live room near the opening. Use the focus, never
+    // the orbiting eye, so turning in place cannot change the cut.
+    static float Reveal(float x, float z, float distance) {
+        const auto fade = [](float t) {
+            t = std::clamp(t,0.0f,1.0f);
+            return 1.0f - t*t*(3.0f-2.0f*t);
+        };
+        const float dx = x-std::clamp(x,left,right), dz = z-std::clamp(z,back,front);
+        return fade((distance-20)/12) * fade((std::sqrt(dx*dx+dz*dz)-2)/5);
+    }
     static bool Inside(float x,float z) {
         return x>=left && x<right && z>=back && z<front;
     }

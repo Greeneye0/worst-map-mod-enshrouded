@@ -18758,6 +18758,7 @@ void NotePose(const void* out) {
 using RenderProjFn = void* (*)(float*, const uint32_t*);
 RenderProjFn g_renderProjNext = nullptr;
 int g_levelDone = 0, g_levelNo = 0; // (dev: frames drawn with the level cut; frames it was not laid in)
+int g_floorCount = 0;
 bool g_levelFlip = false;           // (dev op "live flip": the kept side's sign, should the depth run the other way)
 // The near plane (w - z >= 0) replaced by the half-space n . p + distance >= 0 of view space; the far corner opposite
 // the plane is kept. (Town Portals' ClipReverseZ.)
@@ -18800,7 +18801,13 @@ bool ClipLevel(float* projection, const float* n, float distance) {
     // least, whatever the tilt, by a smaller scale (any smaller one is a valid plane clip): the same picture's
     // lighting at every angle. Telling those passes a truer near instead (lnear) blacked out half the screen tilted.
     double scale = 1.0 / denominator;
-    if (g_levelFlat > 0.0f && n[2] > 0.05f && 1.0 - scale * n[2] < g_levelFlat) scale = (1.0 - g_levelFlat) / n[2];
+    // The overview depth bias splits the near room into two lighting
+    // bands at close range. Preserve the same clip plane and ease the
+    // depth scale back to its overview value as we pull away.
+    const float flat = g_cutAuto && g_floorCount > 0
+        ? std::min(g_levelFlat, 0.10f + 0.40f * std::clamp((g_dist-22.0f)/18.0f,0.0f,1.0f))
+        : g_levelFlat;
+    if (flat > 0.0f && n[2] > 0.05f && 1.0 - scale * n[2] < flat) scale = (1.0 - flat) / n[2];
     float row[4] = {};
     for (int c = 0; c < 4; ++c) {
         const double v = projection[c * 4 + 3] - pl[c] * scale;
@@ -19885,7 +19892,7 @@ bool g_openPending = false;  // the view has just come up: its first frame sets 
 int g_floorShift = 0;        // floors from yours (0: yours)
 int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
-int g_floorShown = -1, g_floorCount = 0; // (for the label; -1: not in a dungeon with floors)
+int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
 int g_floorSlid = -1; // the floor last stepped to (its place is worked out once a step)
 bool g_floorKeep = false;    // the floor about to show was put back by undo / redo: no slide, the view is where it was
 bool g_floorFollow = false;  // the view was slid by hand since the last floor step: the floor shown follows the place
@@ -21641,6 +21648,7 @@ void DrawInner(uint8_t* client, void* w) {
     const halls::DetailLevel* floorBelow = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
+    float reveal = 0;
     {
         const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
         room_cut::g_wantedNow = false;
@@ -21870,8 +21878,15 @@ void DrawInner(uint8_t* client, void* w) {
         const auto nowHeight = std::chrono::steady_clock::now();
         const float elapsed = std::chrono::duration<float>(nowHeight - lastHeight).count();
         lastHeight = nowHeight;
-        g_panY += (g_panYGoal - g_panY) * live_floor::Blend(elapsed, 12.0f);
-        if (std::fabs(g_panYGoal - g_panY) < 0.02f) g_panY = g_panYGoal;
+        // Preserve the navigation goal across gaps and floor changes.
+        // Only the camera and its automatic cut descend into the puzzle.
+        if (selected && floorBelow && g_cutMode == 1 && g_cutAuto && !g_plan &&
+            live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
+            live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
+            reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist);
+        const float cameraGoal = g_panYGoal + reveal*(live_floor::spire_jump::height-py-g_panYGoal);
+        g_panY += (cameraGoal - g_panY) * live_floor::Blend(elapsed, 12.0f);
+        if (std::fabs(cameraGoal - g_panY) < 0.02f) g_panY = cameraGoal;
     }
     // Inside a vault or spire the view opens 40 m up: from 80 m the rooms are small and, exposed for the daylight all
     // round, dark ("image 1 this is the default live view when I open it. Image 2 might be a better view in this case":
@@ -21896,7 +21911,7 @@ void DrawInner(uint8_t* client, void* w) {
     if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), selected, trim);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     g_wallTrim = trim - g_cutOffset;
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
@@ -21936,8 +21951,13 @@ void DrawInner(uint8_t* client, void* w) {
         return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
     };
     LiveDungeonMesh mesh(w, view, proj, viewport);
-    if (selected && g_cutMode && g_cutAuto && !g_plan)
-        mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors, floorBelow);
+    if (selected && g_cutMode && g_cutAuto && !g_plan) {
+        // Once inside the cavity the landing is level with the camera
+        // focus. A below-only mask would drop it at steep orbit angles.
+        const bool inside = reveal > 0 && floorBelow && viewY <= floorBelow->hi;
+        mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
+                        backgroundFloors, inside ? nullptr : floorBelow);
+    }
     const float windowTop = viewY + CutOver();
     const bool spireWindow = selected && floorBelow && g_cutAuto && !g_plan && g_cutMode==1 &&
         live_floor::spire_jump::Window::Active(d,selected->lo,selected->hi,windowTop) &&
