@@ -28,6 +28,8 @@ struct State {
 State* g_state{};
 std::mutex g_lock;
 std::array<std::vector<uint32_t>, kSlots> g_pixels;
+std::array<std::vector<uint32_t>, hd_pool_policy::kUploadsPerFrame> g_spares;
+size_t g_spareCount = 0;
 bool g_enabled{};
 std::atomic<bool> g_releaseRequested{false};
 std::atomic<bool> g_testHalls{false};
@@ -131,7 +133,9 @@ void Tick(void* scene) {
             if(g_log)g_log("Hollow Halls GPU pool: upload failed; plain maps, no retry");
             return;
         }
-        std::vector<uint32_t>().swap(g_pixels[i]); // release 256 KB CPU staging buffer once uploaded to GPU
+        // Recycle up to one frame of cleared staging buffers during bursts.
+        if (g_spareCount < g_spares.size()) g_spares[g_spareCount++].swap(g_pixels[i]);
+        else std::vector<uint32_t>().swap(g_pixels[i]);
         ++uploaded;
     }
     static uint64_t logged=0;
@@ -214,7 +218,8 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
     void* registry=Registry(widget);
     if(!registry)return 0;
     const uint64_t frame=At<uint64_t>(s.graphics,kGraphicsFrame);
-    int index=hd_pool_policy::Find(s.slots,key);
+    static hd_pool_policy::Lookup lookup; // protected by g_lock, outside the loader's persistent State
+    int index=lookup.Locate(s.slots,key);
 #ifdef UMM_DEV_BRIDGE
     if(index>=0 || !pixels)OwnerCount(owner,frame,false);
 #endif
@@ -240,6 +245,7 @@ uint32_t Request(void* widget,const uint32_t* pixels,uint64_t key,int owner=0) {
 #endif
     if(index<0){++s.deferred;return 0;}
     auto& slot=s.slots[index];slot.pending=key;slot.queued=true;slot.lastUse=frame;
+    if (g_spareCount && !g_pixels[index].capacity()) g_pixels[index].swap(g_spares[--g_spareCount]);
     g_pixels[index].assign(pixels,pixels+size_t(kPixels)*kPixels);
     return 0;
 }

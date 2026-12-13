@@ -411,6 +411,15 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             sumM[at] = sumM[up] + rm, sumD[at] = sumD[up] + rd;
         }
     }
+    // The integral image covers the entire tile plus the smoothing margin.
+    if (!sumM.back()) return;
+    struct Column { float x; int first, end; };
+    Column columns[kTilePx];
+    for (int u = 0; u < kTilePx; ++u) {
+        const float x = west + (u + 0.5f) / ppm;
+        const int first = std::clamp(static_cast<int>(std::floor((x - R - mx0) / cs)), 0, W - 1);
+        columns[u] = {x, first, std::clamp(static_cast<int>(std::floor((x + R - mx0) / cs)) + 1, first + 1, W)};
+    }
     auto box = [&](const std::vector<uint32_t>& t, int c0, int r0, int c1, int r1) { // cells [c0,c1) x [r0,r1)
         return static_cast<float>(t[static_cast<size_t>(r1) * (W + 1) + c1] + t[static_cast<size_t>(r0) * (W + 1) + c0] -
                                   t[static_cast<size_t>(r0) * (W + 1) + c1] - t[static_cast<size_t>(r1) * (W + 1) + c0]);
@@ -423,13 +432,12 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
         const float z = north - (v + 0.5f) / ppm;
         const int r0 = std::clamp(static_cast<int>(std::floor((mz0 - (z + R)) / cs)), 0, H - 1);
         const int r1 = std::clamp(static_cast<int>(std::floor((mz0 - (z - R)) / cs)) + 1, r0 + 1, H);
+        if (!box(sumM, 0, r0, W, r1)) continue;
         for (int u = 0; u < kTilePx; ++u) {
             uint32_t& px = rgba[static_cast<size_t>(v) * kTilePx + u];
             const uint32_t alpha = px >> 24;
             if (!alpha) continue;
-            const float x = west + (u + 0.5f) / ppm;
-            const int k0 = std::clamp(static_cast<int>(std::floor((x - R - mx0) / cs)), 0, W - 1);
-            const int k1 = std::clamp(static_cast<int>(std::floor((x + R - mx0) / cs)) + 1, k0 + 1, W);
+            const auto& [x, k0, k1] = columns[u];
             const float n = static_cast<float>((k1 - k0) * (r1 - r0));
             float m = box(sumM, k0, r0, k1, r1) / n;
             if (m <= 0) continue;

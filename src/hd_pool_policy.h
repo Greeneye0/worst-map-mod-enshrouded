@@ -21,6 +21,19 @@ inline int Find(const Slot* slots, uint64_t key) {
         if ((slots[i].valid && slots[i].key==key) || (slots[i].queued && slots[i].pending==key)) return int(i);
     return -1;
 }
+// A hint only. Validate against the live slot on every hit, including pending
+// uploads, so reuse, a scene change or a hot reload needs no invalidation pass.
+struct Lookup {
+    uint16_t hints[4096]{};
+    int Locate(const Slot* slots, uint64_t key) {
+        auto& index = hints[((key ^ (key >> 32)) * 0x9e3779b97f4a7c15ull) >> 52];
+        const Slot& s = slots[index];
+        if ((s.valid && s.key == key) || (s.queued && s.pending == key)) return index;
+        const int found = Find(slots, key);
+        if (found >= 0) index = static_cast<uint16_t>(found);
+        return found;
+    }
+};
 inline int Victim(const Slot* slots, uint64_t frame, uint32_t framesInFlight) {
     int best=-1;
     for (size_t i=0;i<kSlots;++i) if(Retired(slots[i],frame,framesInFlight)) {
