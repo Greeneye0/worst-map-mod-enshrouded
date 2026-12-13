@@ -83,6 +83,7 @@ bool OnDungeonFloor(float x, float y, float z, int d, int reach = 4, float up = 
 int g_islandDungeon = -1;
 bool IsIslands(int d) { return d >= 0 && d == g_islandDungeon; }
 #include "interior_lifts.inl"
+#include "interior_passages.inl"
 // A moving platform has no static floor at its current height. Limit this
 // exception to the shaft and require a mapped landing in the same dungeon.
 bool InDungeonLift(float x, float y, float z, int d) {
@@ -820,6 +821,8 @@ std::vector<SpikeTime> g_spikeTime;
 // The moving collider is an attachment. Its animation parent stays at the rail end.
 int g_rodRender = -1, g_rodSlot = -1, g_rodCollider = -1, g_rodLink = -1;
 std::vector<Trap> g_liveRods;
+struct RodPose { Trap rail; float height; };
+std::vector<RodPose> g_liveRodPoses; // also keep raised rollers for Live View only
 void* g_ballsReg = nullptr;
 void UpdateFireballsInner(uint8_t* reg, int site) {
     if (g_ballsReg != reg) {
@@ -878,12 +881,16 @@ void UpdateFireballsInner(uint8_t* reg, int site) {
                 for (int axis = 0; axis < 3; ++axis)
                     q[axis] = static_cast<float>(static_cast<double>(fixed[axis]) / 4294967296.0);
                 for (const Trap* rail : rails) {
-                    if (std::fabs(q[1] - rail->y) > 0.5f ||
+                    const float rise = q[1] - rail->y;
+                    const bool horizontal = rail->pad[1] || rail->pad[2];
+                    if (!std::isfinite(q[0]+q[1]+q[2]) || rise < -0.5f || rise > (horizontal ? 6.0f : 0.5f) ||
                         std::fabs(q[0] - rail->x) > std::fabs(rail->ex - rail->x) + 0.65f ||
                         std::fabs(q[2] - rail->z) > std::fabs(rail->ez - rail->z) + 0.65f) continue;
                     Trap rod = *rail;
                     rod.x = rod.ex = q[0];
                     rod.z = rod.ez = q[2];
+                    g_liveRodPoses.push_back({rod, q[1]});
+                    if (rise > 0.5f) continue;
                     g_liveRods.push_back(rod);
                     break;
                 }
@@ -947,6 +954,7 @@ void UpdateFireballs(float px, float py, float pz) {
     const uint64_t now = GetTickCount64();
     if (now - g_ballsTick < 66ULL) return;
     g_liveRods.clear();
+    g_liveRodPoses.clear();
     LoadTraps();
     const int site = DungeonAt(px, py, pz); // (a Hollow Hall too, since traps.bin holds theirs: 2026-11-29)
     if (site < 0 || g_traps.empty()) {
@@ -961,6 +969,7 @@ void UpdateFireballs(float px, float py, float pz) {
         UpdateFireballsInner(reg, site);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_liveRods.clear();
+        g_liveRodPoses.clear();
         g_balls.clear();
         g_ballsTick = now;
     }

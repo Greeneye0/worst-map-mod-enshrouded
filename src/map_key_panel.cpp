@@ -18622,7 +18622,8 @@ Lean LeanNow() {
     return l;
 }
 // the cut's height over the floor at the view's middle
-float CutOver() { return g_cutHeight + LeanNow().lift; }
+float g_wallTrim = 0.0f;
+float CutOver() { return g_cutHeight - g_wallTrim + LeanNow().lift; }
 // how far the cut stands over (or under) its height at the view's middle, at a place
 float LeanAt(double x, double z) {
     const Lean l = LeanNow();
@@ -18634,7 +18635,7 @@ void LeanViewPlane(const float* v, float& nx, float& ny, float& nz, float& d) {
     const float s = 1.0f / std::sqrt(1.0f + l.gx * l.gx + l.gz * l.gz);
     const float wx = l.gx * s, wy = -s, wz = l.gz * s;
     nx = wx * v[0] + wy * v[4] + wz * v[8], ny = wx * v[1] + wy * v[5] + wz * v[9], nz = wx * v[2] + wy * v[6] + wz * v[10];
-    const float world = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight + l.lift - l.gx * l.ax - l.gz * l.az) * s);
+    const float world = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight - g_wallTrim + l.lift - l.gx * l.ax - l.gz * l.az) * s);
     d = world - (nx * v[12] + ny * v[13] + nz * v[14]);
 }
 using ProjFn = void* (*)(float*, float, float, float, float);
@@ -18813,7 +18814,7 @@ bool LevelProjection(float* out, const uint32_t* desc, float* plane = nullptr) {
         const float cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx, dot = ux * vx + uy * vy + uz * vz;
         const float k = 2.0f * w * w - 1.0f;
         const float n[3] = {vx * k + ux * 2.0f * dot + cx * 2.0f * w, vy * k + uy * 2.0f * dot + cy * 2.0f * w, vz * k + uz * 2.0f * dot + cz * 2.0f * w};
-        const float distance = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight + lean.lift + lean.gx * (camX - lean.ax) + lean.gz * (camZ - lean.az)) - camY) * leanS;
+        const float distance = static_cast<float>((static_cast<double>(g_feetY) + g_cutHeight - g_wallTrim + lean.lift + lean.gx * (camX - lean.ax) + lean.gz * (camZ - lean.az)) - camY) * leanS;
         if (g_levelLog > 0 && g_log) {
             --g_levelLog;
             g_log("Live view: level cut: desc kind %u  z row %g %g %g %g  w row %g %g %g %g  x %g y %g  plane %g %g %g %g  cam y %.2f", *desc, out[2], out[6], out[10], out[14], out[3],
@@ -19750,19 +19751,7 @@ void SetClientNear(uint8_t* client, bool on) {
         g_cut = 0.0f;
     }
 }
-// The action bar (the hotbar) off while the view is up: the game's own option. The settings the UI works on sit in the
-// UI state (*(G + 0xd0)) at +0x33cf0, valid while +0x340e8 is set (the settings menu and the pause menu's Hide HUD
-// button use them so: decomp settingsui 0bd44f0, minimap 0cd5690); their GameplaySettings begin at +0x2a8 (hideHUD is
-// the byte the Hide HUD button flips, +0x2d0): actionBarVisibility at +0x2d2 (0 always, 1 when needed, 2 never). The
-// byte is held at "never" while the view is up and its own value put back after; the game's apply / save call
-// (exe + 0xd75fd0) is not made, so nothing is written to the options file.
-// The settings block moved with the UI state's 2026-12-01 band (+0x640: 0x33cf0 -> 0x34330, its valid flag 0x33aa8 ->
-// 0x340e8; 38 matching uses in paired functions). The reflected GameplaySettings kept hideHUD..compass at +0x28..+0x2b;
-// pc::machine::GraphicsSettings lost a field (nvidiaReflexDefaultOff), so renderPreferences moved 0x90 -> 0x8c and
-// brightness +0xd4 -> +0xd0 (assuming the machine settings still start at +0x38). machine::Settings shrank by 4 too, so
-// +0x2a8 (the user settings after it) is unproven on this build: the byte checks below keep a wrong layout untouched.
-const size_t& kUiSettings = M.settings; // (layout_table.cpp)
-constexpr size_t kBrightness = 0xd0;
+// Never persist the temporary visibility override. Use the same field as both HUD branches.
 int g_barKept = -1; // the action bar's own setting while the view holds it at "never" (-1: not held)
 // Set as this generation of the mod is about to go: nothing of the game's is held from then on. (Leave() runs beside
 // the UI thread: without this the view's own frame took the action bar again right after Leave had put it back, and the
@@ -19772,13 +19761,13 @@ void SetBar(bool on) {
     __try {
         uint8_t* ui = UiState();
         if (!M.hud || !ui || *reinterpret_cast<uint64_t*>(ui + M.settingsValid) == 0) return;
-        uint8_t* gp = ui + kUiSettings + 0x2a8;
-        if (gp[0x28] > 1 || gp[0x29] > 2 || gp[0x2a] > 2 || gp[0x2b] > 2) return; // (not the layout this was read from)
+        uint8_t& bar = ui[M.actionBar];
+        if (bar > 2) return;
         if (on && g_hideBar && !g_leaving.load()) {
-            if (g_barKept < 0) g_barKept = gp[0x2a];
-            gp[0x2a] = 2;
+            if (g_barKept < 0) g_barKept = bar;
+            bar = 2;
         } else if (g_barKept >= 0) {
-            gp[0x2a] = static_cast<uint8_t>(g_barKept);
+            bar = static_cast<uint8_t>(g_barKept);
             g_barKept = -1;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -19788,7 +19777,7 @@ void SetBar(bool on) {
 void BarFix(int v) {
     __try {
         uint8_t* ui = UiState();
-        if (M.hud && ui && *reinterpret_cast<uint64_t*>(ui + M.settingsValid) != 0 && v >= 0 && v <= 2) ui[kUiSettings + 0x2a8 + 0x2a] = static_cast<uint8_t>(v);
+        if (M.hud && ui && *reinterpret_cast<uint64_t*>(ui + M.settingsValid) != 0 && v >= 0 && v <= 2) ui[M.actionBar] = static_cast<uint8_t>(v);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -19802,7 +19791,7 @@ void SetBright(bool on) {
     __try {
         uint8_t* ui = UiState();
         if (!M.hud || !ui || *reinterpret_cast<uint64_t*>(ui + M.settingsValid) == 0) return;
-        float* b = reinterpret_cast<float*>(ui + kUiSettings + kBrightness);
+        float* b = reinterpret_cast<float*>(ui + M.actionBar - 0x2d2 + 0xd0);
         if (on && g_bright != 0.0f && g_cutMode != 0 && !g_leaving.load()) {
             if (!g_brightHeld) {
                 if (!std::isfinite(*b) || std::fabs(*b) > 2.0f) return; // (not the layout this was read from)
@@ -19877,6 +19866,7 @@ float g_panX = 0.0f, g_panZ = 0.0f, g_turn = 0.0f;
 // cut and the lights, goes to that floor's height; g_panY is how far that is from your feet, eased.
 bool g_openPending = false;  // the view has just come up: its first frame sets how far it opens from
 int g_floorShift = 0;        // floors from yours (0: yours)
+int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
 int g_floorShown = -1, g_floorCount = 0; // (for the label; -1: not in a dungeon with floors)
 int g_floorSlid = -1; // the floor last stepped to (its place is worked out once a step)
@@ -19917,6 +19907,10 @@ void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
     g_floorShift = 0, g_panY = g_panYGoal = 0.0f;
+    g_manualFloor = g_floorSlid = -1;
+    g_floorKeep = false;
+    g_floorFollow = g_followOn = g_floorAnchorOn = false;
+    g_wallTrim = 0.0f;
     g_curX = g_curY = -1.0f;
     g_curLeft = g_curRight = g_curDragged = g_glide = false;
     g_menu = false;
@@ -20168,7 +20162,7 @@ bool HookCamera() {
     }
     // (the level cut needs the voxel shading's rays fixed too, map_shader.inl: made at the game's start)
     if ((!g_renderProjNext || !map_shader::BrickRaysFixed()) && g_cutMode == 1) g_cutMode = 2, g_cutStyle = 1, g_cut = g_cutKept > 0.0f ? g_cutKept : 6.0f;
-    if (g_log) g_log("Live view: voxel shading fixed for the level cut: %s", map_shader::BrickRaysFixed() ? "yes" : "no (needs a game start with this build; the slanted cut is used)");
+    if (g_log) g_log("Live view: voxel shading fixed for the level cut: %s", map_shader::BrickRaysFixed() ? "yes" : "no (coarse distant voxels until restart)");
     // (left out: with the renderer's alone the picture is right, and this one changed nothing seen, 2026-11-27)
     if (kFrameProjHook && g_camNext && g_renderProjNext && !g_frameProjNext) {
         uint8_t* site = exe + 0x1be9fc; // (after lea rdx, [rbp + 0x5300]; lea rcx, [rbp + 0x7b0])
@@ -20231,7 +20225,7 @@ void Pan(float forward, float right) {
     // seem to work right after rotating, but it's like W and S are stuck with the setting before rotations", the user,
     // 2026-11-27.)
     g_floorAnchorOn = false; // (slid by hand: the floor steps go by the new place)
-    g_floorFollow = true;    // (... and the floor shown may follow the place, DrawInner)
+    g_floorFollow = g_manualFloor < 0;
     const float fx = -g_rightZ, fz = g_rightX;
     // (right of forward on the ground: the screen's right, by the sign of the view matrix's first row, set in DrawInner)
     g_panX = std::max(-kPanMax, std::min(kPanMax, g_panX + fx * forward + g_rightX * right));
@@ -20982,7 +20976,8 @@ void FillLights(bool on, float fx, float feetY, float fz) {
     // No more with distance: that growth made up, unknowingly, for the game fading the lights out from 50 m to 75 m of
     // the camera (LightReach); with the fade gone it whited the picture out (tilted from 70 m, seen 2026-11-29).
     const float farther = wide;
-    g_fill->intensity = (g_lightIntensity + (std::max(g_lightIntensity, g_lightDay) - g_lightIntensity) * g_dayLight) * farther * farther, g_fill->radius = g_lightRadius * wide;
+    const float indoor = g_floorShown >= 0 && g_cutMode == 1 ? 0.09f : 1.0f;
+    g_fill->intensity = (g_lightIntensity + (std::max(g_lightIntensity, g_lightDay) - g_lightIntensity) * g_dayLight) * farther * farther * indoor, g_fill->radius = g_lightRadius * wide;
     // Under the level cut a light reaches the picture only while the camera itself is inside the light's radius. The
     // game looks its lights up by a pixel's distance, worked out from the depth picture, and the level cut's depth
     // says "right at the camera" for every pixel (ClipLevel): so only lights whose sphere holds the camera are found.
@@ -21009,7 +21004,9 @@ void FillLights(bool on, float fx, float feetY, float fz) {
 // projection is hooked and the voxel shading was fixed at this game's start (map_shader.inl), else the slanted cutaway.
 void PickCut() {
     if (!g_cutAuto) return;
-    if (g_renderProjNext && map_shader::BrickRaysFixed()) g_cutMode = 1, g_cut = 0.0f;
+    // Inside a mapped storey the clipped projection preserves the real rooms
+    // even on a hot load. Only distant voxel texture detail needs the startup fix.
+    if (g_renderProjNext && (g_floorShown >= 0 || map_shader::BrickRaysFixed())) g_cutMode = 1, g_cut = 0.0f;
     else g_cutMode = 2, g_cutStyle = 1, g_cut = g_cutKept > 0.0f ? g_cutKept : 6.0f;
 }
 extern int g_pickState, g_tpAsked, g_reachState;
@@ -21038,6 +21035,8 @@ bool OpenFromMap(int floorNumber) {
 }
 // See inside: the level cut, the slanted cut, none
 void NextCut() {
+    if (!g_cutAuto && g_cutMode == 0) { g_cutAuto = true; PickCut(); return; }
+    if (g_cutAuto && g_cutMode == 2 && g_floorShown >= 0) { g_cutAuto = false; return; }
     g_cutAuto = false;
     // level over the floor shown -> the slanted cutaway (the view's middle always clear) -> no cut -> level
     if (g_cutMode == 1) g_cutMode = 2, g_cutStyle = 1;
@@ -21055,20 +21054,21 @@ void History(bool keys) {
     {
         struct ViewState {
             float panX, panZ, dist, yaw, tilt;
-            int floor;
+            int floor, manualFloor;
         };
         static ViewState s_settled{}, s_seen{};
         static std::vector<ViewState> s_undo, s_redo;
         static uint64_t s_changed = 0;
         static bool s_undoWas = false, s_redoWas = false;
-        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift};
+        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift, g_manualFloor};
         const auto same = [](const ViewState& a, const ViewState& b) {
             return std::fabs(a.panX - b.panX) + std::fabs(a.panZ - b.panZ) < 0.5f && std::fabs(a.dist - b.dist) < 0.5f && std::fabs(a.yaw - b.yaw) < 0.01f &&
-                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor;
+                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor && a.manualFloor == b.manualFloor;
         };
         const auto apply = [&](const ViewState& v) {
             g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
             g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
+            g_manualFloor = v.manualFloor;
             if (g_floorShift != v.floor) g_floorShift = v.floor, g_floorKeep = true;
             g_floorFollow = false;
             g_floorAnchorOn = true, g_floorAnchorX = v.panX, g_floorAnchorZ = v.panZ; // (the place looked at is the one put back)
@@ -21166,7 +21166,7 @@ void Keys() {
     const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
     if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
     // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
-    if (BindingDown(g_keys.liveHome)) g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    if (BindingDown(g_keys.liveHome)) g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
     // End: what stands between the camera and you cut away, or not
     static bool s_end = false;
     const bool end = BindingDown(g_keys.liveInside);
@@ -21474,19 +21474,35 @@ TerrainRayFn g_terrainRay = nullptr;
 bool g_terrainRayTried = false;
 int g_pickState = 0; // (dev: 0 not asked, 1 no ray function, 2 no terrain, 3 cells not loaded, 4 nothing met, 5 met)
 float g_pickAt[3] = {};
-// Native terrain owner: game client -> client world (+0x480af0) -> ECS world (+8) -> terrain (+0xe17e38, with its realm
-// table at +0x1bf8 and their count at +0x1c00), as Auto Loot's window.cpp TerrainWorld.
+// Same registry resource and realm-grid checks as MapTeleport's terrain.h.
+// Loading a world can leave the UI world's terrain unavailable for a frame.
+void* TerrainFrom(void* owner, size_t offset) {
+    if (!owner) return nullptr;
+    __try {
+        auto* t = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(owner) + offset);
+        if (!t) return nullptr;
+        const uint64_t count = *reinterpret_cast<uint64_t*>(t+0x1c00);
+        auto** realms = *reinterpret_cast<uint8_t***>(t+0x1bf8);
+        if (!count || count>256 || !realms || !*realms) return nullptr;
+        const auto* grid = reinterpret_cast<const uint32_t*>(*realms);
+        if (grid[4]>12 || !grid[5] || !grid[6] || grid[5]>65536 || grid[6]>4096) return nullptr;
+        return t;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
 void* LiveTerrain(uint8_t* gameClient) {
+    // The current world can have no drinkable entities loaded underground.
+    void* active = g_waterRegistry.load(std::memory_order_relaxed);
+    if (void* t = TerrainFrom(active, 0x478)) return t;
+    for (auto& slot : g_waterRegistries) {
+        void* registry = slot.load(std::memory_order_relaxed);
+        if (registry && registry != active)
+            if (void* t = TerrainFrom(registry, 0x478)) return t;
+    }
     __try {
         uint8_t* world = gameClient ? *reinterpret_cast<uint8_t**>(gameClient + (M.clientWorld + 0x1f0)) : nullptr;
         uint8_t* ecs = world ? *reinterpret_cast<uint8_t**>(world + 8) : nullptr;
-        uint8_t* terrain = ecs ? *reinterpret_cast<uint8_t**>(ecs + 0xe17e38) : nullptr;
-        if (!terrain || !*reinterpret_cast<void**>(terrain + 0x1bf8)) return nullptr;
-        const uint64_t count = *reinterpret_cast<uint64_t*>(terrain + 0x1c00);
-        return count > 0 && count <= 256 ? terrain : nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return nullptr;
-    }
+        return TerrainFrom(ecs, M.worldTerrain);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met) {
     if (!g_terrainRayTried) {
@@ -21522,6 +21538,7 @@ void CapFloats(const uint8_t* gameClient, float* f) { // (dev: the 16 floats rou
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+#include "live_dungeon.inl"
 void DrawInner(uint8_t* client, void* w) {
     auto* root = static_cast<uint8_t*>(GetUiG());
     uint8_t* window = root ? *reinterpret_cast<uint8_t**>(root + 0x10) : nullptr;
@@ -21553,13 +21570,14 @@ void DrawInner(uint8_t* client, void* w) {
     LocalPlayerY(client, py);
     // (for the level cut: the view as drawn and your feet)
     if (std::isfinite(view[4] + view[5] + view[6] + view[12] + view[13] + view[14]) && py > 1.0f) {
-        g_feetY = py;
         std::memcpy(g_viewNow, view, sizeof(g_viewNow));
         g_viewOk = true;
     }
     // The floor shown: yours, or the one the floor keys stepped to. Floors are counted as the dungeon map and the
     // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
     // height under its middle (or the nearest of its floor within some 24 m).
+    const halls::DetailLevel* selected = nullptr;
+    int selectedPart = 0, selectedLevel = 0;
     {
         const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
         room_cut::g_wantedNow = false;
@@ -21570,7 +21588,12 @@ void DrawInner(uint8_t* client, void* w) {
         g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
         if (total > 1) {
             const int mine = halls::LevelsBelow(dHere, part) + level;
-            if (g_floorWant >= 0) g_floorShift = g_floorWant - mine, g_floorWant = -1, g_floorFollow = false; // (opened from the map: its storey)
+            if (g_floorWant >= 0) g_manualFloor = g_floorWant, g_floorWant = -1;
+            if (g_manualFloor >= total) g_manualFloor = -1;
+            if (g_manualFloor >= 0) {
+                g_floorShift = g_manualFloor - mine;
+                g_floorFollow = g_followOn = false;
+            }
             // The floor shown follows the place looked at. A dungeon's floors lie side by side as much as over each
             // other: slid 150 m along a Hollow Hall from floor 4, the view was over floor 9's rooms, whose floor is
             // 2.5 m higher, with the cut still 2.6 m over floor 4's: those rooms sliced at the ankle, a doorway showing
@@ -21632,7 +21655,7 @@ void DrawInner(uint8_t* client, void* w) {
                     at = next;
                 }
                 if (at != std::max(0, std::min(total - 1, mine + g_floorShift))) {
-                    g_floorShift = at - mine, g_floorSlid = at; // (no slide: it has rooms here)
+                    g_manualFloor = at, g_floorShift = at - mine, g_floorSlid = at; // (no slide: it has rooms here)
                     if (!g_floorAnchorOn) g_floorAnchorOn = true, g_floorAnchorX = sx0 - px, g_floorAnchorZ = sz0 - pz;
                 }
                 if (g_floorStepReq != 0) g_floorStepReq = 0, g_floorFollow = false, g_followOn = false, s_canTick = 0;
@@ -21663,7 +21686,10 @@ void DrawInner(uint8_t* client, void* w) {
                                 if (low == 0xffffu) continue;
                                 const float dx = static_cast<float>(ix) + 0.5f - fcx, dz = static_cast<float>(iz) + 0.5f - fcz, dist = std::sqrt(dx * dx + dz * dz) * 2.0f;
                                 if (dist > 8.0f) continue;
-                                const float cost = std::fabs(static_cast<float>(low) - lookY) + dist * 0.25f;
+                                // Prefer continuity across doorways and stacked passages.
+                                if (number != mine + g_floorShift && std::fabs(float(low) - lookY) > 5.0f) continue;
+                                const float cost = std::fabs(static_cast<float>(low) - lookY) + dist * 0.25f
+                                    + (number == mine + g_floorShift ? 0.0f : 3.0f);
                                 if (cost < pickCost) pickCost = cost, pick = number, pickY = static_cast<float>(low);
                             }
                     }
@@ -21680,6 +21706,24 @@ void DrawInner(uint8_t* client, void* w) {
             const int shown = std::max(0, std::min(total - 1, mine + g_floorShift));
             g_floorShift = shown - mine;
             g_floorShown = shown, g_floorCount = total;
+            selected = storey(shown);
+            if (selected) {
+                selectedPart = halls::SplitParts(dHere) ? std::max(0, part) : 0;
+                selectedLevel = shown;
+                while (!halls::SplitParts(dHere) && selectedPart+1 < halls::FloorCount(dHere)) {
+                    const int count = std::max(1, halls::LevelCount(dHere, selectedPart));
+                    if (selectedLevel < count) break;
+                    selectedLevel -= count;
+                    ++selectedPart;
+                }
+            }
+            // Keep the selected floor in reach when panning past its perimeter.
+            // Do not move the camera on a floor step or during a focus glide.
+            if (selected && g_manualFloor >= 0 && !g_glide && !g_floorAnchorOn) {
+                const float pad = std::min(10.0f, g_dist * 0.12f);
+                g_panX = std::clamp(g_panX, selected->x0 - px - pad, selected->x0 + 2*selected->w - px + pad);
+                g_panZ = std::clamp(g_panZ, selected->z0 - pz - pad, selected->z0 + 2*selected->h - pz + pad);
+            }
             float goal = 0.0f;
             // (your own floor too, once the view is slid off you: a floor is not level. 150 m along the hall floor 4
             // has climbed 2.5 m, and with the cut still 2.6 m over your feet its corridor was sliced 10 cm over its
@@ -21751,7 +21795,7 @@ void DrawInner(uint8_t* client, void* w) {
                         }
                         if (std::fabs(tx - g_panX) + std::fabs(tz - g_panZ) > 1.0f) g_glide = true, g_glideX = tx, g_glideZ = tz;
                     }
-                    if (!found) y = lv.lo, found = lv.hi > lv.lo; // (none of its cells near the view: its own lowest)
+                    if (!found && (g_manualFloor < 0 || g_floorAnchorOn)) y = lv.lo, found = lv.hi > lv.lo; // (none of its cells near the view: its own lowest)
                 }
                 goal = found ? y - py : g_panYGoal; // (nothing known of that storey: the view stays where it is)
                 if (g_followOn) goal = g_followY - py; // (slid by hand: the height of the floor found under the view)
@@ -21763,7 +21807,7 @@ void DrawInner(uint8_t* client, void* w) {
                 g_floorSlid = -1, g_floorKeep = false;
             }
         } else {
-            g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
+            g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
         }
         g_panY += (g_panYGoal - g_panY) * 0.18f;
         if (std::fabs(g_panYGoal - g_panY) < 0.02f) g_panY = g_panYGoal;
@@ -21774,15 +21818,20 @@ void DrawInner(uint8_t* client, void* w) {
     if (g_openPending) {
         g_openPending = false;
         g_historyReset = true; // (the undo history starts at the view as it comes up, after the distance it opens with is set below)
-        PickCut();
         // (only until the zoom has been set by hand: after that the view opens as it was left)
         if (!g_distChosen && halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0 && g_distGoal > 45.0f) g_distGoal = 40.0f, g_dist = 40.0f;
     }
     // (no tilt limit: "Limiting tilt does not fix the problem", "that's like just making the map 2d so you don't have to
     // deal with 3d problems", the user, 2026-11-27)
     g_tiltMin = 0.35f;
+    PickCut();
     if (!room_cut::g_wantedNow) room_cut::Set(nullptr);
-    g_feetY = py + g_panY; // (the level cut stands over the floor shown)
+    // Lower the wall tops at grazing angles, leaving a margin above the
+    // walking plane even at maximum tilt. The plane itself stays level.
+    const float trim = selected && g_cutAuto && g_cutMode == 1
+        ? 1.25f * std::clamp((0.88f + view[6]) * 2.0f, 0.0f, 1.0f) : 0.0f;
+    g_wallTrim = trim;
+    g_feetY = py + g_panY;
     LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client));
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
@@ -21813,7 +21862,14 @@ void DrawInner(uint8_t* client, void* w) {
         }
     }
     if (g_clean) return;
-    const auto inRange = [&](float x, float y, float z) { return std::fabs(x - fx) < g_range && std::fabs(z - fz) < g_range && std::fabs(y - py) < 90.0f; };
+    const auto inRange = [&](float x, float y, float z) {
+        if (std::fabs(x - fx) >= g_range || std::fabs(z - fz) >= g_range) return false;
+        if (selected) return halls::LevelScore(*selected, x, y, z) <= 3.0f;
+        return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
+    };
+    LiveDungeonMesh mesh(w, view, proj, viewport);
+    if (selected && g_cutMode && g_cutAuto && !g_plan)
+        mesh.FrameFloor(*selected, fx, fz);
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
     // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the
@@ -21942,7 +21998,8 @@ void DrawInner(uint8_t* client, void* w) {
             const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
             float y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
             const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
-            if (y < 1.0f) y = py; // (a marker with no height: at yours)
+            if (y < 1.0f && selected) continue;
+            if (y < 1.0f) y = py;
             if (!inRange(x, y, z) || dungeonBeacon(x, z)) continue;
             const void* icon = GetIconRefForType(client, type);
             if (!icon || !toScreen(x, y + 0.8f, z, sx, sy)) continue;
@@ -21952,12 +22009,7 @@ void DrawInner(uint8_t* client, void* w) {
             ++drawn;
         }
     }
-    // you: a green ring where you stand (the character is a speck from up here)
-    if (toScreen(px, py + 1.0f, pz, sx, sy)) {
-        DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 17.0f, sy - 17.0f, 34.0f, 34.0f, 0xff08280fu, 0.9f);
-        DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 15.0f, sy - 15.0f, 30.0f, 30.0f, 0xff6ee646u, 1.0f);
-        DrawAssetRectAbs(w, kCirclePrimitive, sx - 4.0f, sy - 4.0f, 8.0f, 8.0f, 0xff6ee646u, 1.0f);
-    }
+    if (selected) mesh.Passages(d, *selected);
     // what this is, top middle
     {
         char line[420];
@@ -21970,7 +22022,7 @@ void DrawInner(uint8_t* client, void* w) {
             n += std::snprintf(line + n, sizeof(line) - n, "   %s: %s", focus.c_str(), umm_lang::T(umm_lang::Str::LiveFocus));
         if (!inside.empty() && n > 0 && n < static_cast<int>(sizeof(line)))
             std::snprintf(line + n, sizeof(line) - n, "   %s: %s %s", inside.c_str(), umm_lang::T(umm_lang::Str::LiveSeeInside),
-                          g_cutMode == 0 ? "0" : g_cutMode == 1 ? "1" : "2");
+                          g_cutMode == 0 ? "Off" : g_cutAuto ? "Auto" : g_cutMode == 1 ? "Level" : "Slice");
         const float tw = umm_lang::TextWidth(line) * 1.3f + 40.0f, tx = viewport[0] + viewport[2] * 0.5f - tw * 0.5f, ty = viewport[1] + 84.0f;
         DrawSolidRectAbs(w, tx, ty, tw, 30.0f, 0xff15191au, 0.82f);
         DrawLabelAbs(tx, ty, tw, 30.0f, line, 0xffe8e4dcu, 0.98f, TextAlignH::Center, TextAlignV::Center);
@@ -21985,7 +22037,8 @@ void DrawInner(uint8_t* client, void* w) {
         char text[64];
         std::snprintf(text, sizeof(text), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), g_floorShown + 1, g_floorCount);
         const float sb = 34.0f, gap = 6.0f, lw = floors ? umm_lang::TextWidth(text) * 1.6f + 24.0f : 0.0f, mw2 = 54.0f;
-        const float rowW = mw2 + (floors ? gap + sb + gap + lw + gap + sb : 0.0f);
+        const float toolW = 6 * (sb + gap) + 3 * 72 + 84;
+        const float rowW = mw2 + toolW + 18 + (floors ? gap + sb + gap + lw + gap + sb : 0.0f);
         const float rx = viewport[0] + viewport[2] * 0.5f - rowW * 0.5f, ry = viewport[1] + 114.0f;
         const auto over = [&](float x, float bw) { return g_curX >= x && g_curX < x + bw && g_curY >= ry && g_curY < ry + sb; };
         const auto button = [&](float x, float bw, const char* label, bool enabled, int action, bool active) {
@@ -21994,6 +22047,18 @@ void DrawInner(uint8_t* client, void* w) {
             DrawLabelAbs(x, ry, bw, sb, label, h ? key_style::kActiveText : key_style::kText, enabled ? (h ? 1.0f : 0.92f) : 0.35f, TextAlignH::Center, TextAlignV::Center);
             if (over(x, bw)) g_uiOver = enabled ? action : 3; // (3: on the row, nothing to do)
         };
+        float toolX = rx + rowW - toolW;
+        const char* groups[] = {"Turn", "Tilt", "Zoom"};
+        const char* labels[] = {"<", ">", "+", "-", "-", "+"};
+        for (int i = 0; i < 3; ++i) {
+            DrawSolidRectAbs(w, toolX, ry, 72, sb, 0xff15191au, 0.9f);
+            DrawLabelAbs(toolX, ry, 72, sb, groups[i], key_style::kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
+            if (over(toolX, 72)) g_uiOver = 3;
+            toolX += 72;
+            for (int k = 0; k < 2; ++k, toolX += sb + gap)
+                button(toolX, sb, labels[i*2+k], true, 4+i*2+k, false);
+        }
+        button(toolX, 84, "Reset", true, 10, false);
         button(rx, mw2, "2D", true, 2, false);
         if (floors) {
             float x = rx + mw2 + gap;
@@ -22068,7 +22133,7 @@ void DrawInner(uint8_t* client, void* w) {
     // slice through a wall, not a place to stand ("when it goes yellow is it trying to put me on the next floor up?
     // I'm not sure this make sense", the user, 2026-11-29: it read +2.6 m, the cut's own height, in amber like a
     // ledge). Shown as what it is: a grey ring, no height, and no teleport starts there.
-    bool spotWall = false;
+    bool spotWall = false, measured = false, fromMap = false;
     if (std::fabs(proj[0]) > 0.01f && std::fabs(proj[5]) > 0.01f) {
         const float nx = (g_curX - viewport[0]) / viewport[2] * 2.0f - 1.0f, ny = 1.0f - (g_curY - viewport[1]) / viewport[3] * 2.0f;
         const float vx = (nx - proj[8] - proj[12]) / proj[0], vy = (ny - proj[9] - proj[13]) / proj[5];
@@ -22086,14 +22151,40 @@ void DrawInner(uint8_t* client, void* w) {
                 const float k0 = std::max(0.0f, (top - camY) / dirY), k1 = k0 + 60.0f / len;
                 const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
                 float met[3];
-                if (LiveRay(GameClientOf(client), a, b, met)) spotX = met[0], spotY = met[1], spotZ = met[2], spotWall = g_cutMode == 1 && met[1] >= top - 0.1f;
+                measured = LiveRay(GameClientOf(client), a, b, met);
+                if (measured) {
+                    spotX = met[0], spotY = met[1], spotZ = met[2];
+                    spotWall = g_cutMode == 1 && met[1] >= top - 0.1f;
+                } else if (selected) {
+                    // Project against this floor's half-metre detail cells when
+                    // live terrain is unavailable. Never authorize travel on
+                    // a baked estimate. Heights are stored in sixteenths.
+                    const auto details = halls::DetailsFor(d,selectedPart,selectedLevel);
+                    std::shared_ptr<const halls::Detail> area;
+                    if (details) for (float t=k0; t<=k1; t+=0.2f/len) {
+                        const float x=camX+dirX*t, z=camZ+dirZ*t;
+                        if (!area || !area->Holds(x,z)) area=details->At(x,z);
+                        if (!area) continue;
+                        const size_t at=size_t((z-area->z0)*2)*area->w+size_t((x-area->x0)*2);
+                        if (!area->mat[at] || area->flags[at]==2) continue;
+                        const float y=area->yBase+area->height[at]/16.0f;
+                        if (camY+dirY*t > y || y>top+0.1f) continue;
+                        const float surface = (y-camY)/dirY;
+                        // Intersect the flat cell exactly, retaining the entry
+                        // point when the ray hits the side of a step.
+                        const float hit = std::max(surface, std::max(k0,t-0.2f/len));
+                        spotX=camX+dirX*hit, spotY=y, spotZ=camZ+dirZ*hit;
+                        spotWall=(area->flags[at]&1)!=0;
+                        fromMap=true;
+                        break;
+                    }
+                }
             }
         }
     }
-    if (g_uiOver) haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
-    // The storey's traps, doors, buttons and levers, as the dungeon map draws them with their live state ("buttons and
-    // levers don't show up on the prototype", the user, 2026-11-29): each at its own height, laid flat to the screen at
-    // the view's scale (as the 3D dungeon map lays them).
+    if (selected && g_cutAuto && haveSpot && !inRange(spotX, spotY, spotZ)) haveSpot = false;
+    if (g_uiOver) hoverPin = haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
+    // The hazard meshes use world space. Keep the map symbols for doors, switches and barriers.
     if (halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0) {
         halls::UpdateTrapLive(px, py, pz);
         halls::UpdateFireballs(px, py, pz);
@@ -22102,25 +22193,29 @@ void DrawInner(uint8_t* client, void* w) {
             ppm = std::max(4.0f, std::sqrt((m1x - m0x) * (m1x - m0x) + (m1y - m0y) * (m1y - m0y)));
         float trapY = viewY;
         const float lo = viewY - 1.5f, hi = viewY + (g_cutMode == 1 ? CutOver() : 4.0f) + 0.5f;
-        halls::g_trapCellsOnGround = true; // (a spike plate's cells where they lie, turned and tilted with the floor)
+        const auto onFloor = [&](const halls::Trap& tr) {
+            return halls::TrapOnLevel(tr, [&](float y) {
+                return selected ? inRange(tr.x, y, tr.z) : y >= lo && y <= hi;
+            });
+        };
+        if (ui_mesh::Ready()) mesh.Hazards(onFloor);
         g_legendKinds = halls::DrawTraps(w,
                          [&](float x, float z, float& tsx, float& tsy) {
                              if (!toScreen(x, trapY + 0.2f, z, tsx, tsy)) tsx = tsy = -1e6f;
                          },
                          ppm * std::max(0.35f, std::fabs(view[6])),
                          [&](const halls::Trap& tr) {
-                             if (!halls::TrapOnLevel(tr, [&](float y) { return y >= lo && y <= hi; })) return false;
+                             if ((tr.kind <= 4 && ui_mesh::Ready()) || !onFloor(tr)) return false;
                              trapY = tr.y;
                              return true;
                          },
                          viewport[0], viewport[1], viewport[0] + viewport[2], viewport[1] + viewport[3]);
-        halls::g_trapCellsOnGround = false;
         // ... and each names itself under the pointer, as the pins do ("the switches dont give hover text", the user,
         // 2026-11-29): a switch by its kind, a door by its state, a barrier, a trap's launcher. (Not the spike plates
         // and rails: floor, and the pointer's ground marker is wanted there.)
-        for (const halls::Trap& tr : halls::g_traps) {
+        if (!g_uiOver) for (const halls::Trap& tr : halls::g_traps) {
             if (tr.kind == 0 || tr.kind == 1 || tr.kind == 4 || tr.kind == 7 || tr.kind == 8) continue;
-            if (!halls::TrapOnLevel(tr, [&](float y) { return y >= lo && y <= hi; })) continue;
+            if (!onFloor(tr)) continue;
             float tsx = 0.0f, tsy = 0.0f;
             if (!toScreen(tr.x, tr.y + 0.2f, tr.z, tsx, tsy)) continue;
             const uint8_t live = halls::g_trapLive.size() == halls::g_traps.size() ? halls::g_trapLive[&tr - halls::g_traps.data()] : 0;
@@ -22131,6 +22226,8 @@ void DrawInner(uint8_t* client, void* w) {
             hover(tsx, tsy, umm_lang::T(s), tr.x, tr.y, tr.z);
         }
     }
+    // Draw after the moving traps so the player stays identifiable on every floor.
+    mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
     // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
     // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
     // switches; the beacons in view).
@@ -22163,7 +22260,15 @@ void DrawInner(uint8_t* client, void* w) {
         if (clicked && g_uiOver) {
             g_menu = false;
             if (g_uiOver == -1 || g_uiOver == 1) g_floorStepReq += g_uiOver;
-            else if (g_uiOver >= 100 && d >= 0 && static_cast<uint32_t>(g_uiOver - 100) < halls::g_dungeons[d].Beacons()) {
+            else if (g_uiOver == 4 || g_uiOver == 5) g_yaw += g_uiOver == 4 ? 0.261799f : -0.261799f;
+            else if (g_uiOver == 6 || g_uiOver == 7) g_tilt = std::clamp(g_tilt + (g_uiOver == 6 ? 0.174533f : -0.174533f), g_tiltMin, 1.553f);
+            else if (g_uiOver == 8 || g_uiOver == 9) {
+                g_distGoal = std::clamp(g_distGoal * (g_uiOver == 8 ? 1.2f : 1.0f / 1.2f), 12.0f, g_distMax);
+                g_distChosen = true;
+            } else if (g_uiOver == 10) {
+                g_tilt = 1.553f, g_yaw = 0, g_cutAuto = true;
+                PickCut();
+            } else if (g_uiOver >= 100 && d >= 0 && static_cast<uint32_t>(g_uiOver - 100) < halls::g_dungeons[d].Beacons()) {
                 // a row of the beacon list: the view to that beacon, on its floor (as the Focus key on its pin)
                 const halls::Beacon& b = halls::g_beacons[halls::g_dungeons[d].firstBeacon + static_cast<uint32_t>(g_uiOver - 100)];
                 g_glide = true, g_glideX = b.x - px, g_glideZ = b.z - pz;
@@ -22213,40 +22318,50 @@ void DrawInner(uint8_t* client, void* w) {
     }
     if (!g_curRight) {
         // the name under the pointer
-        if (hoverName[0]) {
+        if (g_uiOver >= 4 && g_uiOver <= 10) {
+            const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut"};
+            DrawSolidRectAbs(w, g_curX - 138, viewport[1] + 152, 276, 30, 0xff15191au, 0.95f);
+            DrawLabelAbs(g_curX - 138, viewport[1] + 152, 276, 30, tips[g_uiOver - 4], 0xffffffffu, 1, TextAlignH::Center, TextAlignV::Center);
+        } else if (!g_uiOver && hoverName[0] && hoverY > viewport[1] + 196) {
             const float tw = umm_lang::TextWidth(hoverName) * 1.3f + 24.0f;
             DrawSolidRectAbs(w, hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, 0xff15191au, 0.9f);
             DrawLabelAbs(hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, hoverName, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
         }
-        // where it points (not over the open menu)
+        // A ray hit is always under the pointer. Show its elevation relative
+        // to the selected plane separately, including a gauge visible overhead.
+        const float dh = spotY - viewY;
+        const bool known = measured || fromMap;
+        const bool off = known && !spotWall && std::fabs(dh) >= 0.05f;
+        const uint32_t ringColor = !known || spotWall ? 0xffb8b8b8u : !off ? 0xff6ee646u : dh > 0.0f ? 0xff3cc8f8u : 0xffffb060u;
         if (haveSpot && !g_menu) {
-            char spot[96];
-            if (!spotWall && std::fabs(spotY - viewY) >= 0.3f) std::snprintf(spot, sizeof(spot), "X %.0f   Y %.0f   Z %.0f     %+.1f m", spotX, spotY, spotZ, spotY - viewY);
-            else std::snprintf(spot, sizeof(spot), "X %.0f   Y %.0f   Z %.0f", spotX, spotY, spotZ);
-            const float tw = umm_lang::TextWidth(spot) * 1.3f + 24.0f;
-            DrawSolidRectAbs(w, g_curX + 18.0f, g_curY + 20.0f, tw, 24.0f, 0xff15191au, 0.75f);
-            DrawLabelAbs(g_curX + 18.0f, g_curY + 20.0f, tw, 24.0f, spot, 0xffe8e4dcu, 0.98f, TextAlignH::Center, TextAlignV::Center);
+            char spot[96], height[64];
+            if (known) std::snprintf(spot, sizeof(spot), "X %.0f   Y %s%.2f   Z %.0f", spotX, fromMap ? "~" : "", spotY, spotZ);
+            else std::snprintf(spot, sizeof(spot), "X %.0f   Z %.0f", spotX, spotZ);
+            if (!known || spotWall || !off)
+                std::snprintf(height, sizeof(height), "%s", !known ? "Height unavailable" : spotWall ? "Wall cut" : "Floor level");
+            else std::snprintf(height, sizeof(height), "%+.2f m  %s floor", dh, dh > 0 ? "above" : "below");
+            const float tw = std::max(umm_lang::TextWidth(spot), umm_lang::TextWidth(height)) * 1.3f + 55;
+            const float tx = std::max(viewport[0], g_curX + 44 + tw > viewport[0]+viewport[2] ? g_curX-44-tw : g_curX+44);
+            const float ty = std::clamp(g_curY-31, viewport[1]+152, std::max(viewport[1]+152, viewport[1]+viewport[3]-66));
+            DrawSolidRectAbs(w, tx, ty, tw, 62, 0xff15191au, 0.91f);
+            DrawLabelAbs(tx+32, ty+2, tw-36, 28, height, ringColor, 1.0f, TextAlignH::Center, TextAlignV::Center);
+            DrawLabelAbs(tx+32, ty+30, tw-36, 28, spot, 0xffe8e4dcu, 0.94f, TextAlignH::Center, TextAlignV::Center);
+            if (known && !spotWall) {
+                const float shift = off ? std::copysign(std::min(22.0f,4.0f+std::sqrt(std::fabs(dh))*10.0f),dh) : 0.0f;
+                DrawSolidRectAbs(w,tx+17,ty+7,2,48,0xffbfbebau,0.55f);
+                DrawSolidRectAbs(w,tx+7,ty+30,22,2,0xffe8e4dcu,0.9f);
+                DrawSolidRectAbs(w,tx+16,ty+31-std::max(shift,0.0f),4,std::fabs(shift),ringColor,0.9f);
+                DrawAssetRectAbs(w,kCirclePrimitive,tx+13,ty+26-shift,10,10,ringColor,1.0f);
+            }
         }
-        // The ground under the pointer, marked as the 3D map marks it ("a good marker to indicate where the ground is by
-        // where the cursor is. This helps when targeting for a teleport", the user, 2026-11-27): a ring lying on the
-        // floor shown (flattened as the tilt flattens the floor) and a short post standing on it, so the spot reads as
-        // a place on the ground and not on a wall beside it.
         if (haveSpot) {
             const float flat = std::max(0.3f, std::fabs(view[6]));
-            float gx0 = 0.0f, gy0 = 0.0f, gx1 = 0.0f, gy1 = 0.0f, tx2 = 0.0f, ty2 = 0.0f;
+            float gx0 = 0.0f, gy0 = 0.0f, gx1 = 0.0f, gy1 = 0.0f;
             if (toScreen(spotX, spotY, spotZ, gx0, gy0) && toScreen(spotX + g_rightX, spotY, spotZ + g_rightZ, gx1, gy1)) {
                 const float rr = std::max(9.0f, std::min(60.0f, std::fabs(gx1 - gx0) + std::fabs(gy1 - gy0))); // a metre across the screen: the ring's radius
                 DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr - 1.5f, gy0 - rr * flat - 1.5f, 2.0f * rr + 3.0f, 2.0f * rr * flat + 3.0f, 0xff000000u, 0.7f);
-                // Its height has to show ("did you fix the green height indicator yet? It looks the same to me", the user,
-                // 2026-11-29: the ring lies on the true surface now, but a point on the pointer's own line is under
-                // the pointer whatever its height, so nothing looked different). So, off the floor's own height: the
-                // ring takes a colour (amber higher, blue lower), a dotted line stands from it to the floor's level
-                // straight over or under it, a pale ring lies at that level, and the plate says by how much.
-                const float dh = spotY - viewY;
-                const bool off = !spotWall && std::fabs(dh) >= 0.3f;
-                const uint32_t ringColor = spotWall ? 0xff8c9296u : !off ? 0xff6ee646u : dh > 0.0f ? 0xff3cc8f8u : 0xffffb060u;
                 DrawAssetRectAbs(w, kCircleOutlinePrimitive, gx0 - rr, gy0 - rr * flat, 2.0f * rr, 2.0f * rr * flat, ringColor, 0.95f);
-                if (off) {
+                if (off && flat < 0.995f) {
                     float lx = 0.0f, ly = 0.0f, lx1 = 0.0f, ly1 = 0.0f;
                     if (toScreen(spotX, viewY, spotZ, lx, ly)) {
                         const float len = std::sqrt((lx - gx0) * (lx - gx0) + (ly - gy0) * (ly - gy0));
@@ -22259,11 +22374,6 @@ void DrawInner(uint8_t* client, void* w) {
                         float lr = rr;
                         if (toScreen(spotX + g_rightX, viewY, spotZ + g_rightZ, lx1, ly1)) lr = std::max(9.0f, std::min(60.0f, std::fabs(lx1 - lx) + std::fabs(ly1 - ly)));
                         DrawAssetRectAbs(w, kCircleOutlinePrimitive, lx - lr, ly - lr * flat, 2.0f * lr, 2.0f * lr * flat, 0xffe8e4dcu, 0.6f);
-                    }
-                } else if (!spotWall && toScreen(spotX, spotY + 2.0f, spotZ, tx2, ty2)) {
-                    for (int i = 1; i <= 6; ++i) {
-                        const float f = static_cast<float>(i) / 6.0f;
-                        DrawSolidRectAbs(w, gx0 + (tx2 - gx0) * f - 1.5f, gy0 + (ty2 - gy0) * f - 1.5f, 3.0f, 3.0f, 0xff6ee646u, 0.9f);
                     }
                 }
             }
@@ -22294,7 +22404,7 @@ void DrawInner(uint8_t* client, void* w) {
             }
             const bool key = BindingDown(g_keys.liveTeleport);
             const uint64_t now = GetTickCount64();
-            const bool onGround = haveSpot && g_pickState == 5 && !spotWall;
+            const bool onGround = haveSpot && measured && !spotWall;
             if (!key) g_tpStart = 0, g_tpSpent = false;
             g_tpHold = key;
             if (key && !g_tpSpent) {
@@ -24602,7 +24712,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         else if (std::strncmp(value, "panto ", 6) == 0) { // "panto <east m> <north m>": the view over that spot from the player, at once (the capture:
             float e = 0.0f, n = 0.0f; // "home" glides and sets the tilt back, and "pan" adds to whatever is left: both shifted a whole run, 2026-12-10)
             if (std::sscanf(value + 6, "%f %f", &e, &n) == 2) {
-                live_view::g_glide = false, live_view::g_floorAnchorOn = false, live_view::g_floorFollow = true;
+                live_view::g_glide = false, live_view::g_floorAnchorOn = false, live_view::g_floorFollow = live_view::g_manualFloor < 0;
                 live_view::g_panX = std::max(-live_view::kPanMax, std::min(live_view::kPanMax, e)), live_view::g_panZ = std::max(-live_view::kPanMax, std::min(live_view::kPanMax, n));
             }
             live_view::g_panLog = 4;
@@ -24613,7 +24723,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             if (std::sscanf(value + 4, "%f %f", &f, &r) == 2) live_view::Pan(f, r);
             live_view::g_panLog = 4;
             if (g_log) g_log("Live view: pan op '%s' -> %.1f %.1f", value, live_view::g_panX, live_view::g_panZ);
-        } else if (std::strcmp(value, "home") == 0) live_view::g_glide = true, live_view::g_glideX = live_view::g_glideZ = 0.0f, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
+        } else if (std::strcmp(value, "home") == 0) live_view::g_manualFloor = -1, live_view::g_floorShift = 0, live_view::g_floorFollow = false, live_view::g_floorAnchorOn = false, live_view::g_glide = true, live_view::g_glideX = live_view::g_glideZ = 0.0f, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
         else if (std::strncmp(value, "mouse ", 6) == 0) { // "mouse <dx> <dy> <buttons: 1 left, 2 right> <wheel>": as the raw mouse
             long dx = 0, dy = 0, b = 0, wh = 0;
             if (std::sscanf(value + 6, "%ld %ld %ld %ld", &dx, &dy, &b, &wh) >= 3) {

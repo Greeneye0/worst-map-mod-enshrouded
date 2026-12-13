@@ -45,7 +45,7 @@ struct Layout {
     uint64_t worldPlayerPos;                   // client world: the player's 32.32 position
     // ---- the UI state (*(G + 0xd0)) ----
     uint64_t waypointSlot, uiPlayerPos, uiPlayerPos2, recenterFlag, recenterTarget, pings, pingCount;
-    uint64_t settings, settingsValid, textEdit, hintCount, bindings; // bindings: UI state + 0x10 + this
+    uint64_t actionBar, settingsValid, textEdit, hintCount, bindings; // bindings: UI state + 0x10 + this
     uint64_t hintEntrySize;
     // ---- other game structs ----
     uint64_t graphicsFrame, graphicsUploadPool; // the graphics device's frame and upload pool
@@ -63,6 +63,7 @@ struct Layout {
     uint8_t *shaderMaker, *shaderMakerA;
     uint8_t *pinAdd, *pinRemove;
     uint64_t chatAllowed;
+    uint64_t worldTerrain;
     uint8_t *weatherAt, *terrainRay;
     uint8_t* natives[kNativeCount];             // map_natives_table.h, in its order
     // ---- features ----

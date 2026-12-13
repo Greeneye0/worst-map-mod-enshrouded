@@ -116,8 +116,10 @@ constexpr char kRecenterB[] = "89 B7 ?? ?? ?? ?? 48 89 B7 ?? ?? ?? ?? 48 89 B7 ?
 constexpr char kRecenterTargetA[] = "8D B2 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ??", kRecenterTargetB[] = "8D 9A ?? ?? ?? ?? C6 45 29 01 44 89 6D 2C";
 constexpr char kPings[] = "8D 81 ?? ?? ?? ?? 48 89 44 24 50 48 8D 81 ?? ?? ?? ?? 48 89 44 24 40";
 constexpr char kPingCountA[] = "8D B0 ?? ?? ?? ?? 48 8D B0 ?? ?? ?? ??", kPingCountB[] = "8D 81 ?? ?? ?? ?? 48 89 45 78 4C 8D B1 ?? ?? ?? ??";
-constexpr char kSettingsA[] = "8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? 41 8B D7", kSettingsB[] = "8B 92 ?? ?? ?? ?? E8 ?? ?? ?? ?? 0F 10 13";
-constexpr char kSettingsValidA[] = "8B 91 ?? ?? ?? ?? 40 80 FF 01 75 ??", kSettingsValidB[] = "8B 82 ?? ?? ?? ?? 41 80 F9 07 77 ??";
+// Two reads of actionBarVisibility (Never and When Needed). The preceding compare
+// checks the same UI settings lifetime in both. Resolve the field directly.
+constexpr char kBarA[] = "4C 39 B0 ?? ?? ?? ?? 48 8D 88 ?? ?? ?? ?? 49 0F 46 C8 80 39 02 0F 84";
+constexpr char kBarB[] = "48 39 99 ?? ?? ?? ?? 48 8D 81 ?? ?? ?? ?? 48 0F 46 C2 80 38 01 0F 85";
 constexpr char kTextEditA[] = "8D 83 ?? ?? ?? ?? 0F 10 81 ?? ?? ?? ??", kTextEditB[] = "8D 81 ?? ?? ?? ?? 48 0F 45 D0 40 38 32";
 // the hint list's count: two "lea r, [r + count]" that must agree
 constexpr char kHintCountA[] = "8D 81 ?? ?? ?? ?? 48 0F 45 D0 44 88 2A", kHintCountB[] = "8D 86 ?? ?? ?? ?? 4D 85 FF 48 0F 45 C8";
@@ -171,6 +173,9 @@ constexpr char kPinAdd[] = "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 5
 constexpr char kPinRemove[] = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 8B FA 48 8B D9 8B C2 83 E7 3F 48 C1 E8 06";
 constexpr char kWeatherAt[] = "48 8B C4 48 89 58 18 48 89 48 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 20 01 00 00 0F 29 70 B8 4D 8B E8 "
                               "44 8B 42 0C";
+// Two independent uses of the primary ECS world's terrain resource.
+constexpr char kWorldTerrainA[] = "48 8B 95 ?? ?? ?? ?? 4C 8D 44 24 30 48 8D 8C 24 90 00 00 00 E8 ?? ?? ?? ??";
+constexpr char kWorldTerrainB[] = "49 8B 97 ?? ?? ?? ?? 4C 8D 44 24 50 48 8D 8D 30 00 02 00 E8 ?? ?? ?? ??";
 constexpr char kTerrainRay[] = "48 8B C4 48 89 50 10 55 53 57 41 54 48 8D A8 58 FF FF FF 48 81 EC 88 01 00 00 41 0F 28 08 48 8B F9";
 
 int64_t RvaOf(const layout::Table& t, const uint8_t* p) { return p ? int64_t(p - t.Src().base) : -1; }
@@ -471,8 +476,8 @@ void ResolveFields(layout::Table& t)
     M.pings = t.Code1("uiState.pings", "pingsOn", kPings, 2, 4, 0x1000, 0x100000);
     M.pingCount = t.Code("uiState.pingCount", "pingsOn", kPingCountA, 2, kPingCountB, 2, 0x1000, 0x100000);
     t.Check("uiState.pingCount", M.pings && M.pingCount == M.pings + 16 * 0xa0, "not after 16 pings of 0xa0");
-    M.settings = t.Code("uiState.settings", "hud", kSettingsA, 2, kSettingsB, 2, 0x1000, 0x100000);
-    M.settingsValid = t.Code("uiState.settingsValid", "hud", kSettingsValidA, 2, kSettingsValidB, 2, 0x1000, 0x100000);
+    M.actionBar = t.Code("uiState.actionBar", "hud", kBarA, 10, kBarB, 10, 0x1000, 0x100000);
+    M.settingsValid = t.Code("uiState.settingsValid", "hud", kBarA, 3, kBarB, 3, 0x1000, 0x100000);
     M.textEdit = t.Code("uiState.textEdit", "typing", kTextEditA, 2, kTextEditB, 2, 0x1000, 0x100000);
     M.hintCount = t.Code("uiState.hintCount", "hints", kHintCountA, 2, kHintCountB, 2, 0x20000, 0x60000);
     M.bindings = t.Code("ui.bindings", "hints", kBindingsA, 2, kBindingsB, 2, 0x1000, 0x100000);
@@ -555,6 +560,7 @@ void ResolveParts(layout::Table& t)
     M.shaderMaker = t.Function("fn.ShaderMakerC", "shader", kShaderMaker);
     M.shaderMakerA = Site(t, kShaderMakerA); // dev: the brick shader (not part of a feature)
     M.weatherAt = t.Function("fn.WeatherAt", "weatherOn", kWeatherAt);
+    M.worldTerrain = t.Code("world.terrain", "liveRay", kWorldTerrainA, 3, kWorldTerrainB, 3, 0x100000, 0x2000000);
     M.terrainRay = t.Function("fn.TerrainRay", "liveRay", kTerrainRay);
 
     // map_natives_table.h: the HD pool and the ore surfaces (functions, or a call followed to its function)
