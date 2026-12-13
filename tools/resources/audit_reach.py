@@ -47,15 +47,67 @@ def isolated_deck(solid, anchors, seed):
     return np.argwhere(deck)
 
 
-def spire_deck():
-    lo = np.array([3484,1932,984])
-    solid = terrain()(lo, np.array([3536,1984,1024]))
+def spire_decks():
+    # Review only substantial surfaces. Keep narrow jump pads and
+    # two-metre ledges connected to the route, even without stairs.
+    lo = np.array([3456,1904,896])
+    solid = terrain()(lo, np.array([3564,2012,1072]))
     anchors = np.floor(evidence().data).astype(int)-lo
-    cells = isolated_deck(solid, anchors, np.array([3499,1958,1009])-lo)
-    if cells is None or len(cells) != 318:
-        raise ValueError('Review changed Spire deck before updating the 3D preview')
-    cells += lo[:2]
-    return list(slices(np.column_stack((cells,np.full(len(cells),1009)))))
+    anchors = anchors[((anchors>=0)&(anchors<solid.shape)).all(axis=1)]
+    floors = [(key,c) for key,c in grids(both=True) if key[0]==17]
+    if len(floors)!=10:
+        raise ValueError('Review changed Spire floor list')
+    for key,c in floors:
+        base = int(c[:,2].min())
+        for y in np.unique(c[:,2]):
+            h = y-lo[2]
+            def surface(i):
+                return solid[:,:,i-1] & ~solid[:,:,i] & ~solid[:,:,i+1]
+            ids,_ = ndimage.label(surface(h))
+            q = c[c[:,2]==y,:2]-lo[:2]
+            # Each floor sample covers four one-metre columns.
+            labels = np.unique([ids[q[:,0]+dx,q[:,1]+dz] for dx in range(2) for dz in range(2)])
+            for label in labels[labels!=0]:
+                region = ids==label
+                if region.sum()<20:
+                    continue
+                edge = ndimage.binary_dilation(region)
+                if (edge & (surface(h-2)|surface(h+2))).any():
+                    continue
+                x,z = np.argwhere(region)[0]
+                cells = isolated_deck(solid,anchors,(x,z,h))
+                if cells is None:
+                    continue
+                # A solid foundation has no room to reveal beneath it.
+                if not (~solid[cells[:,0],cells[:,1],h-12:h-2]).any():
+                    continue
+                yield key,base,int(y),cells+lo[:2]
+
+
+def bake_decks():
+    # Y1013 is already handled by the live cut over the teleport room.
+    reviewed = {(993,736),(1001,173),(1009,318),(1013,232),
+                (1023,86),(1023,154),(1031,40)}
+    rows = ['// audit_reach.py --spire-deck --write']
+    for key,base,y,cells in spire_decks():
+        print(key,y,len(cells),cells.min(0),cells.max(0))
+        reviewed.remove((y,len(cells)))
+        if y==1013:
+            continue
+        x,z = map(int,cells.min(0))
+        w,h = map(int,cells.max(0)-[x,z]+1)
+        if max(w,h)>64:
+            raise ValueError('Deck exceeds 64x64 mask')
+        bits = [0]*h
+        for i,j in cells:
+            bits[j-z] |= 1<<int(i-x)
+        rows.append(f'    {{{base}, {y}, {x}, {z}, {w}, {h}, {{')
+        for i in range(0,h,4):
+            rows.append('        '+', '.join(f'0x{b:x}ULL' for b in bits[i:i+4])+',')
+        rows.append('    }},')
+    if reviewed:
+        raise ValueError(f'Review missing Spire decks {reviewed}')
+    return '\n'.join(rows)+'\n'
 
 
 def evidence():
@@ -118,7 +170,7 @@ def terrain():
     return volume
 
 
-def grids():
+def grids(both=False):
     with open(DATA/'detail/floors.bin','rb') as f:
         magic, count = struct.unpack('<4sI', f.read(8))
         assert magic == b'FLR1'
@@ -127,7 +179,10 @@ def grids():
             grid = np.frombuffer(f.read(w*h*4),'<u2').reshape(h,w,2)
             j,i = np.where(grid[:,:,0]!=65535)
             if d != 134 and len(i):  # open islands
-                yield (d,p,l), np.column_stack((x+2*i,z+2*j,grid[j,i,0]))
+                cells = np.column_stack((x+2*i,z+2*j,grid[j,i,0]))
+                if both:
+                    cells = np.vstack((cells,np.column_stack((x+2*i,z+2*j,grid[j,i,1]))))
+                yield (d,p,l), cells
 
 
 # Only approve an exact component signature after checking for secret routes.
@@ -189,13 +244,9 @@ if __name__ == '__main__':
     parser.add_argument('--spire-deck', action='store_true')
     args = parser.parse_args()
     if args.spire_deck:
-        rows = spire_deck()
+        rows = bake_decks()
         if args.write:
-            Path('../../src/live_deck.inc').write_text(
-                '// audit_reach.py --spire-deck --write\n' +
-                ''.join(f'    {{{x}, {end}, {z}}},\n' for x,z,_,end,_,_ in rows))
-        else:
-            print(rows)
+            Path('../../src/live_deck.inc').write_text(rows)
         raise SystemExit(0)
     rows = audit({k[0] for k,_,_ in REVIEWED} if args.reviewed_only else None)
     if args.write:

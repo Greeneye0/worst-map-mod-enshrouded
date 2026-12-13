@@ -120,19 +120,41 @@ void FrameCells(int site, const Grid& grid, float x, float z, int reach,
 }
 
 // Only used in the 3D view. Preserve vertically stacked playable rooms.
-// The western roof shares Y with the playable eastern room. This is
-// weaker evidence than a sealed volume, so keep the navigation grid
-// intact and let a player on the deck override the visual mask.
+// Reviewed Spire cavities affect the live preview only. Keep the
+// navigation grid intact, and reveal a deck if the player is on it.
 namespace spire_deck {
-struct Strip { int left, right, z; };
-inline constexpr Strip strips[] = {
+struct Deck {
+    int base, y, x0, z0, w, h;
+    uint64_t rows[64];
+    bool Inside(float x,float z) const {
+        if (!(x>=x0 && x<x0+w && z>=z0 && z<z0+h)) return false;
+        return (rows[int(z)-z0] >> (int(x)-x0)) & 1;
+    }
+};
+inline constexpr Deck decks[] = {
 #include "live_deck.inc"
 };
-inline bool Inside(float x, float z) {
-    if (x<3489 || x>=3508 || z<1940 || z>=1970) return false;
-    for (auto s : strips)
-        if (z>=s.z && z<s.z+1 && x>=s.left && x<s.right) return true;
-    return false;
+// Components at the same elevation share one ray-plane intersection.
+struct Mask {
+    int y=0;
+    const Deck* parts[sizeof(decks)/sizeof(Deck)]{};
+    unsigned count=0;
+    explicit operator bool() const { return count!=0; }
+    bool Inside(float x,float z) const {
+        for (unsigned i=0;i<count;++i)
+            if (parts[i]->Inside(x,z)) return true;
+        return false;
+    }
+};
+inline Mask Preview(int site,float base,float cut,float x,float y,float z) {
+    Mask result;
+    if (site==17) for (const auto& deck : decks) {
+        if (base!=deck.base || cut<=deck.y) continue;
+        if (y>=deck.y-0.5f && y<deck.y+4 && deck.Inside(x,z)) continue;
+        result.y=deck.y;
+        result.parts[result.count++]=&deck;
+    }
+    return result;
 }
 // Floor 7's central roof is a separate height tier. The same roof
 // that is ignored by the automatic cut must not raise its focus when
@@ -148,10 +170,6 @@ inline float RoofTrim(int site, float base, int deck, float focus, float height,
     if (site!=17 || base!=1009 || deck!=1013 || focus<base-1 || focus>base+1)
         return trim;
     return std::max(trim,focus+height-(deck-2.25f));
-}
-inline bool Preview(int site, float lo, float hi, float x, float y, float z) {
-    return site==17 && lo==1009 && hi==1014 &&
-           !(y>=1008.5f && y<1013 && Inside(x,z));
 }
 }
 struct Sealed {
