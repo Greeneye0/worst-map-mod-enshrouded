@@ -23,10 +23,16 @@ if H.nd == 137:
 spawn = pickle.load(open('spawns.pkl','rb'))
 pins = [p for (_, name), ps in spawn.items() if name.startswith('8kMapLabel_AncientDungeon_NightTemple') for p in ps]
 sites = {}
-def rooms(c, anchor):
+def rooms(c, anchor, sanctum):
     # Built rooms can sit above each other or be connected by ladders. Group
     # their footprints across short gaps, never across a long stretch of rock.
     built = c[c[:,3] == 2,:3]
+    # A few exposed roof blocks can overlap a room in plan, a whole storey
+    # above it. Only seed growth from blocks with nearby construction in 3D.
+    # Smaller isolated steps can still be reached from an actual room below.
+    if sanctum:
+        support = cKDTree(built).query_ball_point(built, 10, return_length=True)
+        built = built[support >= 6]
     base = built[:,:2].min(0)
     plan = np.zeros(built[:,:2].max(0)-base+1,bool)
     plan[tuple((built[:,:2]-base).T)] = True
@@ -53,8 +59,8 @@ def rooms(c, anchor):
         seen.update(new)
     return np.array([cells[q] for q in sorted(seen)])
 
-def add(d,c,pin,beacons):
-    clean = rooms(c,pin)
+def add(d,c,pin,beacons,sanctum=True):
+    clean = rooms(c,pin,sanctum)
     xyz = clean[:,:3].astype(np.int64)
     start = beacons[0] if beacons else pin
     heights = np.unique(xyz[:,2])
@@ -84,7 +90,7 @@ for i,entry in enumerate(H.caves):
     add(d,c,pin,beacons[:1])
     if d==21:
         # The second beacon is in a separate complex across the ravine.
-        add(136,c,beacons[1],[beacons[1]])
+        add(136,c,beacons[1],[beacons[1]],sanctum=False)
 scan = pickle.load(open('caves_scan_65_130.pkl','rb'))
 site = next(s for s in scan if s and s['beacon']==(5341.5,942.,2400.))
 add(135,site['cells'],min(pins,key=lambda p:abs(p[0]-5351.56)+abs(p[2]-2400.34)),[site['beacon']])
@@ -201,6 +207,13 @@ def verify():
         matches.update(hits)
     assert len(matches)==30 and 135 in matches and 136 not in matches
     assert ds[21][2]<ds[136][0] and ds[21][-1]==ds[136][-1]==1
+    # Detached rock shelf over the entrance corridor. Check the
+    # player lookup tolerance (2 m in plan, 3 m vertically), plus the plan.
+    cells,levels,_,_ = sites[21]
+    x,z,y = cells[:,:3].T
+    assert not np.any((x>=6730)&(x<=6742)&(z>=1195)&(z<=1206)&(y>=775)&(y<=788))
+    assert np.all(x[levels==2]<6720) and np.sum(levels==2)==836
+    assert np.any((x==6740)&(z==1200)&(levels==0))
     assert ds[134]==struct.unpack_from('<6f2I',H.d,H.dAt+134*32)
     if '--bake' in sys.argv:
         for d,i,xyz in jobs:
