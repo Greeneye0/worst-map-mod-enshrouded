@@ -52,6 +52,32 @@ void Frame(Stamp stamp) {
 }
 } // namespace spire_jump
 
+// Protect the real scene through openings in the focused storey before
+// drawing the exterior fade and relief previews. A distant floor (e.g.
+// another teleport section) should still get its normal preview.
+inline bool VisibleBelow(float focusY, float ground) {
+    const float drop = focusY - ground;
+    return drop > 0 && drop <= 16.0f;
+}
+
+template<class Grid, class Stamp>
+void FrameCells(int site, const Grid& grid, float x, float z, int reach,
+                float focusY, bool below, Stamp stamp) {
+    const int cx = int((x-grid.x0)*0.5f), cz = int((z-grid.z0)*0.5f);
+    for (int j=std::max(0,cz-reach); j<std::min(grid.h,cz+reach+1); ++j)
+        for (unsigned k=grid.rows.offset[j]; k<grid.rows.offset[j+1]; ++k) {
+            const auto run = grid.rows.runs[k];
+            for (int i=std::max(int(run.begin),cx-reach); i<std::min(int(run.end),cx+reach+1); ++i) {
+                const float y = grid.span[2*(size_t(j)*grid.w+i)];
+                if (below && !VisibleBelow(focusY,y)) continue;
+                stamp(float(grid.x0+2*i+1),y+0.8f,float(grid.z0+2*j+1));
+            }
+        }
+    if (spire_jump::OnFloor(site,grid.lo,grid.hi) &&
+        (!below || VisibleBelow(focusY,spire_jump::height)))
+        spire_jump::Frame(stamp);
+}
+
 // Only used in the 3D view. Preserve vertically stacked playable rooms.
 struct Sealed {
     int site, part, fileLevel, x0, z0, y0, x1, z1, y1;

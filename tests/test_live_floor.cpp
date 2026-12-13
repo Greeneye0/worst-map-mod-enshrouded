@@ -8,6 +8,7 @@ struct Grid {
     int x0, z0, w, h;
     std::vector<uint16_t> span;
     float lo=0, hi=0;
+    live_floor::Rows rows{};
 };
 
 int main(int argc, char** argv) {
@@ -125,6 +126,19 @@ int main(int argc, char** argv) {
                 });
                 assert(covered);
             }
+    // Floor 9 looking into the real floor 8 scene, including the gap
+    // absent from the walk grid. Floor 10 is a distant teleport section.
+    lower.lo=1023; lower.hi=1026;
+    lower.rows.Build(lower);
+    for (float focus : {1031.f,1047.f,1013.f}) {
+        bool pool=false, pillars=false, corridor=false;
+        live_floor::FrameCells(17,lower,3519,1953,40,focus,true,[&](float x,float y,float z) {
+            if (x==3520 && z==1952 && y==1020) pool=true;
+            if (x==3524 && z==1954 && y==1023) pillars=true;
+            if (x==3507 && z==1947 && y>1023) corridor=true;
+        });
+        assert(pool==(focus==1031) && pillars==pool && corridor==pool);
+    }
     auto filtered = stairs;
     live_floor::RemoveSealed(filtered,17,3,1);
     assert(!live_floor::Excluded(17,3519,1031,1953));

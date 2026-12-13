@@ -21623,6 +21623,7 @@ void DrawInner(uint8_t* client, void* w) {
     // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
     // height under its middle (or the nearest of its floor within some 24 m).
     const halls::DetailLevel* selected = nullptr;
+    const halls::DetailLevel* floorBelow = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
     {
@@ -21808,8 +21809,12 @@ void DrawInner(uint8_t* client, void* w) {
             }
             if (g_floorKeep) g_floorSlid = shown, g_floorKeep = false;
             if (selected && g_cutAuto && !g_plan) {
-                for (int n=0; n<total; ++n)
-                    if (n != shown) backgroundFloors.push_back(storey(n));
+                for (int n=0; n<total; ++n) {
+                    if (n == shown) continue;
+                    const auto* other = storey(n);
+                    if (other && n < shown) floorBelow = other;
+                    backgroundFloors.push_back(other);
+                }
             }
             if (selected) {
                 selectedPart = halls::SplitParts(dHere) ? std::max(0, part) : 0;
@@ -21917,7 +21922,7 @@ void DrawInner(uint8_t* client, void* w) {
     };
     LiveDungeonMesh mesh(w, view, proj, viewport);
     if (selected && g_cutMode && g_cutAuto && !g_plan)
-        mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors);
+        mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors, floorBelow);
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
     // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the

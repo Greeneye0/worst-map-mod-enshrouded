@@ -74,10 +74,10 @@ struct LiveDungeonMesh {
             if (halls::OnDungeonFloor(g.x,g.bottom,g.z,site,10,4) && halls::OnDungeonFloor(g.x,g.top,g.z,site,10,4))
                 shaft(g, "Grapple", 5);
     }
-    // Project only the selected walking cells. A soft border leaves the outer
+    // Project the selected floor and nearby cells below. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
     void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
-                    const std::vector<const halls::DetailLevel*> &others) {
+                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
         constexpr int W = 160, H = 100;
@@ -103,19 +103,10 @@ struct LiveDungeonMesh {
                 }
             }
         };
-        for (int j = std::max(0, cz - reach); j < std::min(lv.h, cz + reach + 1); ++j)
-            for (unsigned k = lv.rows.offset[j]; k < lv.rows.offset[j+1]; ++k) {
-                const auto run = lv.rows.runs[k];
-                for (int i = std::max(int(run.begin), cx - reach); i < std::min(int(run.end), cx + reach + 1); ++i) {
-                    const size_t idx = 2 * (size_t(j) * lv.w + i);
-                    if (lv.span[idx] == 65535)
-                        continue;
-                    P a{float(lv.x0 + 2 * i + 1), float(lv.span[idx]) + 0.8f, float(lv.z0 + 2 * j + 1)};
-                    stamp(a);
-                }
-            }
-        if (live_floor::spire_jump::OnFloor(site,lv.lo,lv.hi))
-            live_floor::spire_jump::Frame([&](float wx,float wy,float wz) { stamp({wx,wy,wz}); });
+        const auto mark = [&](float wx,float wy,float wz) { stamp({wx,wy,wz}); };
+        live_floor::FrameCells(site,lv,x,z,reach,focusY,false,mark);
+        if (below)
+            live_floor::FrameCells(site,*below,x,z,std::min(reach,90),focusY,true,mark);
         for (const auto& well : lv.rows.wells) {
             if (std::abs(well.x-cx)>reach || std::abs(well.z-cz)>reach) continue;
             stamp({float(lv.x0+2*well.x+1),well.y+0.8f,float(lv.z0+2*well.z+1)});
