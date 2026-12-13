@@ -779,9 +779,13 @@ ViewNow ReadView(uint8_t* mapView) {
 ViewNow g_pinView{};
 uint8_t* g_pinViewOf = nullptr;
 bool g_pinViewFresh = false;
+// Only the pass that draws (mode 4) counts: the snapshot used to be the first pin after the HD draw cleared it, which
+// was the next frame's first, early UI pass; while dragging, its pan was a step behind the pins as drawn and the photo
+// slid under them (the user, 2026-12-13).
 void NotePinView(uint8_t* mapState) {
+    if (g_pinViewFresh) return; // the first pin of the drawing pass
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
-    if (!mapView || g_pinViewFresh) return; // the first pin of the frame
+    if (!mapView || !UiDrawPassNow()) return;
     g_pinView = ReadView(mapView), g_pinViewOf = mapView, g_pinViewFresh = true;
 }
 

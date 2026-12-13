@@ -446,7 +446,7 @@ bool g_levelAreas = false;          // Settings > Advanced: the World Map in lev
 int g_fogRevealPct = 100;          // Settings > Fog Reveal Radius, 50 to 500 % of the game's (FogRevealPct; izisot)
 int g_minimapOpacityPct = 100;     // Settings > Minimap Opacity, 20 to 100 % (MinimapOpacity; Meagermean)
 bool g_levelNumbers = true;         // Level Areas' level badges; off leaves the tint and the borders alone (LevelNumbers=0)
-int g_levelTintPct = 50;            // its tint's strength, 10 to 80 % (requested by dremen); borders and badges stay
+int g_levelTintPct = 50;            // its tint's strength, 0 to 80 % (requested by dremen); borders and badges stay
 bool g_hoverPanels = false;        // Settings: the dark panel behind hover names on the World Map (HoverPanels=1; off at first: rakeri1)
 bool g_regionNames = true;          // Settings > Advanced: the regions' names on the World Map (regions.inl)
 bool g_spreadPins = false;          // Settings: Stacked Pins List, a card of the pins on top of each other (off by default)
@@ -8984,6 +8984,8 @@ bool ModIconHeight(double* xyz) {
     return true;
 }
 bool SpreadBlocksMapInput();
+bool OtherPanelOverMap(); // (another mod's panel over the World Map, below)
+void AskOtherPanelToClose();
 bool StackListShowing();
 extern bool g_spreadDrawingRing;
 void DrawMapHoverTitle(float x, float y, const char* name, bool gameTitle) {
@@ -10098,7 +10100,7 @@ void ApplyPresetSettings(uint8_t* client, const PresetSettings& s) {
     UpdateFocusedRegion(client);
     g_regionNames = s.regionNames;
     g_levelAreas = s.levelAreas;
-    g_levelTintPct = std::max(10, std::min(80, s.levelTint / 10 * 10));
+    g_levelTintPct = std::max(0, std::min(80, s.levelTint / 10 * 10));
     SaveMinimapConfig();
 }
 
@@ -10764,14 +10766,15 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         const float by = ry + (kRowH - stepBtnH) * 0.5f;
         DrawLabelAbs(sx + 26.0f, ry, minusX - (sx + 26.0f) - 10.0f, kRowH, T(Str::LevelTint),
                      usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
-        const bool canLess = usable && g_levelTintPct > 10, canMore = usable && g_levelTintPct < 80;
+        const bool canLess = usable && g_levelTintPct > 0, canMore = usable && g_levelTintPct < 80;
         const bool hovMinus = usable && isHov(minusX, by, stepBtnW, stepBtnH);
         const bool hovPlus = usable && isHov(plusX, by, stepBtnW, stepBtnH);
         DrawKeyButtonAbs(widgetRaw, minusX, by, stepBtnW, stepBtnH, hovMinus, false);
         DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f,
                      TextAlignH::Center, TextAlignV::Center);
         char pct[8];
-        std::snprintf(pct, sizeof(pct), "%d%%", g_levelTintPct);
+        if (usable) std::snprintf(pct, sizeof(pct), "%d%%", g_levelTintPct);
+        else std::snprintf(pct, sizeof(pct), "%s", T(Str::Off)); // (Level Areas off: no tint, shown as Off)
         DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
         DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f, TextAlignH::Center,
                      TextAlignV::Center);
@@ -12331,7 +12334,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
         }
         g_hoverTitleWidget = root.raw;
-        g_mapCursorIn = haveCursor, g_mapCursor[0] = mx, g_mapCursor[1] = my;
+        // another mod's panel over the map: the pins take no hover, the Map Key keeps its cursor (taking it from the Map
+        // Key too left its cog lit and dark by turns, clicked only by luck, 2026-12-13)
+        g_mapCursorIn = haveCursor && !OtherPanelOverMap(), g_mapCursor[0] = mx, g_mapCursor[1] = my;
         PublishCursorIcon();
         UMM_FN_LAP(PerfMapCursor);
 #ifdef UMM_DEV_BRIDGE
@@ -13143,6 +13148,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
             if (clicked && hovGear) {
                 g_settingsOpen = !g_settingsOpen;
+                // One settings card at a time: opened over another mod's menu (Deshrouded), that menu is asked to close
+                // here, at the click (the check in the map's input step never saw the opening, 2026-12-13)
+                if (g_settingsOpen) AskOtherPanelToClose();
             }
 
             bool hovCol = !g_findDialogOpen && isHovered(panelX + btnColX, panelY + btnColY, btnColW, btnColH);
@@ -14468,6 +14476,39 @@ bool ModIconClick(uint8_t* mapState, bool focused, bool otherOwner) {
     return block;
 }
 
+// Another mod's panel is up over the World Map (Deshrouded's menu stamps the game's window each frame it draws there):
+// the map under it takes no hover or click, as under the Map Key (pins' names showed through it, 2026-12-13)
+HWND LargestOwnWindow() { // (looked up every 2 s at most: EnumWindows every UI pass cost Find its frame rate)
+    struct Best { DWORD pid; HWND w; LONG area; } best{GetCurrentProcessId(), nullptr, 0};
+    EnumWindows([](HWND w, LPARAM p) -> BOOL {
+        auto* b = reinterpret_cast<Best*>(p);
+        DWORD pid = 0;
+        RECT r;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == b->pid && IsWindowVisible(w) && GetClientRect(w, &r) && r.right * r.bottom > b->area) b->area = r.right * r.bottom, b->w = w;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&best));
+    return best.w;
+}
+void AskOtherPanelToClose() {
+    static HWND window = nullptr;
+    if (!window) window = LargestOwnWindow();
+    if (!window || !GetPropW(window, L"Greeneye.PanelOverMap")) return;
+    SetPropW(window, L"Greeneye.OtherSettingsOpened", reinterpret_cast<HANDLE>(uintptr_t(GetTickCount64() | 1)));
+    if (g_log) g_log("Map: Settings opened over another mod's menu: that menu asked to close");
+}
+bool OtherPanelOverMap() {
+    static HWND window = nullptr;
+    static uint64_t lookedTick = 0;
+    const uint64_t now = GetTickCount64();
+    if (!window || now - lookedTick > 2000) window = LargestOwnWindow(), lookedTick = now;
+    const auto stamp = window ? reinterpret_cast<uintptr_t>(GetPropW(window, L"Greeneye.PanelOverMap")) : 0;
+    // (signed: the other mod stamps on another thread, a tick after this read at times; unsigned, that was a stamp
+    // 49 days old, and the panel was seen and not seen by turns, 2026-12-13)
+    const int32_t age = static_cast<int32_t>(static_cast<uint32_t>(now) - static_cast<uint32_t>(stamp));
+    return stamp && age > -1000 && age < 500;
+}
+
 // True while the Find dialog, its closing frames or our panel own the mouse and keys: the game's
 // world map input is skipped for this frame.
 bool BlockWorldMapInput(uint8_t* mapState) {
@@ -14535,6 +14576,36 @@ bool BlockWorldMapInput(uint8_t* mapState) {
 
         // the cursor on an open ring's disc, off its game markers: the game's markers under it take no hover or click
         if (SpreadBlocksMapInput()) blockMapInput = true; // (the cursor on the stacked pins' card)
+        // One settings card at a time (the user, 2026-12-13): another mod's menu opening over the map closes the map's
+        // Settings once; the map's Settings opening over that menu stamps the game's window, and that menu closes itself
+        // (closing ours every frame instead left it flickering with the key)
+        // (the menu's opening is its own stamp, not the moment it is first seen: seen and not seen by turns, the
+        // Settings it closed again and again flickered under the cog, 2026-12-13)
+        static bool s_settingsWas = false;
+        static uintptr_t s_openedSeen = 0;
+        const bool other = OtherPanelOverMap();
+        static HWND s_window = nullptr;
+        if (!s_window) s_window = LargestOwnWindow();
+        const auto openedAt = s_window ? reinterpret_cast<uintptr_t>(GetPropW(s_window, L"Greeneye.PanelOpenedAt")) : 0;
+        const bool justOpened = openedAt != s_openedSeen;
+        s_openedSeen = openedAt;
+        if (other && justOpened && g_settingsOpen) {
+            g_settingsOpen = false, g_hdTipOpen = false;
+            if (g_log) g_log("Map: Settings closed: another mod's menu opened over the map");
+        } else if (other && g_settingsOpen && !s_settingsWas) {
+            if (s_window) SetPropW(s_window, L"Greeneye.OtherSettingsOpened", reinterpret_cast<HANDLE>(uintptr_t(GetTickCount64() | 1)));
+            if (g_log) g_log("Map: Settings opened over another mod's menu: that menu asked to close");
+        }
+        s_settingsWas = g_settingsOpen;
+        if (other && !g_settingsOpen) {
+            blockMapInput = true;
+            // and no pin under the menu is hovered: the map's cursor spot far off, last and this frame's hover cleared
+            // (names showed through the menu where the cursor was, 2026-12-13)
+            if (mapState) {
+                reinterpret_cast<float*>(mapState + 0x10)[0] = -1.0e6f, reinterpret_cast<float*>(mapState + 0x10)[1] = -1.0e6f;
+                *reinterpret_cast<void**>(mapState + 0x20) = nullptr, *reinterpret_cast<void**>(mapState + 0x28) = nullptr;
+            }
+        }
         // Typing in the Map Key's search box: the map's keys (C recenters, Esc closes) are off, as with Find
         if (g_findDialogOpen || g_findClosingFrames > 0 || g_waitReleaseAfterFindClose ||
             g_panelClickLatch || shiftFNow || cursorInPanel || g_keySearchFocused) {
@@ -14731,6 +14802,7 @@ void DrawUnderRing(void* widget) {
     // drawing pass fills the queue and this pass of the same frame draws it; a mode 1 pass drawing it threw it away)
     if (!UiDrawPass(widget)) {
         g_mapLayerTick = GetTickCount64();
+        hdworld::g_pinViewFresh = false; // (a pin view left from an earlier frame never places this frame's photo)
         // (its labels in every pass, so each pass's UI tree is the same; the rest only where it is drawn)
         g_ringReplay = g_ringReplayFlag = true;
         for (const RingDraw& d : g_ringQueue)
@@ -15145,7 +15217,7 @@ void LoadMinimapConfig() {
     g_fogRevealPct = std::max(50, std::min(500, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "FogRevealPct", 100, cfg.c_str())) / 50 * 50));
     g_minimapOpacityPct = std::max(20, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MinimapOpacity", 100, cfg.c_str())) / 10 * 10));
     g_levelTintPct = static_cast<int>(GetPrivateProfileIntA("MinimapV2", "LevelTint", 50, cfg.c_str())) / 10 * 10;
-    g_levelTintPct = std::max(10, std::min(80, g_levelTintPct));
+    g_levelTintPct = std::max(0, std::min(80, g_levelTintPct));
     g_levelNumbers = GetPrivateProfileIntA("MinimapV2", "LevelNumbers", 1, cfg.c_str()) != 0;
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));

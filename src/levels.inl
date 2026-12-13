@@ -57,15 +57,77 @@ bool LevelMapView(uint8_t* mapState, float& zoom, float& originX, float& originY
     return zoom > 0.0f;
 }
 
-// The tint: sampled on a grid of screen cells (8 px, up to a level cell's size zoomed in: the UI renderer drops draws
+// The tint as the areas' triangles (make_level_borders.py: the same smoothed edges as the borders, so the two meet;
+// the grid's 40 m squares were jagged against the smooth lines, the user, 2026-12-13), cut at the menu banner
+bool DrawLevelTintTriangles(void* widgetRaw, float clipTop, float zoom, float originX, float originY, float mapWorldH) {
+    if (!ui_mesh::Ready()) return false;
+    // Corners shared between triangles (each corner is one area's): the frame's UI vertices are one 64k buffer for
+    // everything drawn, and a tint at 3-4 corners a triangle left no room for the borders zoomed out (2026-12-13)
+    smooth_highlight::Batch batch;
+    batch.vertices.reserve(kLevelTintPointCount + 512), batch.indices.reserve(kLevelTriangleCount * 3 + 512);
+    const float alpha = g_levelTintPct * 0.01f;
+    static std::vector<uint8_t> areaOf;
+    if (areaOf.size() != kLevelTintPointCount) {
+        areaOf.assign(kLevelTintPointCount, 0);
+        for (size_t i = 0; i < kLevelTriangleCount; ++i)
+            areaOf[kLevelTriangles[i].a] = areaOf[kLevelTriangles[i].b] = areaOf[kLevelTriangles[i].c] = kLevelTriangles[i].area;
+    }
+    struct P { float x, y, wx, wz; };
+    auto at = [&](uint16_t c) {
+        const float wx = kLevelTintPoints[c][0], wz = kLevelTintPoints[c][1];
+        return P{originX + wx * zoom, originY + (mapWorldH - wz) * zoom, wx, wz};
+    };
+    auto colourOf = [&](uint8_t area, float wx, float wz) {
+        return smooth_highlight::Alpha(LevelAreaColor(area) & 0x00ffffffu, alpha * LevelAreaShown(wx, wz));
+    };
+    for (size_t c = 0; c < kLevelTintPointCount; ++c) {
+        const P p = at(static_cast<uint16_t>(c));
+        batch.vertices.push_back({p.x, p.y, colourOf(areaOf[c], p.wx, p.wz)});
+    }
+    for (size_t i = 0; i < kLevelTriangleCount; ++i) {
+        const LevelTriangle& tr = kLevelTriangles[i];
+        const uint16_t c[3] = {tr.a, tr.b, tr.c};
+        const P p[3] = {at(c[0]), at(c[1]), at(c[2])};
+        const int below = (p[0].y >= clipTop) + (p[1].y >= clipTop) + (p[2].y >= clipTop);
+        if (!below) continue;
+        if (below == 3) {
+            for (uint16_t k : c) batch.indices.push_back(k);
+            continue;
+        }
+        if (batch.vertices.size() + 4 > 60000) continue;
+        // across the menu banner: the part below it, with its own corners
+        P out[4];
+        int n = 0;
+        for (int k = 0; k < 3; ++k) {
+            const P& a = p[k];
+            const P& b = p[(k + 1) % 3];
+            const bool ain = a.y >= clipTop, bin = b.y >= clipTop;
+            if (ain) out[n++] = a;
+            if (ain != bin) {
+                const float s = (clipTop - a.y) / (b.y - a.y);
+                out[n++] = {a.x + (b.x - a.x) * s, clipTop, a.wx + (b.wx - a.wx) * s, a.wz + (b.wz - a.wz) * s};
+            }
+        }
+        const auto base = static_cast<uint16_t>(batch.vertices.size());
+        for (int k = 0; k < n; ++k) batch.vertices.push_back({out[k].x, out[k].y, colourOf(tr.area, out[k].wx, out[k].wz)});
+        for (int k = 1; k + 1 < n; ++k)
+            batch.indices.push_back(base), batch.indices.push_back(static_cast<uint16_t>(base + k)),
+                batch.indices.push_back(static_cast<uint16_t>(base + k + 1));
+    }
+    if (batch.indices.size() > 60000) batch.indices.resize(60000 - 60000 % 3);
+    return ui_mesh::Draw(widgetRaw, batch);
+}
+
+// The tint (without ui_mesh): sampled on a grid of screen cells (8 px, up to a level cell's size zoomed in: the UI renderer drops draws
 // past a few thousand a frame), one strip per run of an area in a row
 void DrawLevelAreasOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
-    if (!g_levelAreas || !widgetRaw) return;
+    if (!g_levelAreas || g_levelTintPct <= 0 || !widgetRaw) return; // (Tint 0 %: borders and numbers only)
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float left = rootRect[0], top = rootRect[1] + 114.0f; // below the menu banner
     const float right = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
+    if (DrawLevelTintTriangles(widgetRaw, top, zoom, originX, originY, mapWorldH)) return;
     const float kCell = std::max(8.0f, std::min(24.0f, kLevelCellMeters * zoom));
     for (float y = top; y < bottom; y += kCell) {
         const float wz = mapWorldH - (y + kCell * 0.5f - originY) / zoom;
@@ -86,11 +148,101 @@ void DrawLevelAreasOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapSta
     }
 }
 
+// The borders smoothed once: the outlines run on the level grid in straight and 45 degree steps; three rounds of corner
+// cutting (Chaikin) turn them into soft curves, ends kept (a closed one, its first point again at the end, stays closed)
+const std::vector<std::vector<std::pair<float, float>>>& SmoothLevelOutlines() {
+    static const auto lines = [] {
+        std::vector<std::vector<std::pair<float, float>>> out(kLevelOutlineCount);
+        for (size_t o = 0; o < kLevelOutlineCount; ++o) {
+            const LevelOutline& line = kLevelOutlines[o];
+            std::vector<std::pair<float, float>> pts;
+            for (uint32_t p = line.first; p < line.first + line.count; ++p)
+                pts.push_back({float(kLevelOutlinePoints[p][0]), float(kLevelOutlinePoints[p][1])});
+            const bool closed = pts.size() > 2 && pts.front() == pts.back();
+            for (int round = 0; round < 0 && pts.size() > 2; ++round) { // (smoothed by make_level_borders.py, as the tint)
+                std::vector<std::pair<float, float>> next;
+                if (!closed) next.push_back(pts.front());
+                for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                    const auto [ax, ay] = pts[i];
+                    const auto [bx, by] = pts[i + 1];
+                    next.push_back({ax * 0.75f + bx * 0.25f, ay * 0.75f + by * 0.25f});
+                    next.push_back({ax * 0.25f + bx * 0.75f, ay * 0.25f + by * 0.75f});
+                }
+                if (closed) next.push_back(next.front());
+                else next.push_back(pts.back());
+                pts.swap(next);
+            }
+            out[o] = std::move(pts);
+        }
+        return out;
+    }();
+    return lines;
+}
+
+// The borders as thin dark lines with soft edges (ui_mesh triangles), as Map Biomes Coloured draws its region edges
+// (the user, 2026-12-13: "the borders cleaner"); the dotted beads below only without ui_mesh
+bool DrawLevelBorderLines(void* widgetRaw, float left, float top, float right, float bottom, float zoom, float originX,
+                          float originY, float mapWorldH) {
+    if (!ui_mesh::Ready()) return false;
+    smooth_highlight::Batch batch;
+    batch.vertices.reserve(16384), batch.indices.reserve(24576);
+    constexpr float kCore = 1.1f, kSoft = 1.0f; // half the solid width, and the fade beyond it (screen px)
+    constexpr uint32_t kInk = 0x00141414u;
+    const float clipTop = top + 114.0f;
+    // a quad from a to b, half width w, alpha ain at the middle line and aout at the edge
+    auto band = [&](float ax, float ay, float bx, float by, float nx, float ny, float w0, float w1, float a0, float a1) {
+        if (batch.vertices.size() + 8 > 60000 || batch.indices.size() + 18 > 60000) return;
+        const auto base = static_cast<uint16_t>(batch.vertices.size());
+        for (int side = -1; side <= 1; side += 2) {
+            const uint16_t s = static_cast<uint16_t>(batch.vertices.size());
+            batch.vertices.push_back({ax + nx * w0 * side, ay + ny * w0 * side, smooth_highlight::Alpha(kInk, a0)});
+            batch.vertices.push_back({bx + nx * w0 * side, by + ny * w0 * side, smooth_highlight::Alpha(kInk, a0)});
+            batch.vertices.push_back({ax + nx * w1 * side, ay + ny * w1 * side, smooth_highlight::Alpha(kInk, a1)});
+            batch.vertices.push_back({bx + nx * w1 * side, by + ny * w1 * side, smooth_highlight::Alpha(kInk, a1)});
+            for (uint16_t i : {0, 1, 2, 1, 3, 2}) batch.indices.push_back(static_cast<uint16_t>(s + i));
+        }
+        // the solid core between the two inner edges
+        for (uint16_t i : {0, 1, 4, 1, 5, 4}) batch.indices.push_back(static_cast<uint16_t>(base + i));
+    };
+    for (const auto& pts : SmoothLevelOutlines()) {
+        // pieces under 5 px merged into the next (zoomed out, every piece as its own band ran past ui_mesh's limit and
+        // no border was drawn at all, 2026-12-13)
+        for (size_t i = 0, j = 1; j < pts.size(); i = j, ++j) {
+            const float sx = pts[i].first * zoom, sy = pts[i].second * zoom;
+            while (j + 1 < pts.size() && std::hypot(pts[j].first * zoom - sx, pts[j].second * zoom - sy) < 5.0f) ++j;
+            float ax = originX + pts[i].first * zoom, ay = originY + (mapWorldH - pts[i].second) * zoom;
+            float bx = originX + pts[j].first * zoom, by = originY + (mapWorldH - pts[j].second) * zoom;
+            if (std::max(ax, bx) < left - 4.0f || std::min(ax, bx) > right + 4.0f || std::max(ay, by) < clipTop ||
+                std::min(ay, by) > bottom + 4.0f)
+                continue;
+            // cut at the menu banner
+            if (ay < clipTop || by < clipTop) {
+                const float t = (clipTop - ay) / (by - ay);
+                if (ay < clipTop) ax += (bx - ax) * t, ay = clipTop;
+                else bx = ax + (bx - ax) * t, by = clipTop;
+            }
+            const float dx = bx - ax, dy = by - ay, len = std::sqrt(dx * dx + dy * dy);
+            if (len < 0.01f) continue;
+            const float shown = LevelAreaShown((ax + bx) * 0.5f / zoom - originX / zoom, mapWorldH - ((ay + by) * 0.5f - originY) / zoom);
+            if (shown <= 0.0f) continue;
+            // (each piece reaches its core's half width past both ends, so the joins between pieces have no gaps)
+            const float ux = dx / len, uy = dy / len, nx = -uy, ny = ux, ext = kCore;
+            band(ax - ux * ext, ay - uy * ext, bx + ux * ext, by + uy * ext, nx, ny, kCore, kCore + kSoft, 0.8f * shown, 0.0f);
+        }
+    }
+    return ui_mesh::Draw(widgetRaw, batch);
+}
+
 // The borders (dark beads evenly spaced on screen) and each area's level in a light box
 void DrawLevelBordersOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     if (!g_levelAreas || !widgetRaw) return;
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
+    {
+        const float l = rootRect[0], tp = rootRect[1];
+        const float r = l + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f), b = tp + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
+        if (DrawLevelBorderLines(widgetRaw, l, tp, r, b, zoom, originX, originY, mapWorldH)) return;
+    }
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
