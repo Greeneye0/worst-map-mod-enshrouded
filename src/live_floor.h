@@ -272,6 +272,24 @@ bool LowerStep(int site,float focus,float x,float y,float z,const Grid& selected
     return false;
 }
 
+// Front hooks sit on the lip of a platform. Allow a neighboring cell
+// when the anchor itself falls just outside the walkable surface.
+template<class Grid>
+bool LedgeHook(int site,const Grid& grid,float x,float y,float z) {
+    if (y<grid.lo-1.5f || y>grid.hi+1.5f || x<grid.x0-2 || z<grid.z0-2 ||
+        x>grid.x0+2*grid.w+2 || z>grid.z0+2*grid.h+2 || Excluded(site,x,y,z)) return false;
+    const int cx=int(std::floor((x-grid.x0)*0.5f)),cz=int(std::floor((z-grid.z0)*0.5f));
+    for (int j=std::max(0,cz-1);j<std::min(grid.h,cz+2);++j)
+        for (int i=std::max(0,cx-1);i<std::min(grid.w,cx+2);++i) {
+            const float a=float(grid.x0+2*i+1),b=float(grid.z0+2*j+1);
+            if ((a-x)*(a-x)+(b-z)*(b-z)>6.25f) continue;
+            const auto* span=&grid.span[2*(size_t(j)*grid.w+i)];
+            for (int k=0;k<2;++k)
+                if (std::fabs(span[k]-y)<=1.5f && !Excluded(site,a,span[k],b)) return true;
+        }
+    return false;
+}
+
 // A ceiling hook hangs over a gap. Match its nearby launch ledge,
 // skipping the lower room directly beneath the swing.
 template<class Grid>

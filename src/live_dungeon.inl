@@ -454,14 +454,12 @@ struct LiveDungeonMesh {
             --remaining;
         }
     }
-    void SwingHooks(int site,const halls::DetailLevel& floor) {
-        for (const auto& hook:halls::kSwingHooks) {
-            float ledge=0;
-            if (!live_floor::SwingLedge(site,floor,hook.x,hook.y,hook.z,ledge)) continue;
+    void Hooks(int site,const halls::DetailLevel& floor) {
+        auto draw=[&](const halls::HookPoint& hook,float ledge,bool hanging) {
             halls::spin::Vtx q{},base{};
             if (!Project({hook.x,hook.y,hook.z},q) || !out.Inside(q) ||
-                !Project({hook.x,ledge,hook.z},base)) continue;
-            // Keep the hanging loop readable even when looking straight down.
+                !Project({hook.x,ledge,hook.z},base)) return;
+            // Keep the loop readable even when looking straight down.
             const float r=std::clamp(0.23f*std::fabs(p[0])*vp[2]/Depth({hook.x,hook.y,hook.z}),11.0f,24.0f);
             const float dx=base.x-q.x,dy=base.y-q.y,length=std::hypot(dx,dy);
             for (float d=r+9;d<length && d<r+360;d+=11)
@@ -480,8 +478,9 @@ struct LiveDungeonMesh {
             ring(0.49f,1.15f,0xff201711u);
             ring(0.64f,1.0f,0xffeedd80u);
             out.Flush();
-            DrawSolidRectAbs(out.widget,q.x-r,q.y-r-4,2*r,7,0xff201711u,1);
-            DrawSolidRectAbs(out.widget,q.x-r+2,q.y-r-2,2*r-4,3,0xffeedd80u,1);
+            const float barY=q.y+(hanging ? -r : r);
+            DrawSolidRectAbs(out.widget,q.x-r,barY-4,2*r,7,0xff201711u,1);
+            DrawSolidRectAbs(out.widget,q.x-r+2,barY-2,2*r-4,3,0xffeedd80u,1);
             const char* name="Hook";
             const float w=umm_lang::TextWidth(name)*1.3f+18;
             const float left=q.x-w/2,top=q.y-r-38;
@@ -489,6 +488,15 @@ struct LiveDungeonMesh {
                 DrawSolidRectAbs(out.widget,left,top,w,28,0xff15191au,0.91f);
                 DrawLabelAbs(left,top,w,28,name,0xffeedd80u,1,TextAlignH::Center,TextAlignV::Center);
             }
+        };
+        for (const auto& hook:halls::kSwingHooks) {
+            float ledge=0;
+            if (live_floor::SwingLedge(site,floor,hook.x,hook.y,hook.z,ledge))
+                draw(hook,ledge,true);
+        }
+        for (const auto& hook:halls::kLedgeHooks) {
+            if (live_floor::LedgeHook(site,floor,hook.x,hook.y,hook.z))
+                draw(hook,hook.y,false);
         }
     }
     void Passages(int site, const halls::DetailLevel &floor) {
@@ -544,7 +552,7 @@ struct LiveDungeonMesh {
             out.Flush();
             DrawLabelAbs(tx + 28, ty, w - 31, 28, name, colour, 1, TextAlignH::Center, TextAlignV::Center);
         };
-        SwingHooks(site,floor);
+        Hooks(site,floor);
         Shafts(site, floor, landing);
         for (const auto &pad : halls::kJumpPads) {
             bool paired = false;

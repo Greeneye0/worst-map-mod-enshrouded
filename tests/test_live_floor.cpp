@@ -21,6 +21,14 @@ int main(int argc, char** argv) {
     assert(!live_floor::SwingLedge(17,underSwing,3492,987,1959.5f,ledgeY));
     assert(!live_floor::SwingLedge(17,overSwing,3492,987,1959.5f,ledgeY));
     assert(!live_floor::SwingLedge(17,swingRoom,3492,987,1930,ledgeY));
+    Grid gap{3506,1946,1,6,{981,981,65535,65535,65535,65535,65535,65535,65535,65535,981,981},977,982};
+    for (float z : {1946.5f,1957.5f}) {
+        assert(live_floor::LedgeHook(17,gap,3508,981,z));
+        assert(!live_floor::LedgeHook(17,gap,3508,973,z));
+        assert(!live_floor::LedgeHook(17,gap,3508,993,z));
+    }
+    assert(!live_floor::LedgeHook(17,gap,3508,981,1952));
+    assert(!live_floor::LedgeHook(17,gap,3508,978,1946.5f));
     Grid wallRoom{3514,1954,1,10,std::vector<uint16_t>(20,1001),997,1003};
     for (float facing : {-0.6f,0.6f}) {
         const auto wall=live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.8f,facing);
