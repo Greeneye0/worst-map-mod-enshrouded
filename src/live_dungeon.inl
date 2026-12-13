@@ -129,8 +129,9 @@ struct LiveDungeonMesh {
             const auto lean=LeanNow();
             for (int i=3510;i<=3519;i+=2) {
                 const float top=cavityCut+float(lean.gx*(i-lean.ax)+lean.gz*(1954-lean.az));
-                for (float h=997;h<=std::min(top,1008.0f);h+=3)
+                for (float h=997;h<=std::min(top,1011.0f);h+=3)
                     stamp({float(i),h,1954});
+                if (top>1009) stamp({float(i),1009,1952});
             }
         }
         // The normal edge feather extends six metres around each floor

@@ -498,7 +498,28 @@ volatile HWND g_liveHwnd = nullptr; // the window its raw mouse came to
 volatile LONG g_liveDx = 0, g_liveDy = 0, g_liveWheel = 0, g_liveButtons = 0, g_liveLeftDowns = 0; // buttons: 1 left, 2 right
 // ... and its keyboard and left stick: key presses are kept from the game while the view is up (W A S D would walk the
 // character; the view's own keys are read from the keyboard's state, which this does not touch), Esc leaves the view
-volatile bool g_liveEsc = false;
+std::atomic<bool> g_liveEsc{false}, g_directMap{false}, g_liveInputActive{false};
+std::atomic<uint64_t> g_directMapReady{0};
+std::atomic<bool> g_liveMapPress{false}, g_escapePress{false};
+
+// A single press can arrive via the window, the raw keyboard and key polling.
+// Keep ownership through repeat and release, even after the camera closes.
+bool TakeMapKey(unsigned vk,bool down) {
+    if (vk!='M' && vk!=VK_ESCAPE) return false;
+    auto& held=vk=='M' ? g_liveMapPress : g_escapePress;
+    if (!down) return held.exchange(false);
+    if (held.load()) return true;
+    const bool active=g_liveInputActive.load();
+    if (vk=='M') {
+        if ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_SHIFT))&0x8000) return false;
+        if (!active && GetTickCount64()>=g_directMapReady.load()) return false;
+    } else if (!active) return false;
+    if (!held.exchange(true)) {
+        if (active) g_liveEsc=true;
+        else g_directMap=true;
+    }
+    return true;
+}
 // dev: every message the hook is handed, by kind (does the game's raw input come past it at all?)
 volatile LONG g_lvCalls = 0, g_lvInput = 0, g_lvMouse = 0, g_lvKeys = 0, g_lvNoRemove = 0, g_lvInputNoRemove = 0;
 int g_rightSeen = 0, g_rightCleared = 0; // (dev: right-button presses the hook saw; times the frame check let one go)
@@ -1515,8 +1536,9 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
             msg->message = WM_NULL;
         }
 #ifdef UMM_DEV_BRIDGE
-        if ((msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) && msg->wParam == VK_ESCAPE && GetTickCount64() - g_liveTick < 250)
-            msg->message = WM_NULL; // (Esc leaves the view: not the game's menu too)
+        if ((msg->message==WM_KEYDOWN || msg->message==WM_KEYUP) &&
+            TakeMapKey(static_cast<unsigned>(msg->wParam),msg->message==WM_KEYDOWN))
+            msg->message=WM_NULL;
         // The window's own mouse button messages too, while the view is up. The raw input presses were kept from the
         // game (no press given to it in the log) and still "clicking a beacon in the list also make my character
         // attack" (the user, 2026-11-29): Windows sends WM_LBUTTONDOWN and its kin beside the raw input, and those went
@@ -1555,7 +1577,7 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
             if (got && ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
                 const USHORT vk = ri.data.keyboard.VKey;
                 if (!(ri.data.keyboard.Flags & RI_KEY_BREAK)) {
-                    if (vk == VK_ESCAPE) g_liveEsc = true;
+                    if (vk == VK_ESCAPE || vk == 'M') TakeMapKey(vk,true);
                     // (a key the game already holds down, as the ones that switched the view on: its repeats are kept
                     // from the game, its release is not)
                     if (!g_gameKeyDown[vk]) g_liveKeyHeld[vk] = 1;
@@ -19979,6 +20001,8 @@ int g_floorShift = 0;        // floors from yours (0: yours)
 int g_padPart = -1; // remote part of a vault reached via a map pad
 int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
+bool g_photo = false; // HD base photos run behind the world map.
+float g_landingLift = 0.0f; // framing only, independent of floor selection and picking
 int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
 int g_floorSlid = -1; // the floor last stepped to (its place is worked out once a step)
 bool g_floorKeep = false;    // the floor about to show was put back by undo / redo: no slide, the view is where it was
@@ -20017,7 +20041,7 @@ uint8_t* g_camera = nullptr;                    // the game's camera, as the tra
 void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
-    g_floorShift = 0, g_panY = g_panYGoal = 0.0f;
+    g_floorShift = 0, g_panY = g_panYGoal = g_landingLift = 0.0f;
     g_padPart = g_manualFloor = g_floorSlid = -1;
     g_floorKeep = false;
     g_floorFollow = g_followOn = g_floorAnchorOn = false;
@@ -20103,11 +20127,11 @@ void ShiftOutput(void* out, const uint8_t* camera, int which = 1) {
             std::memcpy(g_outQuat, static_cast<uint8_t*>(out) + 0x18, sizeof(g_outQuat));
         }
         if (g_ownPose) PoseOutput(out);
-        if (g_panX == 0.0f && g_panZ == 0.0f && g_panY == 0.0f) return;
+        if (g_panX == 0.0f && g_panZ == 0.0f && g_panY == 0.0f && g_landingLift == 0.0f) return;
         int64_t pos[3];
         std::memcpy(pos, out, sizeof(pos));
         pos[0] += static_cast<int64_t>(static_cast<double>(g_panX) * 4294967296.0);
-        pos[1] += static_cast<int64_t>(static_cast<double>(g_panY) * 4294967296.0);
+        pos[1] += static_cast<int64_t>(static_cast<double>(g_panY+g_landingLift) * 4294967296.0);
         pos[2] += static_cast<int64_t>(static_cast<double>(g_panZ) * 4294967296.0);
         std::memcpy(out, pos, sizeof(pos));
         if (g_panLog > 0 && g_log) { --g_panLog; g_log("Live view: hook %d moved the view to %.1f %.1f %.1f (pan %.1f %.1f)", which, pos[0] / 4294967296.0, pos[1] / 4294967296.0, pos[2] / 4294967296.0, g_panX, g_panZ); }
@@ -20420,7 +20444,9 @@ void RawReadGuarded(LPVOID data, UINT got) {
         // (the view counts as up for a second after its last frame, 0.25 s until 2026-11-29: a frame that takes longer,
         // the terrain building round a place the view was slid to, let a click through to the character)
         const uint64_t gap = GetTickCount64() - g_liveTick;
-        if (g_on && g_blankInput && !g_leaving.load() && gap < 1000) BlankRaw(ri);
+        const bool mapKey = ri->header.dwType==RIM_TYPEKEYBOARD &&
+            TakeMapKey(ri->data.keyboard.VKey,!(ri->data.keyboard.Flags&RI_KEY_BREAK));
+        if (mapKey || (g_on && g_blankInput && !g_leaving.load() && gap < 1000)) BlankRaw(ri);
         else {
             // (dev: a mouse press the game is given within 5 s of the view's last frame, and why: "when i click in the
             // prototype my character acts. like I hear myself shooting my wand or swinging pickaxe", the user, 2026-11-29)
@@ -21286,17 +21312,20 @@ void Keys() {
         return;
     }
     static bool s_was = false;
-    if (focus && g_on && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) g_liveEsc = true; // (Esc leaves, however the press arrives)
-    // Wait for the M that opened the map to be released before accepting a close.
-    static bool mapHeld=false;
-    const bool mapDown=focus && KeyIsDown('M');
-    if (g_on && mapDown && !mapHeld && !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_MENU) && !KeyIsDown(VK_SHIFT))
-        g_liveEsc=true;
+    static bool mapHeld=false, escapeHeld=false;
+    const bool mapDown=focus && KeyIsDown('M'), escapeDown=focus && KeyIsDown(VK_ESCAPE);
+    if (mapDown && !mapHeld && !fromMap) TakeMapKey('M',true);
+    if (escapeDown && !escapeHeld && g_on) TakeMapKey(VK_ESCAPE,true);
+    if (!mapDown && mapHeld) g_liveMapPress=false;
+    if (!escapeDown && escapeHeld) g_escapePress=false;
     mapHeld=mapDown;
+    escapeHeld=escapeDown;
+    const bool direct=g_directMap.exchange(false) && !g_on && focus;
     const bool toggle = focus && BindingDown(g_keys.liveView);
-    if ((toggle && !s_was) || fromMap) {
+    if ((toggle && !s_was) || fromMap || direct) {
         g_on = !g_on && HookCamera();
         if (g_on) HookRawImport();
+        else if (direct) PostGameKey('M');
         if (g_on) g_openPending = true, g_historyReset = true;
         if (g_on && !fromMap && g_dungeonMaps && g_client && g_client[0x1cd8] == 1) {
             float x=0,y=0,z=0;
@@ -22019,6 +22048,10 @@ void DrawInner(uint8_t* client, void* w) {
             live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
             live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
             reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist);
+        const float lift = selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo
+            ? live_floor::LandingLift(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10],g_dist) : 0;
+        g_landingLift += (lift-g_landingLift)*live_floor::Blend(elapsed,12.0f);
+        if (std::fabs(lift-g_landingLift)<0.02f) g_landingLift=lift;
         const float cameraGoal = g_panYGoal + reveal*(live_floor::spire_jump::height-py-g_panYGoal);
         g_panY += (cameraGoal - g_panY) * live_floor::Blend(elapsed, 12.0f);
         if (std::fabs(cameraGoal - g_panY) < 0.02f) g_panY = cameraGoal;
@@ -22844,7 +22877,7 @@ bool SafeDrawInner(uint8_t* client, void* w) {
     }
 }
 // Its own HUD layer while playing (as chest_glow::DrawMarkers)
-bool g_photo = false; // dev: the view stays on behind the World Map (the HD map's base photo: the player never sees it)
+
 void Draw(uint8_t* client) {
     if (g_photo && g_on && (!client || (client[0x1cd8] != 5 && client[0x1cd8] != 10))) g_on = false; // (the map or the Skills page was closed: never on screen)
     if (client && (client[0x1cd8] == 5 || client[0x1cd8] == 10) && g_photo && g_on) { // no layer of its own, no keys: only the camera and what it needs
@@ -22856,6 +22889,10 @@ void Draw(uint8_t* client) {
         return;
     }
     if (!client || client[0x1cd8] != 1) {
+        g_directMapReady=0;
+        g_liveInputActive=false;
+        g_directMap=false;
+        g_liveEsc=false;
         if (g_on) ResetMouse();
         if (client) SetClientNear(GameClientOf(client), false), SetClientFov(GameClientOf(client), false);
         SetBar(false);
@@ -22865,13 +22902,25 @@ void Draw(uint8_t* client) {
         return;
     }
     UiState(); // (kept for the calls that come outside a UI frame)
-    if (UiDrawPassNow()) Keys();
+    if (UiDrawPassNow()) {
+#ifdef UMM_DEV_BRIDGE
+        uint64_t ready=0;
+        if (!g_on && g_dungeonView==3 && g_dungeonMaps && !g_vanillaWorldMap && PlayKeysFree(client) &&
+            !g_settingsOpen && !g_findDialogOpen && inp::GameHasFocus()) {
+            float x=0,y=0,z=0;
+            if (GetHudPlayerWorldPos(client,x,z) && LocalPlayerY(client,y) &&
+                halls::DungeonAt(x,y,z)>=0 && HookRawImport()) ready=GetTickCount64()+250;
+        }
+        g_directMapReady=ready;
+#endif
+        Keys();
+    }
     if (!g_on) g_tpLeaving = false;
-    if (g_liveEsc) { // Esc: the view off
-        g_liveEsc = false;
+    if (g_liveEsc.exchange(false)) {
         if (g_on) ResetMouse(), g_panX = g_panZ = 0.0f;
         g_on = false;
     }
+    g_liveInputActive=g_on;
     g_client = client;
     SetClientNear(GameClientOf(client), g_on); // (the game client: the UI client sits 0x1f0 into it)
     SetClientFov(GameClientOf(client), g_on);

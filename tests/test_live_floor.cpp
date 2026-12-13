@@ -34,7 +34,9 @@ int main(int argc, char** argv) {
         const auto wall=live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.8f,facing);
         assert(wall.gz*facing>0);
         assert(std::fabs(wall.lift-10*std::fabs(wall.gz))<0.001f);
-        assert(std::fabs(wall.lift+10*std::fabs(wall.gz)-2.95f)<0.001f);
+        const float farRise=wall.lift+10*std::fabs(wall.gz);
+        if (facing<0) assert(farRise>2.95f && farRise<4);
+        else assert(std::fabs(farRise-2.95f)<0.001f);
     }
     assert(std::fabs(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-1,0).lift-2.95f)<0.001f);
     assert(live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.34f,0.94f).lift>0);
@@ -44,9 +46,19 @@ int main(int argc, char** argv) {
     wing.span[0]=wing.span[1]=wing.span[518]=wing.span[519]=1001;
     for (float down : {std::sin(0.35f),0.35f,0.42f,0.53f,0.8f}) {
         const auto plane=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-down,-std::sqrt(1-down*down));
-        assert(std::fabs(1003+plane.lift-6*plane.gz-1007.95f)<0.001f);
+        const float top=1003+plane.lift-6*plane.gz;
+        if (down<0.6f) assert(std::fabs(top-1011)<0.001f);
+        else assert(top>1007.95f && top<1009);
         assert(std::fabs(plane.lift+18*plane.gz)<0.001f);
     }
+    const auto overhead=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-1,0);
+    assert(std::fabs(1003+overhead.lift-1007.95f)<0.001f);
+    const auto close=live_floor::BoundaryRise(17,wing,3514,1960,1003,0,-0.35f,-0.93675f);
+    const float lift=live_floor::LandingLift(17,997,3514,1960,0,-0.35f,-0.93675f,12);
+    assert(1003+close.lift+12*0.93675f*close.gz<1001+lift+12*0.35f-1);
+    assert(live_floor::LandingLift(17,997,3514,1960,0,-1,0,16)==0);
+    assert(live_floor::LandingLift(17,997,3514,1960,0,-0.5f,0.866f,16)==0);
+    assert(live_floor::LandingLift(17,1009,3514,1960,0,-0.5f,-0.866f,16)==0);
     // Both parts of the floor 3 gallery are hidden, including from
     // an oblique angle. The adjacent spike chamber and upper floor remain.
     assert(deck::HiddenRay(3522,977,1969,0,0));

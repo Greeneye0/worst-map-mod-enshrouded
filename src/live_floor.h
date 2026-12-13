@@ -221,6 +221,21 @@ inline float WallLimit(int site,float base) {
     return 0;
 }
 
+// Only open the upper landing when facing the Springlands lava shaft.
+inline float ShaftWeight(float ax,float az,float vx,float vz) {
+    return std::clamp((16-std::hypot(ax-3514,az-1960))/7,0.0f,1.0f)
+          *std::clamp((-vz-std::fabs(vx))*3,0.0f,1.0f);
+}
+inline float LandingPreview(float vy) {
+    return std::clamp((0.86f+vy)/0.26f,0.0f,1.0f);
+}
+inline float LandingLift(int site,int base,float ax,float az,float vx,float vy,float vz,float distance) {
+    if (site!=17 || (base!=997 && base!=1001)) return 0;
+    // At 16 m and 30 degrees the camera itself is level with the
+    // landing. Frame the wall halfway up, easing back as we zoom out.
+    return ShaftWeight(ax,az,vx,vz)*LandingPreview(vy)*std::clamp(8.0f-distance*0.22f,0.0f,5.5f);
+}
+
 // A single near plane can expose more real masonry at the back of
 // the visible room without adding height to the foreground partition.
 struct WallRise { float gx=0,gz=0,lift=0; };
@@ -243,20 +258,23 @@ WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
     const float margin=std::fabs(vx)+std::fabs(vz);
     nearEdge-=margin;
     farEdge+=margin;
+    float landing=0;
     // The Spire lava shaft ends at z=1954. The remote west wing extends
     // another 16 m south and otherwise steals the rise from this wall.
     // Blend back to the full span as the camera leaves the shaft.
     if (grid.lo==997 || grid.lo==1001) {
-        const float weight=std::clamp((16-std::hypot(ax-3514,az-1960))/7,0.0f,1.0f)
-                         *std::clamp((-vz-std::fabs(vx))*3,0.0f,1.0f);
+        const float weight=ShaftWeight(ax,az,vx,vz);
         const float wall=(3514-ax)*vx+(1954-az)*vz+5*std::fabs(vx);
         farEdge+=weight*(std::clamp(wall,nearEdge,farEdge)-farEdge);
+        // At a shallow angle the climb should end on the 1009 m landing.
+        // Fade out the extra headroom before the overhead floor plan.
+        landing=3.05f*weight*LandingPreview(vy);
     }
     // Foreground clearance is already trimmed at grazing angles. Keep
     // the far end pinned to the slab even at minimum tilt (0.35 radians).
-    const float rise=extra;
-    // From overhead there is no distinct foreground edge.
-    const float slope=rise/std::max(7.0f,farEdge-nearEdge);
+    const float span=std::max(7.0f,farEdge-nearEdge);
+    const float rise=extra+landing;
+    const float slope=rise/span;
     return {vx*slope,vz*slope,rise-farEdge*slope};
 }
 
