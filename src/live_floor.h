@@ -272,6 +272,30 @@ bool LowerStep(int site,float focus,float x,float y,float z,const Grid& selected
     return false;
 }
 
+// A ceiling hook hangs over a gap. Match its nearby launch ledge,
+// skipping the lower room directly beneath the swing.
+template<class Grid>
+bool SwingLedge(int site,const Grid& grid,float x,float y,float z,float& height) {
+    if (y<grid.lo+3 || y>grid.hi+10 || x<grid.x0-13 || z<grid.z0-13 ||
+        x>grid.x0+2*grid.w+13 || z>grid.z0+2*grid.h+13) return false;
+    const int cx=int(std::floor((x-grid.x0)*0.5f)),cz=int(std::floor((z-grid.z0)*0.5f));
+    float best=1e9f;
+    for (int j=std::max(0,cz-7);j<std::min(grid.h,cz+8);++j)
+        for (int i=std::max(0,cx-7);i<std::min(grid.w,cx+8);++i) {
+            const float a=float(grid.x0+2*i+1),b=float(grid.z0+2*j+1);
+            const float dist=(a-x)*(a-x)+(b-z)*(b-z);
+            if (dist>169) continue;
+            const auto* span=&grid.span[2*(size_t(j)*grid.w+i)];
+            for (int k=0;k<2;++k) {
+                const float h=span[k], drop=y-h;
+                if (drop<3 || drop>10 || Excluded(site,a,h,b)) continue;
+                const float score=dist+4*(drop-6)*(drop-6);
+                if (score<best) best=score,height=h;
+            }
+        }
+    return best<1e9f;
+}
+
 template<class Grid>
 void RemoveSealed(Grid& grid, int site, int part, int fileLevel) {
     int low = 65535, high = -1;

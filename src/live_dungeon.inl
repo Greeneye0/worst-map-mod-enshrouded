@@ -454,6 +454,43 @@ struct LiveDungeonMesh {
             --remaining;
         }
     }
+    void SwingHooks(int site,const halls::DetailLevel& floor) {
+        for (const auto& hook:halls::kSwingHooks) {
+            float ledge=0;
+            if (!live_floor::SwingLedge(site,floor,hook.x,hook.y,hook.z,ledge)) continue;
+            halls::spin::Vtx q{},base{};
+            if (!Project({hook.x,hook.y,hook.z},q) || !out.Inside(q) ||
+                !Project({hook.x,ledge,hook.z},base)) continue;
+            // Keep the hanging loop readable even when looking straight down.
+            const float r=std::clamp(0.23f*std::fabs(p[0])*vp[2]/Depth({hook.x,hook.y,hook.z}),11.0f,24.0f);
+            const float dx=base.x-q.x,dy=base.y-q.y,length=std::hypot(dx,dy);
+            for (float d=r+9;d<length && d<r+360;d+=11)
+                DrawSolidRectAbs(out.widget,q.x+dx*d/length-1.5f,q.y+dy*d/length-2,3,4,0xffeedd80u,0.72f);
+            auto point=[&](int i,float scale,uint32_t color) {
+                const float t=i*0.19634954f;
+                return halls::spin::Vtx{q.x+scale*r*std::cos(t),q.y+scale*r*std::sin(t),color};
+            };
+            auto ring=[&](float inner,float outer,uint32_t color) {
+                for (int i=0;i<32;++i) {
+                    if (out.Full()) out.Flush();
+                    out.Quad(point(i,inner,color),point(i,outer,color),
+                             point(i+1,outer,color),point(i+1,inner,color));
+                }
+            };
+            ring(0.49f,1.15f,0xff201711u);
+            ring(0.64f,1.0f,0xffeedd80u);
+            out.Flush();
+            DrawSolidRectAbs(out.widget,q.x-r,q.y-r-4,2*r,7,0xff201711u,1);
+            DrawSolidRectAbs(out.widget,q.x-r+2,q.y-r-2,2*r-4,3,0xffeedd80u,1);
+            const char* name="Swing hook";
+            const float w=umm_lang::TextWidth(name)*1.3f+18;
+            const float left=q.x-w/2,top=q.y-r-38;
+            if (left>=out.left && left+w<=out.right && top>out.top+180) {
+                DrawSolidRectAbs(out.widget,left,top,w,28,0xff15191au,0.91f);
+                DrawLabelAbs(left,top,w,28,name,0xffeedd80u,1,TextAlignH::Center,TextAlignV::Center);
+            }
+        }
+    }
     void Passages(int site, const halls::DetailLevel &floor) {
         if (site < 0 || !ui_mesh::Ready())
             return;
@@ -507,6 +544,7 @@ struct LiveDungeonMesh {
             out.Flush();
             DrawLabelAbs(tx + 28, ty, w - 31, 28, name, colour, 1, TextAlignH::Center, TextAlignV::Center);
         };
+        SwingHooks(site,floor);
         Shafts(site, floor, landing);
         for (const auto &pad : halls::kJumpPads) {
             bool paired = false;

@@ -8,7 +8,10 @@ spawn = pickle.loads(Path("spawns.pkl").read_bytes())
 walls = defaultdict(list)
 pads = set()
 hooks = set()
+swings = set()
 for (_, name), positions in spawn.items():
+    if name == "Hookshot_Target01_top" or name.startswith("Hookshot_Target01_top_nonmodalhint_"):
+        swings.update(tuple(round(c, 2) for c in p) for p in positions)
     if name == "Hookshot_Target01_front":
         hooks.update(tuple(round(c, 2) for c in p) for p in positions)
     if name.startswith("ClimbingWall_") and name.endswith("_ancient"):
@@ -66,5 +69,9 @@ for values in sorted(wells):
     lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
 lines += ['};','struct JumpPad { float x, y, z; };','constexpr JumpPad kJumpPads[] = {']
 for values in sorted(pads):
+    lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
+assert (3492,987,1959.5) in swings  # Springlands Spire, floor 4
+lines += ['};','struct SwingHook { float x, y, z; };','constexpr SwingHook kSwingHooks[] = {']
+for values in sorted(swings):
     lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
 Path('../../src/interior_passages.inl').write_text('\n'.join(lines+['};','']))

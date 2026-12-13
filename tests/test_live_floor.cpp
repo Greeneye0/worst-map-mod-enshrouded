@@ -13,6 +13,14 @@ struct Grid {
 
 int main(int argc, char** argv) {
     namespace deck = live_floor::spire_deck;
+    Grid swingRoom{3492,1968,1,1,{978,981},977,982};
+    Grid underSwing{3492,1958,1,1,{973,974},973,977};
+    Grid overSwing{3492,1958,1,1,{993,993},993,997};
+    float ledgeY=0;
+    assert(live_floor::SwingLedge(17,swingRoom,3492,987,1959.5f,ledgeY) && ledgeY==981);
+    assert(!live_floor::SwingLedge(17,underSwing,3492,987,1959.5f,ledgeY));
+    assert(!live_floor::SwingLedge(17,overSwing,3492,987,1959.5f,ledgeY));
+    assert(!live_floor::SwingLedge(17,swingRoom,3492,987,1930,ledgeY));
     Grid wallRoom{3514,1954,1,10,std::vector<uint16_t>(20,1001),997,1003};
     for (float facing : {-0.6f,0.6f}) {
         const auto wall=live_floor::BoundaryRise(17,wallRoom,3515,1964,1005,0,-0.8f,facing);
