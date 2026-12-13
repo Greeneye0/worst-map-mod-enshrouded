@@ -1571,6 +1571,7 @@ struct DetailLevel {
     float lo, hi; // its own cells' heights: lo <= y < hi
     int x0 = 0, z0 = 0, w = 0, h = 0; // its cells' box (m; w, h in cells of 2 m); w 0: no grid
     std::vector<uint16_t> span; // [w * h * 2]: lowest, highest own cell (m); 0xffff none
+    live_floor::Rows rows;
     int fileLevel = 0; // original route index of the detail tiles
 };
 // How far a point is from a level's own cells: 0 on them (1 m under to 2.5 m over a cell within 2 m), more with every
@@ -1642,6 +1643,7 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
                     lv.x0 = rec[3], lv.z0 = rec[4], lv.w = rec[5], lv.h = rec[6];
                     lv.span.resize(n);
                     std::memcpy(lv.span.data(), bin.data() + at, n * 2);
+                    lv.rows.Build(lv);
                 }
                 at += n * 2;
             }

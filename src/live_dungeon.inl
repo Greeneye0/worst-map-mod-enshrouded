@@ -104,13 +104,20 @@ struct LiveDungeonMesh {
             }
         };
         for (int j = std::max(0, cz - reach); j < std::min(lv.h, cz + reach + 1); ++j)
-            for (int i = std::max(0, cx - reach); i < std::min(lv.w, cx + reach + 1); ++i) {
-                const size_t idx = 2 * (size_t(j) * lv.w + i);
-                if (lv.span[idx] == 65535)
-                    continue;
-                P a{float(lv.x0 + 2 * i + 1), float(lv.span[idx]) + 0.8f, float(lv.z0 + 2 * j + 1)};
-                stamp(a);
+            for (unsigned k = lv.rows.offset[j]; k < lv.rows.offset[j+1]; ++k) {
+                const auto run = lv.rows.runs[k];
+                for (int i = std::max(int(run.begin), cx - reach); i < std::min(int(run.end), cx + reach + 1); ++i) {
+                    const size_t idx = 2 * (size_t(j) * lv.w + i);
+                    if (lv.span[idx] == 65535)
+                        continue;
+                    P a{float(lv.x0 + 2 * i + 1), float(lv.span[idx]) + 0.8f, float(lv.z0 + 2 * j + 1)};
+                    stamp(a);
+                }
             }
+        for (const auto& well : lv.rows.wells) {
+            if (std::abs(well.x-cx)>reach || std::abs(well.z-cz)>reach) continue;
+            stamp({float(lv.x0+2*well.x+1),well.y+0.8f,float(lv.z0+2*well.z+1)});
+        }
         // Keep the lip and the first metres of the well out of the
         // exterior fade. Do not reveal the entire neighbouring floor.
         Shafts(site,lv,[&](float x,float y,float z,const char*,bool up,float width) {
@@ -152,44 +159,50 @@ struct LiveDungeonMesh {
             if (!level || level == &lv || budget <= 0) continue;
             const int mx = int((x-level->x0)*0.5f), mz = int((z-level->z0)*0.5f);
             const int r = std::min(reach, 90);
-            for (int j=std::max(0,mz-r); j<std::min(level->h,mz+r+1) && budget>0; ++j)
-                for (int i=std::max(0,mx-r); i<std::min(level->w,mx+r+1) && budget>0; ++i) {
-                    --budget;
-                    const auto low = level->span[2*(size_t(j)*level->w+i)];
-                    if (low == 65535 || std::fabs(low-focusY)>60) continue;
-                    P a{float(level->x0+2*i+1),float(low),float(level->z0+2*j+1)};
-                    halls::spin::Vtx q{};
-                    if (!Project(a,q) || Depth(a)<g_dist*0.3f) continue;
-                    const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
-                    if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
-                    const bool above = low > focusY;
-                    auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
-                        halls::spin::Vtx pts[4]{};
-                        if (!Project(first,pts[0]) || !Project(second,pts[1]) ||
-                            !Project(third,pts[2]) || !Project(last,pts[3])) return;
-                        for (auto &pt : pts) {
-                            const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
-                            const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
-                            const float opacity=std::max(0.0f,1-mask[z0][x0]*3);
-                            pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
+            for (int j = std::max(0, mz - r); j < std::min(level->h, mz + r + 1) && budget > 0; ++j)
+                for (unsigned k = level->rows.offset[j]; k < level->rows.offset[j+1] && budget > 0; ++k) {
+                    const auto run = level->rows.runs[k];
+                    for (int i = std::max(int(run.begin), mx - r); i < std::min(int(run.end), mx + r + 1) && budget > 0; ++i) {
+                        const auto low = level->span[2*(size_t(j)*level->w+i)];
+                        if (low == 65535 || std::fabs(low-focusY)>60) continue;
+                        P a{float(level->x0+2*i+1),float(low),float(level->z0+2*j+1)};
+                        halls::spin::Vtx q{};
+                        if (!Project(a,q) || Depth(a)<g_dist*0.3f) continue;
+                        // Nearby overhead previews can otherwise fill the entire
+                        // view with oversized opaque blue squares.
+                        const float strength = std::clamp((Depth(a)/g_dist-0.30f)*1.6f,0.0f,0.68f);
+                        const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
+                        if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
+                        --budget;
+                        const bool above = low > focusY;
+                        auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
+                            halls::spin::Vtx pts[4]{};
+                            if (!Project(first,pts[0]) || !Project(second,pts[1]) ||
+                                !Project(third,pts[2]) || !Project(last,pts[3])) return;
+                            for (auto &pt : pts) {
+                                const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
+                                const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
+                                const float opacity=strength*std::max(0.0f,1-mask[z0][x0]*3);
+                                pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
+                            }
+                            if (out.Full()) out.Flush();
+                            out.Quad(pts[0],pts[1],pts[2],pts[3]);
+                        };
+                        const float h=0.97f;
+                        P corners[]={{a.x-h,a.y,a.z-h},{a.x+h,a.y,a.z-h},{a.x+h,a.y,a.z+h},{a.x-h,a.y,a.z+h}};
+                        tile(corners[0],corners[1],corners[2],corners[3],above ? 0x9056402bu : 0x90394755u);
+                        const int di[]={0,1,0,-1}, dj[]={-1,0,1,0};
+                        for (int k=0;k<4;++k) {
+                            const int ni=i+di[k], nj=j+dj[k];
+                            if (ni>=0 && nj>=0 && ni<level->w && nj<level->h &&
+                                level->span[2*(size_t(nj)*level->w+ni)]!=65535) continue;
+                            P l=corners[k], rgt=corners[(k+1)%4];
+                            P topL=l,topR=rgt;
+                            topL.y+=1.8f; topR.y+=1.8f;
+                            tile(l,rgt,topR,topL,above ? 0x99715b3cu : 0x99445c79u);
+                            l.y+=1.65f; rgt.y+=1.65f;
+                            tile(l,rgt,topR,topL,above ? 0xb0c8af7au : 0xb07fafdbu);
                         }
-                        if (out.Full()) out.Flush();
-                        out.Quad(pts[0],pts[1],pts[2],pts[3]);
-                    };
-                    const float h=0.97f;
-                    P corners[]={{a.x-h,a.y,a.z-h},{a.x+h,a.y,a.z-h},{a.x+h,a.y,a.z+h},{a.x-h,a.y,a.z+h}};
-                    tile(corners[0],corners[1],corners[2],corners[3],above ? 0x9056402bu : 0x90394755u);
-                    const int di[]={0,1,0,-1}, dj[]={-1,0,1,0};
-                    for (int k=0;k<4;++k) {
-                        const int ni=i+di[k], nj=j+dj[k];
-                        if (ni>=0 && nj>=0 && ni<level->w && nj<level->h &&
-                            level->span[2*(size_t(nj)*level->w+ni)]!=65535) continue;
-                        P l=corners[k], rgt=corners[(k+1)%4];
-                        P topL=l,topR=rgt;
-                        topL.y+=1.8f; topR.y+=1.8f;
-                        tile(l,rgt,topR,topL,above ? 0x99715b3cu : 0x99445c79u);
-                        l.y+=1.65f; rgt.y+=1.65f;
-                        tile(l,rgt,topR,topL,above ? 0xb0c8af7au : 0xb07fafdbu);
                     }
                 }
         }
@@ -299,11 +312,14 @@ struct LiveDungeonMesh {
             char text[80];
             char distance[40] = "level";
             if (std::fabs(delta) >= 0.05f)
-                std::snprintf(distance, sizeof(distance), "%.1f m %s", std::fabs(delta), delta > 0 ? "above" : "below");
+                std::snprintf(distance, sizeof(distance), "%.1f m %s focus", std::fabs(delta), delta > 0 ? "above" : "below");
             std::snprintf(text, sizeof(text), "You   %s %d   %s", umm_lang::T(umm_lang::Str::Floor), mine + 1, distance);
             const float w = umm_lang::TextWidth(text) * 1.3f + 24;
             const float x = std::clamp(q.x - w * 0.5f, out.left + 4, std::max(out.left + 4, out.right - w - 4));
-            const float y = q.y + (q.y > out.bottom - 56 ? -50 : 22);
+            float y = q.y + (q.y > out.bottom - 56 ? -50 : 22);
+            if (std::fabs(q.y-g_curY) < 86 && std::fabs(q.x-g_curX) < w*0.5f+420)
+                y = g_curY >= out.top+230 ? std::min(q.y-50, g_curY-70) : std::max(q.y+22, g_curY+42);
+            y = std::clamp(y, out.top+154, std::max(out.top+154,out.bottom-32));
             DrawSolidRectAbs(out.widget, x, y, w, 28, 0xff102216u, 0.95f);
             DrawLabelAbs(x, y, w, 28, text, green, 1, TextAlignH::Center, TextAlignV::Center);
         }

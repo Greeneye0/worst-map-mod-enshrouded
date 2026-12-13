@@ -1,0 +1,84 @@
+#include "../src/live_floor.h"
+#include <cassert>
+#include <fstream>
+#include <vector>
+#include <cstdio>
+
+struct Grid {
+    int x0, z0, w, h;
+    std::vector<uint16_t> span;
+};
+
+int main(int argc, char** argv) {
+    Grid well{0,0,5,5,std::vector<uint16_t>(50,800)};
+    live_floor::Rows ring;
+    well.span[24]=65535;
+    ring.Build(well);
+    assert(ring.wells.size()==1 && ring.wells.front().y==800);
+    well.span[22]=well.span[20]=65535;
+    ring.Build(well);
+    assert(ring.wells.empty());
+    live_floor::Click click;
+    assert(!click.Update(true,1,false,true));
+    assert(click.Update(false,1,false,true));
+    assert(!click.Update(true,1,false,true));
+    assert(!click.Update(false,2,false,true));
+    assert(!click.Update(true,0,false,true));
+    assert(!click.Update(false,0,true,true));
+    assert(!click.Update(true,1,false,true));
+    assert(!click.Update(false,1,false,false));
+    click.tapped = true;
+    assert(click.Update(false,-1,false,true));
+    assert(!click.Update(false,-1,false,true));
+    click.tapped = true;
+    assert(!click.Update(false,0,false,true));
+    Grid g{0,0,3,1,{150,152, 412,414, 151,151}};
+    float y = -1;
+    assert(live_floor::HeightAt(g,3,1,y) && y == 412);
+    assert(!live_floor::HeightAt(g,-100,1,y) && y == 412);
+    g.span = {740,742, 741,743, 740,742};
+    assert(live_floor::HeightAt(g,3,1,y) && y == 740);
+    g.span = {65535,65535,65535,65535,65535,65535};
+    assert(!live_floor::HeightAt(g,1,1,y));
+    for (int hz : {30,60,90,120,240}) {
+        float left = 1;
+        for (int i=0; i<hz/3; ++i) left *= 1-live_floor::Blend(1.0f/hz, 12);
+        assert(std::fabs(left-std::exp(-4.0f)) < 0.0001f);
+    }
+    if (argc < 2) return 0;
+    std::ifstream f(argv[1],std::ios::binary);
+    uint32_t header[2]{};
+    f.read(reinterpret_cast<char*>(header), sizeof header);
+    assert(f && header[0]==0x31524c46);
+    unsigned checked=0, high=0;
+    for (unsigned n=0; n<header[1]; ++n) {
+        int a[7]{};
+        f.read(reinterpret_cast<char*>(a),sizeof a);
+        assert(f && a[5]>=0 && a[5]<=4096 && a[6]>=0 && a[6]<=4096);
+        Grid level{a[3],a[4],a[5],a[6],{}};
+        level.span.resize(size_t(level.w)*level.h*2);
+        f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
+        assert(f);
+        if (level.span.empty()) continue;
+        live_floor::Rows rows;
+        rows.Build(level);
+        std::vector<bool> filled(size_t(level.w)*level.h);
+        for (int j=0; j<level.h; ++j)
+            for (unsigned k=rows.offset[j]; k<rows.offset[j+1]; ++k)
+                for (int i=rows.runs[k].begin; i<rows.runs[k].end; ++i) {
+                    assert(i < level.w && !filled[j*level.w+i]);
+                    filled[j*level.w+i] = true;
+                }
+        const auto low=*std::min_element(level.span.begin(),level.span.end());
+        for (int j=0;j<level.h;++j) for(int i=0;i<level.w;++i) {
+            const int ground=level.span[2*(size_t(j)*level.w+i)];
+            assert(filled[j*level.w+i] == (ground!=65535));
+            if (ground==65535) continue;
+            assert(live_floor::HeightAt(level,float(level.x0+2*i+1),float(level.z0+2*j+1),y));
+            assert(std::abs(y-ground)<=2);
+            ++checked;
+            if (ground-low>=62) ++high;
+        }
+    }
+    std::printf("%u floor grids, %u occupied cells checked, %u far above local minimum\n",header[1],checked,high);
+}

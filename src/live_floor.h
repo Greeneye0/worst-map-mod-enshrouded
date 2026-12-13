@@ -1,0 +1,128 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace live_floor {
+// Capture a button on press. A quick press and release can both arrive
+// between frames. Only replay such a tap on controls, never on a world action.
+struct Click {
+    bool held = false, tapped = false, cancelled = false;
+    int control = 0;
+    bool Update(bool down, int over, bool blocked, bool focused) {
+        if (down && !held) control = over, cancelled = false;
+        if (down && (blocked || !focused)) cancelled = true;
+        const bool released = held && !down && !cancelled && !blocked && control == over;
+        const bool quick = tapped && !held && !down && over != 0 && !blocked;
+        held = down;
+        tapped = false;
+        if (!down) control = 0;
+        return focused && (released || quick);
+    }
+};
+
+// Store only occupied horizontal runs. Empty cells between rooms must
+// never exhaust the preview budget before we reach another storey.
+struct Rows {
+    struct Run { uint16_t begin, end; };
+    std::vector<unsigned> offset;
+    std::vector<Run> runs;
+    struct Well { uint16_t x, z, y; };
+    std::vector<Well> wells;
+    template<class Grid>
+    void Build(const Grid& grid) {
+        runs.clear();
+        offset.resize(grid.h+1);
+        for (int z=0; z<grid.h; ++z) {
+            offset[z] = unsigned(runs.size());
+            const auto filled = [&](int x) {
+                return grid.span[2*(size_t(z)*grid.w+x)] != 65535;
+            };
+            for (int x=0; x<grid.w;) {
+                if (!filled(x)) { ++x; continue; }
+                const int start = x++;
+                while (x<grid.w && filled(x)) ++x;
+                runs.push_back({uint16_t(start),uint16_t(x)});
+            }
+        }
+        offset[grid.h] = unsigned(runs.size());
+        // Find enclosed openings in world space once. A screen-space hole
+        // becomes open at the viewport edge as soon as the camera zooms in.
+        wells.clear();
+        const size_t count = size_t(grid.w)*grid.h;
+        if (!count) return;
+        std::vector<bool> seen(count);
+        std::vector<int> cells;
+        for (int start=0; start<int(count); ++start) {
+            if (seen[start] || grid.span[2*start]!=65535) continue;
+            cells.clear();
+            cells.push_back(start);
+            seen[start] = true;
+            bool enclosed = true;
+            int floor = 65535;
+            const auto visit = [&](int index) {
+                const int y = grid.span[2*index];
+                if (y!=65535) floor = std::min(floor,y);
+                else if (!seen[index]) {
+                    seen[index] = true;
+                    cells.push_back(index);
+                }
+            };
+            for (size_t i=0; i<cells.size(); ++i) {
+                const int c=cells[i], x=c%grid.w, z=c/grid.w;
+                if (!x || !z || x+1==grid.w || z+1==grid.h) enclosed=false;
+                if (x) visit(c-1);
+                if (x+1<grid.w) visit(c+1);
+                if (z) visit(c-grid.w);
+                if (z+1<grid.h) visit(c+grid.w);
+            }
+            // Do not unmask whole landscapes inside a looping hall.
+            if (enclosed && cells.size()<=1024)
+                for (int c : cells) wells.push_back({uint16_t(c%grid.w),uint16_t(c/grid.w),uint16_t(floor)});
+        }
+    }
+};
+
+// The floor grids contain pairs of metre heights on a two-metre lattice.
+// A single level in a Hollow Hall can span hundreds of metres vertically.
+// Base the histogram on the nearest sample, never on the whole level's minimum.
+template<class Grid>
+bool HeightAt(const Grid& grid, float x, float z, float& y) {
+    const float fx = (x - grid.x0) * 0.5f, fz = (z - grid.z0) * 0.5f;
+    const int cx = int(std::floor(fx)), cz = int(std::floor(fz));
+    for (int radius : {3, 12}) {
+        const int x0 = std::max(0, cx-radius), z0 = std::max(0, cz-radius);
+        const int x1 = std::min(grid.w, cx+radius+1), z1 = std::min(grid.h, cz+radius+1);
+        int centre = -1;
+        float nearest = 1e9f;
+        for (int j = z0; j < z1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                const int h = grid.span[2*(size_t(j)*grid.w+i)];
+                if (h == 0xffff) continue;
+                const float dx = i+0.5f-fx, dz = j+0.5f-fz;
+                const float d2 = dx*dx+dz*dz;
+                if (d2 < nearest) nearest = d2, centre = h;
+            }
+        if (centre < 0) continue;
+        // Smooth over decorative steps. Don't let a distant landing above
+        // or below the room under the cursor take over the camera.
+        int counts[5]{};
+        for (int j = z0; j < z1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                const int k = int(grid.span[2*(size_t(j)*grid.w+i)]) - centre + 2;
+                if (k >= 0 && k < 5) ++counts[k];
+            }
+        int best = 2;
+        for (int k : {1,3,0,4}) if (counts[k] > counts[best]) best = k;
+        y = float(centre + best - 2);
+        return true;
+    }
+    return false;
+}
+
+inline float Blend(float dt, float rate) {
+    return 1.0f - std::exp(-rate * std::clamp(dt, 0.0f, 0.1f));
+}
+} // namespace live_floor

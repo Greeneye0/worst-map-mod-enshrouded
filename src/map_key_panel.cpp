@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include "map_qol.h"
+#include "live_floor.h"
 #include <array>
 #include <deque>
 #include <utility>
@@ -19896,6 +19897,7 @@ float g_glideX = 0.0f, g_glideZ = 0.0f;
 float g_curX = -1.0f, g_curY = -1.0f;           // the view's own pointer (root units; -1: not placed yet)
 bool g_curLeft = false, g_curRight = false;     // its buttons, as this frame saw them
 bool g_curDragged = false;                      // the left button's drag has moved the view
+live_floor::Click g_click;
 float g_downX = 0.0f, g_downY = 0.0f;
 uint64_t g_lastClickTick = 0;
 // The click menu: open, where on screen, and the spot of the world it is for
@@ -19912,6 +19914,9 @@ void ResetMouse() {
     g_wallTrim = 0.0f;
     g_curX = g_curY = -1.0f;
     g_curLeft = g_curRight = g_curDragged = g_glide = false;
+    g_click = {};
+    g_lastClickTick = 0;
+    g_floorStepReq = 0;
     g_menu = false;
 }
 int g_panLog = 0; // (dev: the next few shifted outputs logged)
@@ -20985,15 +20990,12 @@ void FillLights(bool on, float fx, float feetY, float fz) {
                 ++count;
             }
     g_fill->red = 255.0f, g_fill->green = 244.0f, g_fill->blue = 225.0f;
-    // (farther out the daylight round the building takes more of the picture and the game exposes for it: the lights
-    // grow with the square of the distance past 40 m)
-    // (to four times, at 80 m, since the lights no longer go at 75 m from the camera: at nine times from 200 m the
-    // lit fog whited the whole picture out, the user's screenshot, 2026-11-29)
-    // No more with distance: that growth made up, unknowingly, for the game fading the lights out from 50 m to 75 m of
-    // the camera (LightReach); with the fade gone it whited the picture out (tilted from 70 m, seen 2026-11-29).
-    const float farther = wide;
-    const float indoor = g_floorShown >= 0 && g_cutMode == 1 ? 0.09f : 1.0f;
-    g_fill->intensity = (g_lightIntensity + (std::max(g_lightIntensity, g_lightDay) - g_lightIntensity) * g_dayLight) * farther * farther * indoor, g_fill->radius = g_lightRadius * wide;
+    // Auto exposure brightens the small lit area against a dark background.
+    // Ease down the fill at overview zoom while retaining the close-up light.
+    const float t = std::clamp((g_dist - 32.0f) / 70.0f, 0.0f, 1.0f);
+    const float indoor = g_floorShown >= 0 && g_cutMode == 1 ? 0.09f * (1.0f - 0.78f*t*t*(3.0f-2.0f*t)) : 1.0f;
+    g_fill->intensity = (g_lightIntensity + (std::max(g_lightIntensity, g_lightDay) - g_lightIntensity) * g_dayLight) * indoor;
+    g_fill->radius = g_lightRadius * wide;
     // Under the level cut a light reaches the picture only while the camera itself is inside the light's radius. The
     // game looks its lights up by a pixel's distance, worked out from the depth picture, and the level cut's depth
     // says "right at the camera" for every pixel (ClipLevel): so only lights whose sphere holds the camera are found.
@@ -21258,7 +21260,7 @@ void Mouse(const float* viewport, float mh, float mv) {
     if (g_curX < 0.0f) g_curX = viewport[0] + viewport[2] * 0.5f, g_curY = viewport[1] + viewport[3] * 0.5f;
     if (left && !g_curLeft) g_downX = g_curX, g_downY = g_curY, g_curDragged = false;
     if (g_tpHold) g_curDragged = true; // (no click comes of it)
-    if (left && g_curLeft && !right && !g_tpHold) {
+    if (left && g_curLeft && !right && !g_tpHold && !g_click.control) {
         // the ground under the pointer stays under it: the view moves the other way
         if (dx != 0.0f || dy != 0.0f) {
             Pan(dy * mv, -dx * mh);
@@ -21291,13 +21293,19 @@ void Mouse(const float* viewport, float mh, float mv) {
         s_floorWheel = 0;
         g_distGoal = std::max(12.0f, std::min(g_distMax, g_distGoal * std::exp(-static_cast<float>(wheel) / 120.0f * 0.18f))), g_distChosen = true;
     }
-    g_dist += (g_distGoal - g_dist) * std::min(1.0f, dt * 9.0f);
+    g_dist += (g_distGoal - g_dist) * live_floor::Blend(dt, 9.0f);
     if (g_glide) {
         const float gx = g_glideX - g_panX, gz = g_glideZ - g_panZ;
         if (std::fabs(gx) + std::fabs(gz) < 0.15f) g_panX = g_glideX, g_panZ = g_glideZ, g_glide = false;
-        else g_panX += gx * std::min(1.0f, dt * 7.0f), g_panZ += gz * std::min(1.0f, dt * 7.0f);
+        else {
+            const float blend = live_floor::Blend(dt, 7.0f);
+            g_panX += gx * blend;
+            g_panZ += gz * blend;
+        }
     }
-    (void)downs;
+    g_click.tapped = downs > 0 && !left && !g_curLeft && !right && !g_tpHold &&
+                     std::fabs(dx) + std::fabs(dy) <= 6.0f;
+    if (g_click.tapped) g_curDragged = false;
     g_curLeft = left, g_curRight = right;
 }
 // Your waypoint (the UI state's slot, kWaypointSlotOffset: 32.32 fixed point at +0x10 / +0x18 / +0x20, x and z both 0
@@ -21414,14 +21422,20 @@ void LogCamera() {
     }
     {
         // (dev: the doors, switches and traps within 14 m of the view's middle, with their heights)
-        char line[700];
-        int n = std::snprintf(line, sizeof(line), "Live view: marks near the middle %.0f %.0f (view at %.1f):", g_dbgAt[0] + g_panX, g_dbgAt[2] + g_panZ, g_dbgAt[1] + g_panY);
-        for (size_t i = 0; i < halls::g_traps.size() && n < 640; ++i) {
+        // snprintf returns the length it wanted. A truncated detail must
+        // never advance the next write beyond the end of this line.
+        char line[700]{};
+        auto append = [&](const char* fmt, auto... args) {
+            const size_t used = std::strlen(line);
+            std::snprintf(line + used, sizeof(line) - used, fmt, args...);
+        };
+        append("Live view: marks near the middle %.0f %.0f (view at %.1f):", g_dbgAt[0] + g_panX, g_dbgAt[2] + g_panZ, g_dbgAt[1] + g_panY);
+        for (size_t i = 0; i < halls::g_traps.size() && std::strlen(line) < sizeof(line) - 128; ++i) {
             const halls::Trap& tr = halls::g_traps[i];
             if (std::fabs(tr.x - (g_dbgAt[0] + g_panX)) > 14.0f || std::fabs(tr.z - (g_dbgAt[2] + g_panZ)) > 14.0f || std::fabs(tr.y - (g_dbgAt[1] + g_panY)) > 30.0f) continue;
-            n += std::snprintf(line + n, sizeof(line) - n, " [kind %d flag %d at %.0f %.1f %.0f live %d", tr.kind, tr.pad[0], tr.x, tr.y, tr.z, i < halls::g_trapLive.size() ? halls::g_trapLive[i] : -1);
-            if (i < halls::g_trapDbg.size()) n += std::snprintf(line + n, sizeof(line) - n, " verb %08x logic %d has %d", halls::g_trapDbg[i].verb, halls::g_trapDbg[i].logic, halls::g_trapDbg[i].has);
-            n += std::snprintf(line + n, sizeof(line) - n, "]");
+            append(" [kind %d flag %d at %.0f %.1f %.0f live %d", tr.kind, tr.pad[0], tr.x, tr.y, tr.z, i < halls::g_trapLive.size() ? halls::g_trapLive[i] : -1);
+            if (i < halls::g_trapDbg.size()) append(" verb %08x logic %d has %d", halls::g_trapDbg[i].verb, halls::g_trapDbg[i].logic, halls::g_trapDbg[i].has);
+            append("]");
         }
         if (g_log) g_log("%s", line);
     }
@@ -21603,7 +21617,10 @@ void DrawInner(uint8_t* client, void* w) {
         if (dHere >= 0) halls::PlaceLevel(dHere, px, py, pz, part, level);
         const int total = dHere >= 0 ? halls::LevelTotal(dHere, part) : 0;
         g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
-        if (total > 1) {
+        // A mapped single room still needs the indoor lighting, local height
+        // and trap band. Keep the free view for sites without a floor grid.
+        const auto* single = total == 1 ? halls::DetailLevels(dHere, std::max(0, part)) : nullptr;
+        if (total > 1 || (single && !single->empty() && single->front().w > 0)) {
             const int mine = halls::LevelsBelow(dHere, part) + level;
             const int requestedFloor = g_floorWant;
             if (g_floorWant >= 0) g_manualFloor = g_floorWant, g_floorWant = -1;
@@ -21786,48 +21803,23 @@ void DrawInner(uint8_t* client, void* w) {
             // floor: no walls, a doorway as a sill, its door mark over the band looked at; the user's screenshot at
             // 788 190 8917, 2026-11-29.)
             if (shown != mine || std::fabs(g_panX) + std::fabs(g_panZ) > 12.0f) {
-                // the storey's part and its level in it
-                int p = std::max(0, part), l = shown;
-                if (!halls::SplitParts(dHere)) {
-                    p = 0;
-                    for (int n = std::max(1, halls::LevelCount(dHere, p)); l >= n && p + 1 < std::max(1, halls::FloorCount(dHere)); n = std::max(1, halls::LevelCount(dHere, p)))
-                        l -= n, ++p;
-                }
-
-                // The storey's walking height round the view's middle: the lowest height of each of its cells within
-                // 24 m, and of those the commonest (a storey's highest point, its wall tops, put the lights and the cut
-                // over the rooms and left their floors black: seen on floor 2 of the Springlands spire, 2026-11-27).
+                const float cx0 = px + (g_glide ? g_glideX : g_panX);
+                const float cz0 = pz + (g_glide ? g_glideZ : g_panZ);
                 float y = 0.0f;
-                bool found = false;
-                const float cx0 = px + (g_glide ? g_glideX : g_panX), cz0 = pz + (g_glide ? g_glideZ : g_panZ);
-                if (const auto* levels = halls::DetailLevels(dHere, p); levels && l >= 0 && l < static_cast<int>(levels->size()) && (*levels)[static_cast<size_t>(l)].w > 0) {
-                    const halls::DetailLevel& lv = (*levels)[static_cast<size_t>(l)];
-                    const int cx = static_cast<int>(std::floor((cx0 - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((cz0 - static_cast<float>(lv.z0)) * 0.5f));
-                    // (first within 6 m of the middle: a floor that climbs along a corridor is taken where the view is,
-                    // not at the height most of the 24 m round it has: the corridor's upper end stayed sliced at the
-                    // ankle, 2026-11-29; with nothing that near, within 24 m)
-                    const int base = static_cast<int>(lv.lo) - 2;
-                    for (const int r : {3, 12}) {
-                        int counts[64] = {}, best = 0;
-                        for (int iz = std::max(0, cz - r); iz < std::min(lv.h, cz + r + 1); ++iz)
-                            for (int ix = std::max(0, cx - r); ix < std::min(lv.w, cx + r + 1); ++ix) {
-                                const uint16_t low = lv.span[(static_cast<size_t>(iz) * lv.w + ix) * 2];
-                                if (low == 0xffffu) continue;
-                                const int k = static_cast<int>(low) - base;
-                                if (k >= 0 && k < 64 && ++counts[k] > best) best = counts[k], y = static_cast<float>(low), found = true;
-                            }
-                        if (found) break;
-                    }
-                    if (!found && (g_manualFloor < 0 || g_floorAnchorOn)) y = lv.lo, found = lv.hi > lv.lo; // (none of its cells near the view: its own lowest)
-                }
-                goal = found ? y - py : g_panYGoal; // (nothing known of that storey: the view stays where it is)
+                // Across a gap keep the last useful height. A large hall's
+                // minimum may be hundreds of metres below this passage.
+                goal = selected && live_floor::HeightAt(*selected, cx0, cz0, y) ? y - py : g_panYGoal;
                 if (g_followOn) goal = g_followY - py; // (slid by hand: the height of the floor found under the view)
             }
             g_panYGoal = goal;
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
         }
-        g_panY += (g_panYGoal - g_panY) * 0.18f;
+        static auto lastHeight = std::chrono::steady_clock::now();
+        const auto nowHeight = std::chrono::steady_clock::now();
+        const float elapsed = std::chrono::duration<float>(nowHeight - lastHeight).count();
+        lastHeight = nowHeight;
+        g_panY += (g_panYGoal - g_panY) * live_floor::Blend(elapsed, 12.0f);
         if (std::fabs(g_panYGoal - g_panY) < 0.02f) g_panY = g_panYGoal;
     }
     // Inside a vault or spire the view opens 40 m up: from 80 m the rooms are small and, exposed for the daylight all
@@ -22051,7 +22043,7 @@ void DrawInner(uint8_t* client, void* w) {
     // for the click further down.
     g_uiOver = 0;
     {
-        const bool floors = g_floorShown >= 0;
+        const bool floors = g_floorShown >= 0 && g_floorCount > 1;
         char text[64];
         std::snprintf(text, sizeof(text), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), g_floorShown + 1, g_floorCount);
         const float sb = 34.0f, gap = 6.0f, lw = floors ? umm_lang::TextWidth(text) * 1.6f + 24.0f : 0.0f, mw2 = 54.0f;
@@ -22227,7 +22219,7 @@ void DrawInner(uint8_t* client, void* w) {
                              trapY = tr.y;
                              return true;
                          },
-                         viewport[0], viewport[1], viewport[0] + viewport[2], viewport[1] + viewport[3]);
+                         viewport[0], viewport[1] + 152.0f, viewport[0] + viewport[2], viewport[1] + viewport[3]);
         // ... and each names itself under the pointer, as the pins do ("the switches dont give hover text", the user,
         // 2026-11-29): a switch by its kind, a door by its state, a barrier, a trap's launcher. (Not the spike plates
         // and rails: floor, and the pointer's ground marker is wanted there.)
@@ -22265,9 +22257,8 @@ void DrawInner(uint8_t* client, void* w) {
     // commands, for the pin under the pointer or the ground it points at); a second click within 0.4 s off the menu
     // glides the view there instead. A click on a row does it; any other click closes the menu.
     {
-        static bool s_left = false;
-        const bool clicked = s_left && !g_curLeft && !g_curDragged;
-        s_left = g_curLeft;
+        const bool clicked = g_click.Update(g_curLeft, g_uiOver, g_curDragged || g_curRight || g_tpHold,
+                                            inp::GameHasFocus());
         const float mw = std::max(std::max(umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SetWaypoint)), umm_lang::TextWidth(umm_lang::T(umm_lang::Str::ClearWaypoint))),
                                   umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SendPing))) * 1.3f + 36.0f;
         constexpr float kRow = 32.0f;
@@ -22342,8 +22333,11 @@ void DrawInner(uint8_t* client, void* w) {
             DrawLabelAbs(g_curX - 138, viewport[1] + 152, 276, 30, tips[g_uiOver - 4], 0xffffffffu, 1, TextAlignH::Center, TextAlignV::Center);
         } else if (!g_uiOver && hoverName[0] && hoverY > viewport[1] + 196) {
             const float tw = umm_lang::TextWidth(hoverName) * 1.3f + 24.0f;
-            DrawSolidRectAbs(w, hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, 0xff15191au, 0.9f);
-            DrawLabelAbs(hoverX - tw * 0.5f, hoverY - 46.0f, tw, 26.0f, hoverName, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+            const float left = std::clamp(hoverX - tw * 0.5f, viewport[0]+4,
+                                          std::max(viewport[0]+4, viewport[0]+viewport[2]-tw-4));
+            const float top = std::max(viewport[1]+152, std::min(hoverY-46, g_curY-62));
+            DrawSolidRectAbs(w, left, top, tw, 26.0f, 0xff15191au, 0.9f);
+            DrawLabelAbs(left, top, tw, 26.0f, hoverName, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
         }
         // A ray hit is always under the pointer. Show its elevation relative
         // to the selected plane separately, including a gauge visible overhead.
