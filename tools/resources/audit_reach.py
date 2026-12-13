@@ -57,6 +57,18 @@ def spire_decks():
     floors = [(key,c) for key,c in grids(both=True) if key[0]==17]
     if len(floors)!=10:
         raise ValueError('Review changed Spire floor list')
+    # Floor 3 has a sealed gallery with a recessed floor. A two-metre
+    # step is not an exit when both surfaces share the same enclosed air.
+    labels,_ = ndimage.label(~solid)
+    component = labels[tuple(np.array([3522,1969,973])-lo)]
+    air = labels==component
+    cells = np.argwhere(air)
+    if (not component or len(cells)!=2684 or (cells.min(0)==0).any() or
+            (cells.max(0)==np.array(solid.shape)-1).any() or air[tuple(anchors.T)].any()):
+        raise ValueError("Review Springlands gallery boundaries and anchors")
+    ground = air[:,:,1:] & solid[:,:,:-1]
+    for h in np.flatnonzero(ground.any(axis=(0,1))):
+        yield (17,1,0),973,int(h+1+lo[2]),np.argwhere(ground[:,:,h])+lo[:2]
     for key,c in floors:
         base = int(c[:,2].min())
         for y in np.unique(c[:,2]):
@@ -87,7 +99,7 @@ def spire_decks():
 def bake_spire_solids():
     # Pack vertical columns of occupied and cavity-only voxels. Keep
     # geometry beside playable cells, including the floors above a void.
-    lo = np.array([3480,1928,992])
+    lo = np.array([3480,1928,960])
     solid = terrain()(lo,np.array([3536,1984,1056]))
     void = np.zeros_like(solid)
     ground = np.zeros_like(solid)
@@ -104,7 +116,7 @@ def bake_spire_solids():
         if key[0]!=17:
             continue
         for x,z,y in cells-lo:
-            if 0<=y<64:
+            if 0<=y<solid.shape[2] and 0<=x<56 and 0<=z<56:
                 walk[x:x+2,z:z+2,y] = True
     # A two-metre sample can straddle the wall itself. Only its air
     # columns can establish a playable side of that wall.
@@ -122,7 +134,10 @@ def bake_spire_solids():
     shell[:,:,1:] |= void[:,:,:-1]
     hidden = ground | (solid & shell & ~protected)
     rows = ['// audit_reach.py --spire-deck --write (X, Z, Y bits)']
-    for volume in (solid,hidden):
+    # Preserve the upper 64-bit columns. Pack the lower 32 metres of
+    # solid and hidden flags together in one additional word per column.
+    lower = np.concatenate((solid[:,:,:32],hidden[:,:,:32]),axis=2)
+    for volume in (solid[:,:,32:],hidden[:,:,32:],lower):
         columns = np.packbits(volume,axis=2,bitorder='little').view('<u8').ravel()
         rows.append('{')
         for i in range(0,len(columns),4):
@@ -133,7 +148,7 @@ def bake_spire_solids():
 
 def bake_decks():
     # Y1013 is already handled by the live cut over the teleport room.
-    reviewed = {(993,736),(1001,173),(1009,318),(1013,232),
+    reviewed = {(971,56),(973,271),(993,736),(1001,173),(1009,318),(1013,232),
                 (1023,86),(1023,154),(1031,40)}
     rows = ['// audit_reach.py --spire-deck --write']
     for key,base,y,cells in spire_decks():

@@ -136,7 +136,7 @@ inline constexpr Deck decks[] = {
 };
 // Trace the first exposed surface from the actual cut. A lower cavity
 // must remain hidden on upper views without masking foreground rooms.
-inline constexpr uint64_t columns[2][56*56] = {
+inline constexpr uint64_t columns[3][56*56] = {
 #include "live_spire_solids.inc"
 };
 inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
@@ -149,7 +149,7 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
     };
     clip(x,dx,3480);
     clip(z,dz,1928);
-    if (enter>y-992) return false;
+    if (enter>y-960) return false;
     x+=enter*dx; z+=enter*dz; y-=enter;
     int ix=int(std::floor(x)), iz=int(std::floor(z)), iy=int(std::ceil(y))-1;
     if (dx<0 && x==ix) --ix;
@@ -157,11 +157,16 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
     const int sx=dx>=0 ? 1 : -1, sz=dz>=0 ? 1 : -1;
     const float stepX=1/std::max(0.00001f,std::fabs(dx)), stepZ=1/std::max(0.00001f,std::fabs(dz));
     float tx=(sx>0 ? ix+1-x : x-ix)*stepX, tz=(sz>0 ? iz+1-z : z-iz)*stepZ, ty=y-iy;
-    for (int n=0;n<180 && iy>=992;++n) {
+    for (int n=0;n<208 && iy>=960;++n) {
         if (ix<3480 || ix>=3536 || iz<1928 || iz>=1984 || iy>=1056) return false;
         const int at=(ix-3480)*56+iz-1928;
-        const uint64_t bit=1ULL<<(iy-992);
-        if (columns[0][at]&bit) return (columns[1][at]&bit)!=0;
+        if (iy<992) {
+            const uint64_t bit=1ULL<<(iy-960);
+            if (columns[2][at]&bit) return (columns[2][at]&(bit<<32))!=0;
+        } else {
+            const uint64_t bit=1ULL<<(iy-992);
+            if (columns[0][at]&bit) return (columns[1][at]&bit)!=0;
+        }
         const float next=std::min(ty,std::min(tx,tz));
         if (tx<=next) ix+=sx,tx+=stepX;
         if (tz<=next) iz+=sz,tz+=stepZ;

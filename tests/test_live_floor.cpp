@@ -31,6 +31,14 @@ int main(int argc, char** argv) {
         assert(std::fabs(1003+plane.lift-6*plane.gz-1007.95f)<0.001f);
         assert(std::fabs(plane.lift+18*plane.gz)<0.001f);
     }
+    // Both parts of the floor 3 gallery are hidden, including from
+    // an oblique angle. The adjacent spike chamber and upper floor remain.
+    assert(deck::HiddenRay(3522,977,1969,0,0));
+    assert(deck::HiddenRay(3516,977,1966,0,0));
+    assert(deck::HiddenRay(3522,977,1969,-1,-0.6f));
+    assert(!deck::HiddenRay(3514,977,1959,0,0));
+    assert(!deck::HiddenRay(3516,984,1966,0,0));
+    assert(!live_floor::Excluded(17,3516,981,1966));
     // Floor 5 remains hidden while looking down from floor 6.
     assert(deck::HiddenRay(3517.5f,1003,1943.5f,0,0));
     assert(deck::HiddenRay(3517.5f,996,1943.5f,0,0));

@@ -136,7 +136,7 @@ struct LiveDungeonMesh {
         // The normal edge feather extends six metres around each floor
         // sample. Cut the roof footprint after feathering so nearby
         // rooms cannot paint the roof back over the relief.
-        if (site==17 && cavityCut>992 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
+        if (site==17 && cavityCut>960 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
             const auto eye = [&](int i) { return -(v[i]*v[12]+v[i+1]*v[13]+v[i+2]*v[14]); };
             const float ex=eye(0), ey=eye(4), ez=eye(8);
             const Lean lean=LeanNow();
