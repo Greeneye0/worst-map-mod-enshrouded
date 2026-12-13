@@ -39,7 +39,7 @@ On the right of the world map.
   Click a row to show or hide that type.
 - Ctrl + click a row, custom pin icon or category name to show only that selection. Repeat to
   restore the original filters. Switch directly between selections. Manual changes become the
-  next starting point. Only the selected row or category overrides locks. Ctrl+Z also works. Uses [Keys] RegionOnlyClick.
+  next starting point. Show Only ignores all locks and leaves the padlocks unchanged. Ctrl+Z also works. Uses [Keys] RegionOnlyClick.
 - On the World Map, right-click a point marker row to center and pulse the nearest match.
   Right-click it again within 14 seconds for the next match. Click the pulsing marker for
   Set as Waypoint. Like Find, this can turn on a hidden row. Trees and Ground are area layers.

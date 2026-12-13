@@ -3,24 +3,18 @@
 using namespace map_qol;
 
 int main() {
-    for (int bits = 0; bits < 16; ++bits) {
-        const bool locked = bits & 1, selected = bits & 2, restore = bits & 4, original = bits & 8;
-        const bool result = SoloState(locked, selected, restore, original);
-        if (restore) assert(result == original);
-        else if (selected) assert(result);
-        else if (locked) assert(result == original);
-        else assert(!result);
-    }
-    // Locked Mining with Copper off and Iron on, plus an unlocked marker.
-    auto solo = [](bool copper, bool iron, bool restore = false) {
-        return std::vector<bool>{SoloState(true, copper, restore, false),
-                                 SoloState(true, iron, restore, true),
-                                 SoloState(false, false, restore, true)};
-    };
-    assert((solo(true, false) == std::vector<bool>{true, true, false}));
-    assert((solo(false, true) == std::vector<bool>{false, true, false}));
-    assert((solo(true, true) == std::vector<bool>{true, true, false}));
-    assert((solo(true, false, true) == std::vector<bool>{false, true, true}));
+    // Albaneve, Juniper, chest, quest. Locked rows participate just like all others.
+    using Rows = std::vector<std::pair<int, bool>>;
+    const Rows original{{1, false}, {2, true}, {3, true}, {4, true}};
+    auto target = original;
+    assert(SelectOnly(target, [](size_t, int hash) { return hash == 1; }));
+    assert((target == Rows{{1, true}, {2, false}, {3, false}, {4, false}}));
+    assert(SelectOnly(target, [](size_t i, int) { return i < 2; }));
+    assert((target == Rows{{1, true}, {2, true}, {3, false}, {4, false}}));
+    assert(SelectOnly(target, [](size_t, int hash) { return hash == 3; }));
+    assert((target == Rows{{1, false}, {2, false}, {3, true}, {4, false}}));
+    assert(!SelectOnly(target, [](size_t, int) { return false; }));
+    assert((original == Rows{{1, false}, {2, true}, {3, true}, {4, true}}));
     std::vector<std::string> history;
     for (auto q : {"a","b","c","d","e","f","d",""}) Remember(history, q);
     assert((history == std::vector<std::string>{"d","f","e","c","b"}));

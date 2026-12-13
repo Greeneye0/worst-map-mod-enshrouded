@@ -6,10 +6,17 @@
 #include <vector>
 
 namespace map_qol {
-inline bool SoloState(bool locked, bool selected, bool restore, bool original) {
-    // Use the pre-solo value so switching targets releases a previous lock override.
-    if (restore) return original;
-    return selected || (locked && original);
+// Show Only overrides all locks without changing the locks themselves.
+// Build the entire selection before applying it so an absent target is a no-op.
+template<class States, class Matches>
+bool SelectOnly(States& states, Matches matches) {
+    bool found = false;
+    for (size_t i = 0; i < states.size(); ++i) {
+        auto& [hash, on] = states[i];
+        on = matches(i, hash);
+        found |= on;
+    }
+    return found;
 }
 
 inline void Remember(std::vector<std::string>& recent, const std::string& query) {

@@ -3762,17 +3762,10 @@ void SoloClick(uint8_t* client, uint8_t* mapState, uint8_t cat, uint32_t row) {
     const bool active = !g_solo.applied.states.empty() && now == g_solo.applied;
     const bool restore = active && row == g_solo.row && cat == g_solo.category;
     if (!active) g_solo.original = now;
-    auto target = now;
-    bool selectable = false;
-    for (size_t i = 0; i < target.states.size(); ++i) {
-        auto& [hash, on] = target.states[i];
-        const auto group = SnapshotRowCategory(client, i);
-        const bool selected = row ? RowHashOf(hash) == row : group == cat;
-        const bool locked = IsFilterLocked(hash, group);
-        selectable |= selected;
-        on = map_qol::SoloState(locked, selected, restore, g_solo.original.states[i].second);
-    }
-    if (!restore && !selectable) return;
+    auto target = restore ? g_solo.original : now;
+    if (!restore && !map_qol::SelectOnly(target.states, [&](size_t i, uint32_t hash) {
+            return row ? RowHashOf(hash) == row : SnapshotRowCategory(client, i) == cat;
+        })) return;
     RestoreFilterSnapshot(client, mapState, target);
     if (restore) g_solo = {};
     else {
