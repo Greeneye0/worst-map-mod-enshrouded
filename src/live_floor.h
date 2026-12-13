@@ -210,9 +210,9 @@ inline float WallLimit(int site,float base) {
     if (site!=17) return 0;
     if (base==918) return 925.75f;
     if (base==977) return 986.75f;
-    if (base==993) return 998.75f;
-    if (base==997 || base==1001) return 1006.75f;
-    if (base==1023) return 1028.75f;
+    if (base==993) return 999.95f;
+    if (base==997 || base==1001) return 1007.95f;
+    if (base==1023) return 1029.95f;
     return 0;
 }
 
@@ -222,7 +222,7 @@ struct WallRise { float gx=0,gz=0,lift=0; };
 template<class Grid>
 WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
                       float vx,float vy,float vz) {
-    const float extra=std::min(3.0f,WallLimit(site,grid.lo)-cut);
+    const float extra=WallLimit(site,grid.lo)-cut;
     if (extra<=0 || vy>=-0.35f) return {};
     float nearEdge=1e6f,farEdge=-1e6f;
     for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
@@ -238,7 +238,16 @@ WallRise BoundaryRise(int site,const Grid& grid,float ax,float az,float cut,
     const float margin=std::fabs(vx)+std::fabs(vz);
     nearEdge-=margin;
     farEdge+=margin;
-    const float rise=extra*std::clamp((-vy-0.35f)*2.5f,0.0f,1.0f);
+    // The Spire lava shaft ends at z=1954. The remote west wing extends
+    // another 16 m south and otherwise steals the rise from this wall.
+    // Blend back to the full span as the camera leaves the shaft.
+    if (grid.lo==997 || grid.lo==1001) {
+        const float weight=std::clamp((16-std::hypot(ax-3514,az-1960))/7,0.0f,1.0f)
+                         *std::clamp((-vz-std::fabs(vx))*3,0.0f,1.0f);
+        const float wall=(3514-ax)*vx+(1954-az)*vz+5*std::fabs(vx);
+        farEdge+=weight*(std::clamp(wall,nearEdge,farEdge)-farEdge);
+    }
+    const float rise=extra*std::clamp((-vy-0.35f)*6.0f,0.0f,1.0f);
     // From overhead there is no distinct foreground edge.
     const float slope=rise/std::max(7.0f,farEdge-nearEdge);
     return {vx*slope,vz*slope,rise-farEdge*slope};
