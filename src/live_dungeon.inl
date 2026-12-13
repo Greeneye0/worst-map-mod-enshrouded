@@ -482,7 +482,7 @@ struct LiveDungeonMesh {
             out.Flush();
             DrawSolidRectAbs(out.widget,q.x-r,q.y-r-4,2*r,7,0xff201711u,1);
             DrawSolidRectAbs(out.widget,q.x-r+2,q.y-r-2,2*r-4,3,0xffeedd80u,1);
-            const char* name="Swing hook";
+            const char* name="Hook";
             const float w=umm_lang::TextWidth(name)*1.3f+18;
             const float left=q.x-w/2,top=q.y-r-38;
             if (left>=out.left && left+w<=out.right && top>out.top+180) {
