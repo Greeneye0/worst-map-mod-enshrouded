@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.70
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.71
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -37,11 +37,20 @@ THE MAP KEY & FILTERS PANEL
 On the right of the world map.
 - Every marker type has a row with its icon, how many there are, and an ON/OFF switch.
   Click a row to show or hide that type.
+- Ctrl + click a row, custom pin icon or category name to show only that selection. Repeat to
+  restore the original filters. Switch directly between selections. Manual changes become the
+  next starting point. Only the selected row or category overrides locks. Ctrl+Z also works. Uses [Keys] RegionOnlyClick.
+- On the World Map, right-click a point marker row to center and pulse the nearest match.
+  Right-click it again within 14 seconds for the next match. Click the pulsing marker for
+  Set as Waypoint. Like Find, this can turn on a hidden row. Trees and Ground are area layers.
+- Pause over a row, header or the search box for shortcuts.
 - SHOW ALL / HIDE ALL at the top switch every marker type at once.
 - Search this list, under them: type part of a row's name and only the matching rows show,
   their sections opened (folded or locked ones too). Esc or the x clears it. From 3 letters it
   also finds places by their name (a lore note, a boss, a place, a pin): the row they're in
-  shows with that name after it, even when the row is off. Find (Shift + F) takes you there.
+  shows with that name after it, even when the row is off. Enter opens Find with that search. Ctrl + Enter
+  jumps straight to the nearest top match. Right-click the box to recall your last five submitted
+  Map Key searches in this world session. Short queries and long labels can omit the count.
 - REGIONS, under them (with Settings > Filters > Region Filter on): a row per region in level
   order (Springlands, Revelwood, Blackmire, Nomad Highlands, Kindlewastes, Albaneve Summits,
   Veilwater Basin, Cinder's Cradle), each with its own ON / OFF, in a drawer + / - folds away.
@@ -230,7 +239,7 @@ ignore the keyboard.
   points the way the camera looks instead of the way your character faces. With NORTH UP the
   map stays still and only the arrow turns with the camera.
 - Off the minimap: your waypoint and the quest you track in the Journal show on the minimap's
-  edge, pointing their way, until they come into range (with FACING UP, the N rides the edge too).
+  edge with horizontal distances in m or km, until they come into range (with FACING UP, the N rides the edge too).
 - Time Format: 1:00 PM or 13:00 for the minimap's clock (at first it follows Windows).
 - Minimap Border: ORNATE or THIN (a fine line, so the map takes less room).
 - Minimap Info Bar: off hides the bar under the minimap; the cog moves to the map's
@@ -286,6 +295,9 @@ click a chest to step it: looted, refilled (check mark only), never looted. Ches
 before installing the mod aren't known to it: they show until you open them again or Ctrl +
 left click them. Players who have the mod share their looted chests: open one and it's marked
 on their maps too.
+With looted chests grayed out, hover a marked chest to see the estimated time left (minutes
+and seconds), players nearby, altar protection, or a disabled timer. A player returning to
+the area resets the countdown. Server conditions can change this estimate.
 A looted chest refills by the game's own rule: the world is cut into 256 m squares, and 30
 minutes after every player has left a square's range (258 m from each of its corners) the
 game resets it. Its chests refill and its bosses come back. Chests in a Flame Altar's build
@@ -423,6 +435,14 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.71
+- Ctrl + click a row or category to isolate it, even when locked. Repeat to restore your filters.
+- Right-click a marker row to find the nearest match. Repeat within 14 seconds to cycle through matches.
+- In Map Key search, Enter opens Find, Ctrl + Enter jumps to the nearest result, and right-click recalls recent searches.
+- Hover over Map Key controls for shortcut hints and marked chests for estimated refill times.
+- Off-screen waypoints and tracked quests show their distance on the minimap.
+- Dungeon chests show one check mark. Map pins stay behind the shortcut text when it wraps to three rows.
+
 1.3.70
 - HD Map: when something went wrong while drawing the map, the HD Map could switch itself off
   until the game was restarted, though Settings still showed it on. It now comes back the next

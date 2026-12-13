@@ -1,0 +1,6 @@
+- Ctrl + click a row or category to isolate it, even when locked. Repeat to restore your filters.
+- Right-click a marker row to find the nearest match. Repeat within 14 seconds to cycle through matches.
+- In Map Key search, Enter opens Find, Ctrl + Enter jumps to the nearest result, and right-click recalls recent searches.
+- Hover over Map Key controls for shortcut hints and marked chests for estimated refill times.
+- Off-screen waypoints and tracked quests show their distance on the minimap.
+- Dungeon chests show one check mark. Map pins stay behind the shortcut text when it wraps to three rows.

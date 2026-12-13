@@ -100,4 +100,9 @@ if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_map_qol.cpp /Fo:build\test_map_qol.obj /Fe:bin\test_map_qol.exe
+if errorlevel 1 exit /b 1
+bin\test_map_qol.exe
+if errorlevel 1 exit /b 1
+
 echo Built bin\loader\unlock-map-markers.dll for Greeneye Loader API 2

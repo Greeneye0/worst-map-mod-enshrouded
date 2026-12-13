@@ -855,6 +855,22 @@ const Row kTable[] = {
     {"Shroud on the Map", "Miasma auf der Karte", "Brume sur la carte", "Manto sulla mappa", "Velo en el mapa",
      "Mortalha no mapa", "Mgła na mapie", "Пелена на карте", "Саван на мапі", "Haritada Pus", "マップ上のシュラウド",
      "지도의 어둠의 장막", "地图上的瘴气", "地圖上的瘴氣", "ชราวด์บนแผนที่"},
+    // QSolo
+    {"Show only / restore", "Isolieren / zurück", "Isoler / rétablir", "Isola / ripristina", "Aislar / restaurar", "Isolar / restaurar", "Pokaż tylko / przywróć", "Только это / вернуть", "Лише це / відновити", "Yalnız bunu göster / geri al", "単独表示 / 元に戻す", "단독 표시 / 복원", "仅显示此项 / 恢复", "僅顯示此項 / 還原", "แสดงเฉพาะรายการนี้ / คืนค่า"},
+    // QNearest
+    {"Nearest / next", "Nächster / weiter", "Plus proche / suivant", "Più vicino / successivo", "Más cercano / siguiente", "Mais próximo / próximo", "Najbliższy / następny", "Ближайший / следующий", "Найближчий / наступний", "En yakın / sonraki", "最寄り / 次へ", "가장 가까운 곳 / 다음", "最近 / 下一个", "最近 / 下一個", "ใกล้สุด / ถัดไป"},
+    // QRecent
+    {"Recent searches", "Letzte Suchen", "Recherches récentes", "Ricerche recenti", "Búsquedas recientes", "Buscas recentes", "Ostatnie wyszukiwania", "Недавние запросы", "Недавні запити", "Son aramalar", "検索履歴", "최근 검색", "最近搜索", "最近搜尋", "การค้นหาล่าสุด"},
+    // QRefill
+    {"Refill", "Nachfüllung", "Retour", "Ritorno", "Reposición", "Reposição", "Odnowienie", "Обновление", "Оновлення", "Yenilenme", "補充", "재생성", "刷新", "重生", "เติมใหม่"},
+    // QDisabled
+    {"Timer off", "Timer aus", "Minuteur inactif", "Timer spento", "Temporizador desactivado", "Temporizador desligado", "Zegar wyłączony", "Таймер отключён", "Таймер вимкнено", "Sayaç kapalı", "タイマー無効", "타이머 꺼짐", "计时已关闭", "計時已關閉", "ปิดตัวจับเวลา"},
+    // QProtected
+    {"Altar zone", "Altarbereich", "Zone d’autel", "Zona altare", "Zona de altar", "Área de altar", "Strefa ołtarza", "Зона алтаря", "Зона вівтаря", "Sunak alanı", "祭壇の範囲内", "제단 구역", "祭坛范围内", "祭壇範圍內", "เขตแท่นบูชา"},
+    // QNearby
+    {"Players nearby", "Spieler in der Nähe", "Joueurs proches", "Giocatori vicini", "Jugadores cerca", "Jogadores próximos", "Gracze w pobliżu", "Игроки рядом", "Гравці поруч", "Yakında oyuncu var", "付近にプレイヤー", "근처에 플레이어 있음", "附近有玩家", "附近有玩家", "มีผู้เล่นใกล้เคียง"},
+    // QReady
+    {"Available again", "Wieder verfügbar", "De nouveau disponible", "Di nuovo disponibile", "Disponible de nuevo", "Disponível de novo", "Znów dostępne", "Снова доступно", "Знову доступно", "Yine mevcut", "再取得可能", "다시 획득 가능", "可再次获取", "可再次取得", "เก็บได้อีกครั้ง"},
 };
 // clang-format on
 

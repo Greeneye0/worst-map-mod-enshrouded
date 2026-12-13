@@ -16,6 +16,7 @@
 #include <mmsystem.h>
 
 #include <algorithm>
+#include "map_qol.h"
 #include <array>
 #include <deque>
 #include <utility>
@@ -568,6 +569,7 @@ struct ChestLootState {
     bool looted;
     double elapsedOutOfBuildZoneSec;
     bool everLooted; // looted at least once in this world: keeps its check mark after it refills
+    bool protectedZone = false, nearby = false;
 };
 ChestLootState g_chestLootStates[kTotalChestCount]{};
 bool g_chestLootDirty = false;
@@ -3746,6 +3748,40 @@ uint8_t SnapshotRowCategory(uint8_t* client, size_t i) {
     return FilterCategory(entries[i - 6 - kOreCount]);
 }
 
+// A second click restores the original selection, including after switching solo targets.
+// A manual edit becomes the new baseline. The normal snapshot history handles undo/redo.
+std::vector<std::string> g_recentMapQueries;
+struct SoloFilter {
+    FilterSnapshot original, applied;
+    uint32_t row = 0;
+    uint8_t category = 0;
+} g_solo;
+
+void SoloClick(uint8_t* client, uint8_t* mapState, uint8_t cat, uint32_t row) {
+    const auto now = TakeFilterSnapshot(client);
+    const bool active = !g_solo.applied.states.empty() && now == g_solo.applied;
+    const bool restore = active && row == g_solo.row && cat == g_solo.category;
+    if (!active) g_solo.original = now;
+    auto target = now;
+    bool selectable = false;
+    for (size_t i = 0; i < target.states.size(); ++i) {
+        auto& [hash, on] = target.states[i];
+        const auto group = SnapshotRowCategory(client, i);
+        const bool selected = row ? RowHashOf(hash) == row : group == cat;
+        const bool locked = IsFilterLocked(hash, group);
+        selectable |= selected;
+        on = map_qol::SoloState(locked, selected, restore, g_solo.original.states[i].second);
+    }
+    if (!restore && !selectable) return;
+    RestoreFilterSnapshot(client, mapState, target);
+    if (restore) g_solo = {};
+    else {
+        g_solo.applied = TakeFilterSnapshot(client);
+        g_solo.row = row;
+        g_solo.category = cat;
+    }
+}
+
 // The built-in defaults. Every one keeps other players, Town Portals, custom pins and the main quest on.
 bool DefaultPresetOn(int p, uint32_t hash, uint8_t cat) {
     auto ore = [](size_t o) { return kOreTypeHashBase + static_cast<uint32_t>(o); };
@@ -4707,6 +4743,8 @@ void ResetLootWorld(const char* why) {
     if (!g_lootSection.empty()) SaveLootedChests();
     if (g_log && !g_lootSection.empty()) g_log("Looted chests: left world %s (%s)", g_lootSection.c_str(), why);
     g_lootSection.clear();
+    g_solo = {};
+    g_recentMapQueries.clear();
     g_lootAltars.clear();
     g_lootJoinDaySec = g_lootDaySec = -1.0;
     ResetBuiltWater();
@@ -5030,7 +5068,10 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
         }
         for (size_t c = 0; c < kTotalChestCount; ++c) {
             if (!g_chestLootStates[c].looted) continue;
-            if (IsChestInBuildZone(c, zones, numZones) || playerNear(c)) {
+            auto& status = g_chestLootStates[c];
+            status.protectedZone = IsChestInBuildZone(c, zones, numZones);
+            status.nearby = !status.protectedZone && playerNear(c);
+            if (status.protectedZone || status.nearby) {
                 g_chestLootStates[c].elapsedOutOfBuildZoneSec = 0.0;
             } else {
                 g_chestLootStates[c].elapsedOutOfBuildZoneSec += dtSec;
@@ -7284,7 +7325,12 @@ int ComputeNameMatchTier(const std::string& queryLower, const std::string& title
     return match::WordsRank(titleLower, typeLower, match::Words(queryLower));
 }
 
-void RebuildFindResults(uint8_t* client, uint8_t* mapState);
+struct PortalHit { float x, z; std::string name; };
+std::vector<PortalHit> ActivePortals();
+bool KnowledgeGrayed(size_t d);
+void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow = 0, bool quick = false);
+size_t g_keyMatchCount = 0;
+bool g_waitSearchEnter = false;
 
 // The Map Key search's places: Find's own scan (every marker, chest, resource, lore note and boss, by its name; rows
 // switched off too) for the text typed, once each time it changes. 3 letters at least, so a letter or two doesn't
@@ -7293,10 +7339,13 @@ void KeySearchPlaces(uint8_t* client, uint8_t* mapState) {
     static std::string s_for;
     static int s_lang = -1;
     const int lang = static_cast<int>(umm_lang::Current());
-    if (!client || (s_for == g_keySearch && s_lang == lang)) return;
+    static std::string world;
+    if (!client || (s_for == g_keySearch && s_lang == lang && world == g_lootSection)) return;
+    world = g_lootSection;
     s_for = g_keySearch;
     s_lang = lang;
     g_keySearchPlaces.clear();
+    g_keyMatchCount = 0;
     ++g_keySearchPlacesVersion;
     std::string q = g_keySearch;
     while (!q.empty() && q.front() == ' ') q.erase(q.begin());
@@ -7306,6 +7355,7 @@ void KeySearchPlaces(uint8_t* client, uint8_t* mapState) {
     const bool respect = g_findRespectFilters;
     const int selected = g_findSelectedIndex, hovered = g_findHoveredIndex, scroll = g_findScrollOffset;
     const int filteredOut = g_findFilteredOutCount;
+    const int exactHidden = g_findExactHidden;
     std::vector<FindPlaceEntry> places;
     std::vector<FindDisplayRow> rows;
     places.swap(g_findMatchedPlaces);
@@ -7313,6 +7363,7 @@ void KeySearchPlaces(uint8_t* client, uint8_t* mapState) {
     g_findQuery = q;
     g_findRespectFilters = false;
     RebuildFindResults(client, mapState);
+    g_keyMatchCount = g_findMatchedPlaces.size();
     const std::string queryLower = ToLowerAscii(q);
     std::vector<const FindPlaceEntry*> named;
     for (const FindPlaceEntry& e : g_findMatchedPlaces) {
@@ -7336,9 +7387,10 @@ void KeySearchPlaces(uint8_t* client, uint8_t* mapState) {
     g_findHoveredIndex = hovered;
     g_findScrollOffset = scroll;
     g_findFilteredOutCount = filteredOut;
+    g_findExactHidden = exactHidden;
 }
 
-void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
+void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow, bool quick) {
     g_findMatchedPlaces.clear();
     g_findDisplayRows.clear();
     g_findFilteredOutCount = 0;
@@ -7354,7 +7406,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     std::string queryTrim = g_findQuery;
     while (!queryTrim.empty() && queryTrim.front() == ' ') queryTrim.erase(queryTrim.begin());
     while (!queryTrim.empty() && queryTrim.back() == ' ') queryTrim.pop_back();
-    if (queryTrim.empty()) {
+    if (!nearestRow && queryTrim.empty()) {
         g_findSelectedIndex = -1;
         g_findHoveredIndex = -1;
         g_findScrollOffset = 0;
@@ -7373,10 +7425,10 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         if (const char* english = GetEnglishTypeLabelForHash(filterHash)) {
             if (umm_lang::Current() != umm_lang::Lang::English) typeLower += " | " + ToLowerAscii(english);
         }
-        int tier = ComputeNameMatchTier(queryLower, titleLower, typeLower);
+        int tier = nearestRow ? 0 : ComputeNameMatchTier(queryLower, titleLower, typeLower);
         // a place's unread rumor, the line on its card ("Clothes - Revelwood: Efflorescent Hope Set" at the Sunken
         // Ancient City): found by it too, the line shown with the name (the user, 2026-11-14)
-        if (!rumorLine.empty()) {
+        if (!nearestRow && !rumorLine.empty()) {
             const int rumorTier = ComputeNameMatchTier(queryLower, ToLowerAscii(rumorLine), std::string());
             if (rumorTier >= 0 && (tier < 0 || rumorTier < tier)) {
                 tier = rumorTier;
@@ -7389,7 +7441,14 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
             return;
         }
 
-        if (!isFilterOn && g_findRespectFilters && !listAlways) {
+        if (quick) {
+            if (nearestRow && (listAlways || (filterHash != nearestRow && RowHashOf(filterHash) != nearestRow))) return;
+            if (!(wx >= 0 && wz >= 0 && wx <= 20000 && wz <= 20000) || RegionHidesAt(wx, wz)) return;
+            if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, static_cast<int32_t>(wx), static_cast<int32_t>(wz))) return;
+            if (candDeposit >= 0 && KnowledgeGrayed(candDeposit)) return;
+            if (candChest >= 0 && IsChestCurrentlyCleared(candChest)) return;
+        }
+        if (!quick && !isFilterOn && g_findRespectFilters && !listAlways) {
             ++g_findFilteredOutCount;
             return;
         }
@@ -7440,6 +7499,9 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
                                       ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
                                       : NormalizeFilterTypeHash(origHash);
             if (filterHash == 0u || GameNeverShowsPlace(savedId08)) continue;
+            if (nearestRow && RowHashOf(filterHash) != nearestRow) continue;
+            if (quick && g_hideCompletedPlaces && !IsWaypointMarker(m) &&
+                (m[0x34] == 3 || IsVisitedSanctumMarker(m, origHash) || HandDoneHidden(m, origHash))) continue;
             if (origHash == 0x454e24f2u && !IsActiveQuestArea(savedId08, m[0x35])) continue; // its quest is done
             bool isFilterOn = IsFilterEnabled(filterEntries, filterCount, filterHash);
             if (!isFilterOn && origHash != 0xafce0c5fu) {
@@ -7449,6 +7511,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
                 }
             }
             if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsMarkerShownForExploredPins(client, m, origHash)) {
+                if (quick) continue;
                 isFilterOn = false;
             }
             const char* typeLabel = GetTypeLabelForHash(filterHash);
@@ -7507,6 +7570,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         if (IsClam(c) || IsChestCurrentlyCleared(c)) continue; // (clams: the Pearl spots, below)
         const ChestSpawn& sp = kChestSpawns[c];
         uint32_t chestHash = ChestTypeHash(c);
+        if (nearestRow && chestHash != nearestRow) continue;
         bool isFilterOn = ChestRowEnabled(c);
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, sp.px1, sp.pz1)) {
             isFilterOn = false;
@@ -7526,6 +7590,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
     // 2b. Ore deposits (Mining), from the voxel world data
     for (size_t d = 0; d < kOreDepositCount; ++d) {
         const OreDeposit& dep = kOreDeposits[d];
+        if (nearestRow && OreHash(dep.ore) != nearestRow) continue;
         bool isFilterOn = g_oreEnabled[dep.ore];
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) {
             isFilterOn = false;
@@ -7601,14 +7666,33 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState) {
         }
     }
 
-    // Sort: 1. Name match tier ascending, 2. Distance ascending, 3. Title alphabetical
+    if (nearestRow == kTownPortalTypeHash) {
+        const char* label = umm_lang::T(umm_lang::Str::TownPortals);
+        for (const auto& hit : ActivePortals())
+            processCandidate(hit.x, hit.z, nearestRow, nearestRow, g_townPortalsEnabled, false,
+                             hit.name.empty() ? label : hit.name, label);
+    }
+    // Strict order for cycling: match quality, distance, position, title.
     std::sort(g_findMatchedPlaces.begin(), g_findMatchedPlaces.end(),
               [](const FindPlaceEntry& a, const FindPlaceEntry& b) {
                   if (a.matchTier != b.matchTier) return a.matchTier < b.matchTier;
-                  if (std::fabs(a.distMeters - b.distMeters) > 1.0f) return a.distMeters < b.distMeters;
+                  if (a.distMeters != b.distMeters) return a.distMeters < b.distMeters;
+                  if (a.wx != b.wx) return a.wx < b.wx;
+                  if (a.wz != b.wz) return a.wz < b.wz;
                   return a.title < b.title;
               });
 
+    if (quick) {
+        // Paired native markers may resolve to one location. Don't stop there twice.
+        if (nearestRow) {
+            auto sameSpot = [](const FindPlaceEntry& a, const FindPlaceEntry& b) {
+                return a.wx == b.wx && a.wz == b.wz && a.chest == b.chest && a.deposit == b.deposit;
+            };
+            auto& hits = g_findMatchedPlaces;
+            hits.erase(std::unique(hits.begin(), hits.end(), sameSpot), hits.end());
+        }
+        return;
+    }
     // Build display rows for native FindDialog (strictly single-line so row highlight & hit-testing never drift!):
     constexpr size_t kMaxSingleLineChars = 46;
 
@@ -8540,6 +8624,31 @@ int DrawTreeAreasOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState
     return drawn;
 }
 
+// Explicit row searches use the row identity, never a localized substring.
+void QuickLocate(uint8_t* client, uint8_t* mapState, uint32_t row, const std::string& query) {
+    static uint32_t lastRow = 0;
+    static size_t cursor = 0;
+    static uint64_t lastTick = 0;
+    static std::string lastWorld;
+    g_findQuery = query;
+    RebuildFindResults(client, mapState, row, true);
+    const auto now = GetTickCount64();
+    const size_t count = g_findMatchedPlaces.size();
+    cursor = map_qol::Next(row && row == lastRow && lastWorld == g_lootSection && now - lastTick < 14000, cursor, count);
+    lastRow = count ? row : 0;
+    lastWorld = g_lootSection;
+    lastTick = now;
+    if (!count) {
+        ShowMapNotice(umm_lang::FormatMatches(0));
+        return;
+    }
+    const auto& hit = g_findMatchedPlaces[cursor];
+    FocusMapOnWorldPositions(client, mapState, {cursor});
+    std::string line = hit.title + "  " + map_qol::Distance(hit.distMeters);
+    if (row && count > 1) line += "  (" + std::to_string(cursor + 1) + "/" + std::to_string(count) + ")";
+    ShowMapNotice(line);
+}
+
 #include "knowledge.inl"
 #include "creature_live.inl"
 namespace halls {
@@ -8669,6 +8778,8 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
 // A check mark on each gold and silver chest looted here once that has refilled since: the looted ones carry the
 // game's own (completed state), these keep theirs at the same corner of the icon.
 void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState) {
+    // Dungeon maps draw the check with the chest itself, including silver and gold.
+    if (halls::MapActive()) return;
     if (!widgetRaw || !client || !mapState || (!g_goldChestEnabled && !g_silverChestEnabled) || (!ChestsOnThisMap() && g_findPickedChests.empty())) return; // wood: its own
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
@@ -8825,8 +8936,22 @@ struct PendingTitle {
     float x, y;
     std::string name;
     int kind; // 0 the mod's own icon, 1 a game marker's title, 2 a quest pin's (its card covered)
+    size_t chest = kTotalChestCount;
 };
 std::vector<PendingTitle> g_pendingTitles;
+std::string ChestStatus(size_t index) {
+    if (index >= kTotalChestCount) return {};
+    const auto& st = g_chestLootStates[index];
+    if (!st.looted && !st.everLooted) return {};
+    using S = umm_lang::Str;
+    if (!st.looted) return umm_lang::T(S::QReady);
+    if (g_chestsStayLooted) return umm_lang::T(S::QDisabled);
+    if (st.protectedZone) return umm_lang::T(S::QProtected);
+    if (st.nearby) return umm_lang::T(S::QNearby);
+    return std::string(umm_lang::T(S::QRefill)) + " ~" +
+        map_qol::Countdown(g_chestRespawnMinutes * 60.0 - st.elapsedOutOfBuildZoneSec);
+}
+
 void DrawMapHoverTitleNow(float x, float y, const char* name, float minText = 0.0f);
 // The mod's icon under the cursor: its centre on the screen (its hover passes note it) and its name, for its click menu
 struct ModHoverIcon {
@@ -8880,6 +9005,12 @@ void DrawMapHoverTitle(float x, float y, const char* name, bool gameTitle) {
     const int kind = !gameTitle ? 0 : name == g_questTitle ? 2 : 1;
     if (g_pendingTitles.size() < 4) g_pendingTitles.push_back({x, y, name, kind});
 }
+void DrawChestHover(float x, float y, size_t index, const char* name, bool game = false) {
+    const size_t before = g_pendingTitles.size();
+    DrawMapHoverTitle(x, y, name, game);
+    if (before < g_pendingTitles.size()) g_pendingTitles.back().chest = index;
+}
+
 // A quest's card is up (the cursor anywhere in its search circle) and the mod's icon is under the cursor too (a
 // collectible inside the circle, 2026-11-12): the icon's name (its title only gets here while the cursor is on it), put
 // where the game's card is and at least as wide, so the card's plain text stays covered
@@ -8899,14 +9030,25 @@ void FlushMapHoverTitles() {
         g_log("Map: hover names:%s; on game icon %d", w.c_str(), GameIconUnderCursor());
     }
 #endif
+    auto render = [](float x, float y, const PendingTitle& title, float minimum = 0.0f) {
+        DrawMapHoverTitleNow(x, y, title.name.c_str(), minimum);
+        const auto status = ChestStatus(title.chest);
+        if (status.empty()) return;
+        const float top = y + (title.chest >= kEndChestFirst ? 49.0f : 23.0f);
+        const float width = umm_lang::TextWidth(status.c_str()) * 1.55f + 20;
+        DrawLabelAbs(x + 1, top + 1, width, 26, status.c_str(), 0xff000000u, 0.8f,
+                     TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+        DrawLabelAbs(x, top, width, 26, status.c_str(), 0xffa4dfffu, 1.0f,
+                     TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+    };
     if (quest && mine) { // the mod's icon is under the cursor: its name, over the quest's card
-        DrawMapHoverTitleNow(quest->x, quest->y, mine->name.c_str(), umm_lang::TextWidth(quest->name.c_str()));
+        render(quest->x, quest->y, *mine, umm_lang::TextWidth(quest->name.c_str()));
     } else if (mine) {
         // A mod icon on a game marker, both under the cursor: the mod icon's name alone (drawn on top, the smaller
         // target); both were written over each other, "Ancient Spire" through the icon's (2026-11-16)
-        DrawMapHoverTitleNow(mine->x, mine->y, mine->name.c_str());
+        render(mine->x, mine->y, *mine);
     } else {
-        for (const PendingTitle& t : g_pendingTitles) DrawMapHoverTitleNow(t.x, t.y, t.name.c_str());
+        for (const PendingTitle& t : g_pendingTitles) render(t.x, t.y, t);
     }
     g_pendingTitles.clear();
 }
@@ -8955,7 +9097,7 @@ void DrawSpoilsHover(size_t c, float x, float y) {
     const size_t e = c - kEndChestFirst;
     if (e >= sizeof(kEndChestKind)) return;
     static const Str kName[4] = {Str::WoodSarcophagus, Str::RangerChest, Str::MageChest, Str::WarriorChest};
-    DrawMapHoverTitle(x, y, umm_lang::T(kName[kEndChestKind[e]]));
+    DrawChestHover(x, y, c, umm_lang::T(kName[kEndChestKind[e]]));
     const ChestSpawn& sp = kChestSpawns[c];
     const float wx = sp.px1 + sp.px0 / 65536.0f, wz = sp.pz1 + sp.pz0 / 65536.0f;
     static const uint32_t kEctoplasmName[6] = {2943239867u, 2943239867u, 1035568991u, 583593149u, 1647084269u, 2309456180u};
@@ -9846,12 +9988,21 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
             DrawSpoilsHover(hovered, hoveredSx + half + 10.0f, hoveredSy);
         } else {
             const UiText& title = GetChestSubtypeTitle(kChestSpawns[hovered].subtype);
-            DrawMapHoverTitle(hoveredSx + half + 10.0f, hoveredSy, title.utf8);
+            DrawChestHover(hoveredSx + half + 10.0f, hoveredSy, hovered, title.utf8);
         }
     }
 }
 
 #include "town_portals.inl"
+std::vector<PortalHit> ActivePortals() {
+    TownPortalMarker markers[16]{};
+    const size_t n = ReadTownPortals(markers);
+    std::vector<PortalHit> hits;
+    for (size_t i = 0; i < n; ++i)
+        if (!markers[i].forming) hits.push_back({markers[i].x, markers[i].z, markers[i].ownerName});
+    return hits;
+}
+
 #include "find_pins.inl"
 
 // What a marker row is called in the panel. Rows whose game name is exactly the row's meaning use
@@ -11876,6 +12027,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         g_findDialogOpen = true;
         g_findInputReady = false;
         g_findQuery.clear();
+        g_waitSearchEnter = false;
         g_findMatchedPlaces.clear();
         g_findDisplayRows.clear();
         g_findFilteredOutCount = 0;
@@ -12155,8 +12307,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
 #endif
             }
         }
-        // The key hints' strip at the bottom: no mod icon over it (the layers' images below are drawn another way)
-        g_hintStrip = {true, rootRect[0], rootRect[1] + rootH - 92.0f, rootRect[0] + rootW, rootRect[1] + rootH};
+        // The native hints wrap to three rows with the map shortcuts. Route pins behind
+        // the full strip, including Mark / Unmark on the upper row.
+        g_hintStrip = {true, rootRect[0], rootRect[1] + rootH - 150.0f, rootRect[0] + rootW, rootRect[1] + rootH};
         UMM_FN_LAP(PerfMapPrep);
         SetLocatorExclusions(client, mapState);
         UMM_FN_LAP(PerfMapLocators);
@@ -12394,8 +12547,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // icon's name beside it (izisot, rakeri1, 1.3.51)
         if (g_hoveredGameMarker && GameTitleReplaced(g_hoveredGameMarker) && !ModHoverTitleShowing() &&
             GameIconUnderCursor() && !HoveredMarkerFilteredOut(g_hoveredGameMarker) && GetTickCount64() - g_hoverTitleTick < 150ULL &&
-            g_hoverTitleText[0])
-            DrawMapHoverTitle(g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, g_hoveredIcon[1], g_hoverTitleText, true); // (past the icon as the game's: its visible half and a gap)
+            g_hoverTitleText[0]) {
+            const auto uid = *reinterpret_cast<const uint32_t*>(g_hoveredGameMarker);
+            const size_t chest = (uid & 0xffff0000u) == kChestMarkerUidPrefix ? (uid & 0xffffu) - 1u : kTotalChestCount;
+            DrawChestHover(g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, g_hoveredIcon[1],
+                           chest, g_hoverTitleText, true);
+        }
         g_hintStrip.active = false;
         for (DrawExclusion& e : g_locators) e.active = false;
         g_legendBox.active = false;
@@ -13001,6 +13158,29 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 // The tooltip strip drawn over the list this frame (Show All / Hide All, or a hovered padlock)
                 const char* hintText = nullptr;
                 float hintY = 0.0f;
+                static bool s_rightWas = false;
+                const bool rightClick = rightDown && !s_rightWas && !g_findDialogOpen;
+                s_rightWas = rightDown;
+                const bool isolate = inp::KeysHeld(g_keys.regionClick, KeyIsDown);
+                std::string shortcut;
+                auto shortcutHint = [&](uint64_t id, float y, bool nearest, bool search = false) {
+                    static uint64_t lastId = 0, since = 0, seen = 0;
+                    const auto tick = GetTickCount64();
+                    if (id != lastId || tick - seen > 100 || leftDown || rightDown) since = tick;
+                    lastId = id;
+                    seen = tick;
+                    if (tick - since < 700 || g_findDialogOpen || g_padKeyFocus || g_keySearchFocused) return;
+                    using S = umm_lang::Str;
+                    if (search) {
+                        shortcut = std::string("Enter  -  ") + umm_lang::T(S::Find) + "\nCtrl+Enter  -  " +
+                            umm_lang::T(S::QNearest) + "\nMouse2  -  " + umm_lang::T(S::QRecent);
+                    } else {
+                        shortcut = CurrentKeyText(g_keys.regionClick) + "+Mouse1  -  " + umm_lang::T(S::QSolo);
+                        if (nearest && findHere) shortcut += std::string("\nMouse2  -  ") + umm_lang::T(S::QNearest);
+                    }
+                    hintText = shortcut.c_str();
+                    hintY = y + 4.0f;
+                };
                 // SHOW ALL / HIDE ALL
                 {
                     const float btnY = kTitleBarH + 4.0f, btnH = kPresetRowY - 4.0f;
@@ -13062,9 +13242,6 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     const float slotW = 26.0f, gap = 4.0f;
                     const float nameX = panelX + 8.0f + kPresetCount * (slotW + gap) + 2.0f;
                     const float nameW = panelX + kPanelW - 8.0f - nameX;
-                    static bool s_rightWas = false;
-                    const bool rightClick = rightDown && !s_rightWas;
-                    s_rightWas = rightDown;
                     const bool ctrl = inp::KeysHeld(g_keys.chestClick, KeyIsDown);
                     auto endRename = [&](bool keep) {
                         if (g_presetRename < 0) return;
@@ -13269,6 +13446,16 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     const float bw = kPanelW - 16.0f, bh = kSearchRowH - 4.0f;
                     const bool hovBox = !g_findDialogOpen && isHovered(bx, by, bw, bh);
                     const bool hovClear = KeySearching() && !g_findDialogOpen && isHovered(bx + bw - bh, by, bh, bh);
+                    if (hovBox && !hovClear && findHere) {
+                        shortcutHint(0x200000000ULL, by + bh, false, true);
+                        if (rightClick && !g_recentMapQueries.empty() && g_presetRename < 0) {
+                            auto it = std::find(g_recentMapQueries.begin(), g_recentMapQueries.end(), g_keySearch);
+                            if (it == g_recentMapQueries.end() || ++it == g_recentMapQueries.end()) it = g_recentMapQueries.begin();
+                            g_keySearch = *it;
+                            g_mapKeyScroll = 0;
+                            g_keySearchFocused = true;
+                        }
+                    }
                     if (clicked && g_presetRename < 0) { // (a preset's name being typed has the focus)
                         if (hovClear) {
                             g_keySearch.clear();
@@ -13317,9 +13504,23 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                 g_findClosingFrames = std::max(g_findClosingFrames, 15);
                                 break;
                             }
-                            if (ch == 0x0d) { // Enter: keep and leave
+                            if (ch == 0x0d || ch == 0x0a) { // Ctrl+Enter can arrive as LF.
                                 flush();
                                 g_keySearchFocused = false;
+                                if (findHere && g_keySearch.find_first_not_of(' ') != std::string::npos) {
+                                    map_qol::Remember(g_recentMapQueries, g_keySearch);
+                                    if (ch == 0x0a || KeyIsDown(VK_CONTROL)) {
+                                        QuickLocate(client, mapState, 0, g_keySearch);
+                                    } else {
+                                        ClearTextInputFlag();
+                                        openFindDialog();
+                                        if (g_findDialogOpen && g_mapFindDialog) {
+                                            g_waitSearchEnter = true;
+                                            g_findInputReady = true;
+                                            SetNativeFindTextFieldValue(g_mapFindDialog, g_keySearch);
+                                        }
+                                    }
+                                }
                                 break;
                             }
                             if (ch == 0x08 || ch == 0x7f) { // Backspace, Ctrl+Backspace (the whole word)
@@ -13351,7 +13552,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     // The caret is an "_" after the text, so it sits where the text ends whatever the font (the game's text drops "|")
                     const bool caretOn = ownFocus && (now / 530) % 2 == 0;
                     if (KeySearching() || caretOn) {
-                        const std::string shown = g_keySearch + (caretOn ? "_" : "");
+                        std::string shown = g_keySearch + (caretOn ? "_" : "");
+                        if (g_keySearch.size() >= 3 && findHere) {
+                            const auto counted = shown + "  (" + std::to_string(g_keyMatchCount) + ")";
+                            if (umm_lang::TextWidth(counted.c_str()) * kFilterRowFontScale * 1.15f < tw) shown = counted;
+                        }
                         DrawLabelAbs(tx, by, tw, bh, shown.c_str(), kActiveText, 1.0f, TextAlignH::Left,
                                      TextAlignV::Center, nullptr, kFilterRowFontScale);
                     }
@@ -13434,7 +13639,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             hintText = umm_lang::T(umm_lang::Str::LockExempt);
                             hintY = py + curY + kCatRowH + 4.0f;
                         }
-                        if (clicked && hovCatLock) {
+                        if (hovCatToggle) shortcutHint(0x100000000ULL + c, py + curY + kCatRowH, false);
+                        if (clicked && hovCatToggle && isolate) {
+                            SoloClick(client, mapState, grp.category, 0);
+                            catPressed = -1;
+                        } else if (clicked && hovCatLock) {
                             ToggleCategoryLock(grp.category);
                         } else if (clicked && hovCatCollapse && !KeySearching()) {
                             g_categoryCollapsed[c] = !g_categoryCollapsed[c];
@@ -13476,7 +13685,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                         py + curY + (slotH - 18.0f) * 0.5f, 18.0f, 18.0f,
                                         pinOn ? 0xffffffffu : 0xff666666u, pinOn ? 1.0f : 0.38f, pinOn ? 1.15f : 0.7f);
                                 }
-                                if (clicked && hovPin) {
+                                if (hovPin) shortcutHint(pinHash, py + curY + slotH, true);
+                                if (rightClick && hovPin && findHere) QuickLocate(client, mapState, pinHash, "");
+                                else if (clicked && hovPin && isolate) SoloClick(client, mapState, grp.category, pinHash);
+                                else if (clicked && hovPin) {
                                     SetSingleFilterState(client, mapState, pinHash, !pinOn);
                                 }
                             }
@@ -13625,7 +13837,13 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                 hintY = py + curY + kItemRowH + 4.0f;
                                 if (hintY + 36.0f > panelY + contentBottom) hintY = py + curY - 36.0f;
                             }
-                            if (clicked && hovRowLock) {
+                            const bool pointRow = grp.category != kTreesCategory && grp.category != kGroundCategory;
+                            if (hovRow && !hovRowLock) shortcutHint(rowSpec.typeHash, py + curY + kItemRowH, pointRow);
+                            if (rightClick && pointRow && hovRow && !hovRowLock && findHere) {
+                                QuickLocate(client, mapState, rowSpec.typeHash, "");
+                            } else if (clicked && hovRow && !hovRowLock && isolate) {
+                                SoloClick(client, mapState, grp.category, rowSpec.typeHash);
+                            } else if (clicked && hovRowLock) {
                                 ToggleRowLock(rowSpec.typeHash);
                             } else if (clicked && hovRow) {
                                 bool nextState = !rowOn;
@@ -13726,7 +13944,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         if (!nl) break;
                         s = nl + 1;
                     }
-                    const float holdHintY = hintY;
+                    float holdHintY = hintY;
                     constexpr float kLineH = 26.0f;
                     const float hintX = panelX + 8.0f, hintW = kPanelW - 16.0f;
                     // A line too long even at 0.8 is wrapped at its spaces (the presets' Ctrl + click line ran out of
@@ -13758,6 +13976,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         lines.swap(wrapped);
                     }
                     const float kHintH = 32.0f + kLineH * static_cast<float>(lines.size() - 1);
+                    if (!shortcut.empty() && holdHintY + kHintH > panelY + contentBottom)
+                        holdHintY = std::max(panelY, holdHintY - kHintH - 36.0f);
                     DrawAssetRectAbs(anchor.raw, kSoftGlowPrimitive, hintX - 16.0f, holdHintY - 10.0f, hintW + 32.0f,
                         kHintH + 26.0f, 0xff000000u, 0.8f);
                     DrawFramedBoxAbs(anchor.raw, hintX, holdHintY, hintW, kHintH, kPanelFill, 1.0f, kGold, 0.95f, 5.0f);
@@ -14065,7 +14285,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 confirmFindSelection();
             }
 
-            if (g_findDialogOpen && (findEdge(g_keys.findConfirm, 8) || dlgResult == 2)) {
+            const bool confirm = findEdge(g_keys.findConfirm, 8) || dlgResult == 2;
+            if (g_waitSearchEnter) g_waitSearchEnter = KeyIsDown(VK_RETURN);
+            else if (g_findDialogOpen && confirm) {
                 confirmFindSelection();
             }
 
@@ -15683,7 +15905,7 @@ void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool hav
         g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = hover.x, g_modHoverIcon.wz = hover.z;
         NoteModHoverPosition(hover.x, hover.y, hover.z);
         g_modHoverIcon.keepOff = hover.chest < kTotalChestCount || hover.beacon; // a chest or beacon: Embervale Teleport lands beside it
-        DrawMapHoverTitle(hover.sx + 24.0f, hover.sy, hover.name.c_str());
+        DrawChestHover(hover.sx + 24.0f, hover.sy, hover.chest, hover.name.c_str());
         // Ctrl + click on a chest: looted / not looted
         if (clicked && hover.chest < kTotalChestCount && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
             halls::spin::g_ownQuery = true;
@@ -17872,6 +18094,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         // asked with the N, 2026-11-16)
         static bool s_wpOnEdge = false;
         static float s_wpEdge[3] = {};
+        float wpMeters = 0, questMeters = 0;
         s_wpOnEdge = false;
         if (auto* g = static_cast<uint8_t*>(GetUiG())) {
             uint8_t* d0 = *reinterpret_cast<uint8_t**>(g + 0xd0);
@@ -17896,6 +18119,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         const float ex = vw * 0.5f, ey = vh * 0.5f;
                         const float t = std::min(ex / std::max(1e-3f, std::fabs(px)), ey / std::max(1e-3f, std::fabs(py)));
                         s_wpOnEdge = true;
+                        wpMeters = std::hypot(wx - playerX, wz - playerZ);
                         s_wpEdge[0] = vcx + px * t, s_wpEdge[1] = vcy + py * t, s_wpEdge[2] = wSz * 0.85f;
                     }
                 }
@@ -17970,6 +18194,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         const float ex = vw * 0.5f, ey = vh * 0.5f;
                         const float t = std::min(ex / std::max(1e-3f, std::fabs(bdx)), ey / std::max(1e-3f, std::fabs(bdz)));
                         s_qOnEdge = true;
+                        questMeters = std::sqrt(best);
                         s_qEdge[0] = vcx + bdx * t, s_qEdge[1] = vcy + bdz * t, s_qEdge[2] = 22.0f * btnScale;
                         s_qIcon = type + 0x1c;
                     }
@@ -18035,6 +18260,28 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 DrawLabelAbs(frameCx - 15.0f, compassCy - 10.0f, 30.0f, 20.0f, umm_lang::T(umm_lang::Str::CompassN),
                              0xFF9AD3E9u, 0.98f, TextAlignH::Center, TextAlignV::Center);
         }
+        // Keep distances inside the frame. When destinations share a bearing, offset
+        // the quest along the edge and stack the labels inward.
+        if (s_wpOnEdge && s_qOnEdge)
+            map_qol::Separate(s_wpEdge, s_qEdge, vcx, vcy, vw, vh, btnScale);
+        float chipX = -1e6f, chipY = -1e6f;
+        auto edgeRange = [&](const float* edge, float meters, uint32_t color) {
+            const float w = 60 * btnScale, h = 18 * btnScale;
+            if (vw < w * 1.7f || vh < h * 5 || !std::isfinite(meters)) return;
+            const float xmax = (vw - w) * 0.5f - 14 * btnScale;
+            const float ymax = (vh - h) * 0.5f - 14 * btnScale;
+            const float x = std::clamp(edge[0], vcx - xmax, vcx + xmax);
+            float y = std::clamp(edge[1], vcy - ymax, vcy + ymax);
+            if (std::abs(x - chipX) < w && std::abs(y - chipY) < h + 2)
+                y = chipY + (chipY > vcy ? -1 : 1) * (h + 2);
+            chipX = x;
+            chipY = y;
+            DrawBoxAbs(anchor.raw, kRoundedBoxPrimitive, x-w/2, y-h/2, w, h, 0xFF0A0E10u, 0.88f, 4);
+            DrawLabelAbs(x-w/2, y-h/2, w, h, map_qol::Distance(meters).c_str(), color, 1.0f,
+                         TextAlignH::Center, TextAlignV::Center, nullptr, 0.88f * btnScale);
+        };
+        if (s_wpOnEdge) edgeRange(s_wpEdge, wpMeters, 0xffffffffu);
+        if (s_qOnEdge && s_qIcon) edgeRange(s_qEdge, questMeters, 0xffa4dfffu);
         if (s_qOnEdge && s_qIcon) {
             const float sz = s_qEdge[2];
             DrawIconRectAbs(anchor.raw, s_qIcon, s_qEdge[0] - sz * 0.5f, s_qEdge[1] - sz * 0.5f, sz, sz, 0xFFFFFFFFu, 0.95f);

@@ -40,6 +40,7 @@ enum class Str : int {
     LiveView, LiveHintMouse, LiveBackToYou, LiveSeeInside, LiveFocus, SetWaypoint, ClearWaypoint, SendPing,
     PlayerArrow, ArrowCharacter, ArrowCamera, LevelNumbers,
     HdMap, HdMapGet, OpenPage, MapShroud,
+    QSolo, QNearest, QRecent, QRefill, QDisabled, QProtected, QNearby, QReady,
     Count
 };
 

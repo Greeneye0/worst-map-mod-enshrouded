@@ -1,0 +1,47 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace map_qol {
+inline bool SoloState(bool locked, bool selected, bool restore, bool original) {
+    // Use the pre-solo value so switching targets releases a previous lock override.
+    if (restore) return original;
+    return selected || (locked && original);
+}
+
+inline void Remember(std::vector<std::string>& recent, const std::string& query) {
+    if (query.empty()) return;
+    std::erase(recent, query);
+    recent.insert(recent.begin(), query);
+    if (recent.size() > 5) recent.resize(5);
+}
+
+inline size_t Next(bool repeat, size_t last, size_t count) {
+    return repeat && count ? (last + 1) % count : 0;
+}
+
+inline std::string Countdown(double seconds) {
+    const int t = static_cast<int>(std::clamp(std::ceil(seconds), 0.0, 9999999.0));
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%d:%02d", t / 60, t % 60);
+    return buf;
+}
+
+inline std::string Distance(float meters) {
+    char buf[32];
+    if (meters < 999.5f) std::snprintf(buf, sizeof(buf), "%.0f m", meters);
+    else std::snprintf(buf, sizeof(buf), "%.1f km", meters / 1000);
+    return buf;
+}
+
+inline void Separate(const float* wp, float* quest, float x, float y, float w, float h, float scale) {
+    const float gap = 25 * scale;
+    if (std::abs(wp[0]-quest[0]) >= gap || std::abs(wp[1]-quest[1]) >= gap) return;
+    const int axis = std::abs(quest[0]-x)*h > std::abs(quest[1]-y)*w ? 1 : 0;
+    const float mid = axis ? y : x;
+    quest[axis] = wp[axis] + (wp[axis] > mid ? -gap : gap);
+}
+}
