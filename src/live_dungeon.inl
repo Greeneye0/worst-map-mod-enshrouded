@@ -408,6 +408,70 @@ struct LiveDungeonMesh {
         }
         out.Flush();
     }
+    template<class Visible> void Footprints(Visible visible) {
+        const auto &alpha=halls::StepAlphas();
+        const auto &steps=halls::g_steps;
+        int remaining=400;
+        for (size_t i=steps.size(); i-- && remaining>0;) {
+            const auto &s=steps[i];
+            if (s.side>1 || alpha[i]<=0 || !visible(s.x,s.y,s.z)) continue;
+            const auto &a=i && steps[i-1].side<=1 ? steps[i-1] : s;
+            const auto &b=i+1<steps.size() && steps[i+1].side<=1 ? steps[i+1] : s;
+            const float len=std::hypot(b.x-a.x,b.z-a.z);
+            const float dx=len>0.01f ? (b.x-a.x)/len : 0, dz=len>0.01f ? (b.z-a.z)/len : 1;
+            const float off=s.side ? 0.3f : -0.3f;
+            const P foot{s.x-dz*off,s.y+0.05f,s.z+dx*off};
+            halls::spin::Vtx q{},ahead{};
+            if (!Project(foot,q) || !out.Inside(q) ||
+                !Project({foot.x+dx,foot.y,foot.z+dz},ahead)) continue;
+            const float x=ahead.x-q.x,y=ahead.y-q.y,n=std::hypot(x,y);
+            if (n<0.01f) continue;
+            const float size=std::clamp(0.14f*std::fabs(p[0])*vp[2]/Depth(foot),3.0f,12.0f);
+            halls::DrawFootprint(out.widget,q.x,q.y,x/n,y/n,size,s.side,0xff1a6cf0u,alpha[i]);
+            --remaining;
+        }
+    }
+    // Continue the cut lattice above the slice without raising the surrounding masonry.
+    void Climbs(int site,const halls::DetailLevel &floor,float focus) {
+        if (site<0 || !ui_mesh::Ready()) return;
+        for (const auto &wall:halls::kClimbWalls) {
+            const float x=wall.x,z=wall.z;
+            const float cut=focus+CutOver()+LeanAt(x,z);
+            if (wall.bottom>cut || wall.top<=cut || wall.top<focus+3 ||
+                halls::LevelScore(floor,x,focus,z)>5 || live_floor::Excluded(site,x,focus,z)) continue;
+            const float top=std::min(wall.top,cut+3.0f);
+            halls::spin::Vtx q{};
+            if (!Project({x,top,z},q) || !out.Inside(q)) continue;
+            auto at=[&](float u,float y) { return P{x+wall.dx*u,y,z+wall.dz*u}; };
+            constexpr uint32_t gold=0xff6ebeffu;
+            if (wall.dx || wall.dz) {
+                Face(at(-1,cut),at(1,cut),at(1,top),at(-1,top),0x71342719u);
+                // Clip both sets of diagonals to the raised section.
+                const float width=2*(wall.dx+wall.dz), rise=top-cut;
+                for (float u=-rise; u<width; u+=0.85f) {
+                    const float lo=std::max(0.0f,-u), hi=std::min(rise,width-u);
+                    if (hi-lo<0.04f) continue;
+                    for (float sign : {-1.0f,1.0f}) {
+                        const float a=sign*(2*(u+lo)/width-1), b=sign*(2*(u+hi)/width-1);
+                        const float r=0.085f/width;
+                        Face(at(a-r,cut+lo),at(a+r,cut+lo),at(b+r,cut+hi),at(b-r,cut+hi),0xd96ebeffu);
+                    }
+                }
+                Face(at(-1,top-0.06f),at(1,top-0.06f),at(1,top),at(-1,top),gold);
+            }
+            const float w=umm_lang::TextWidth("Climb")*1.3f+42;
+            const float tx=q.x-w*0.5f,ty=q.y-34;
+            if (tx>=out.left && tx+w<=out.right && ty>out.top+180) {
+                out.Flush();
+                DrawSolidRectAbs(out.widget,tx,ty,w,28,0xff15191au,0.91f);
+                DrawLabelAbs(tx+28,ty,w-31,28,"Climb",gold,1,TextAlignH::Center,TextAlignV::Center);
+                Arrow(tx+15,ty+14,0,-1,gold);
+            } else if (q.y>out.top+200) {
+                Arrow(q.x,q.y-12,0,-1,gold);
+            }
+        }
+        out.Flush();
+    }
     void Passages(int site, const halls::DetailLevel &floor) {
         if (site < 0 || !ui_mesh::Ready())
             return;

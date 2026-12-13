@@ -22,6 +22,9 @@ int main(int argc, char** argv) {
     assert(deck::HiddenRay(3526.5f,997,1943.5f,1,0));
     assert(!deck::HiddenRay(3512.5f,997,1943.5f,-1,0));
     assert(deck::HiddenRay(3490.5f,1009,1943.5f,0,0));
+    // Floor 6 above the lava. The playable side continues up from Y993.
+    assert(!deck::HiddenRay(3518.5f,1004,1954.5f,0,-1));
+    assert(!deck::HiddenRay(3518.5f,1004,1956.5f,1,0));
     // A higher playable slab takes priority over the same cavity.
     assert(deck::HiddenRay(3515.5f,996,1972.5f,0,0));
     assert(!deck::HiddenRay(3515.5f,1003,1972.5f,0,0));

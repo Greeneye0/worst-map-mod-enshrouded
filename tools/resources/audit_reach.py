@@ -111,8 +111,13 @@ def bake_spire_solids():
     walk &= ~void & ~solid
     # Protect shared partitions on both sides and slab tops. Ignore
     # isolated decorative voxels in the cavity itself.
-    protected = ndimage.maximum_filter(walk,size=(3,3,3))
-    protected |= ndimage.maximum_filter1d(protected,7,axis=2,origin=3)
+    # A tall room still owns its side of the wall above the normal cut.
+    # Follow its air up to the first solid, never through the next slab.
+    room = walk.copy()
+    for h in range(1,room.shape[2]):
+        room[:,:,h] |= room[:,:,h-1] & ~solid[:,:,h] & ~void[:,:,h]
+    protected = ndimage.maximum_filter(room,size=(3,3,1))
+    protected[:,:,:-1] |= walk[:,:,1:]
     shell = ndimage.maximum_filter(void,size=(5,5,1))
     shell[:,:,1:] |= void[:,:,:-1]
     hidden = ground | (solid & shell & ~protected)

@@ -6,9 +6,13 @@ import pickle
 
 spawn = pickle.loads(Path("spawns.pkl").read_bytes())
 walls = defaultdict(list)
+panels = set()
 pads = set()
 hooks = set()
 for (_, name), positions in spawn.items():
+    if name.startswith("ClimbingWall_") and "broken" not in name:
+        size = int(name.split("_")[1][0])
+        panels.update((round(x,2), round(z,2), round(y,2), size) for x,y,z in positions)
     if name == "Hookshot_Target01_front":
         hooks.update(tuple(round(c, 2) for c in p) for p in positions)
     if name.startswith("ClimbingWall_") and name.endswith("_ancient"):
@@ -66,5 +70,43 @@ for values in sorted(wells):
     lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
 lines += ['};','struct JumpPad { float x, y, z; };','constexpr JumpPad kJumpPads[] = {']
 for values in sorted(pads):
+    lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
+# Merge touching panels in a wall plane. A lone stack has no known
+# orientation in spawns.pkl, so use an up arrow without a wide face.
+lines += ['};','struct ClimbWall { float x,z,bottom,top,dx,dz; };','constexpr ClimbWall kClimbWalls[] = {']
+routes = set()
+while panels:
+    seed = min(panels)
+    panels.remove(seed)
+    group = [seed]
+    axis = None
+    for a in group:
+        for b in sorted(panels):
+            reach = (a[3]+b[3])/2+.05
+            if abs(a[2]-b[2])>reach or max(abs(a[i]-b[i]) for i in (0,1))>reach:
+                continue
+            if a[:2]!=b[:2]:
+                if a[0]!=b[0] and a[1]!=b[1]:
+                    continue
+                side = int(a[1]!=b[1])
+                if axis is not None and axis!=side:
+                    continue
+                axis = side
+            group.append(b)
+            panels.remove(b)
+    low = min(t[2] for t in group)
+    high = max(t[2]+t[3] for t in group)
+    if high-low < 4:
+        continue
+    centre = list(seed[:2])
+    extent = [0,0]
+    if axis is not None:
+        left = min(t[axis]-t[3]/2 for t in group)
+        right = max(t[axis]+t[3]/2 for t in group)
+        centre[axis] = (left+right)/2
+        extent[axis] = (right-left)/2
+    routes.add((*centre,low,high,*extent))
+assert (3515,1954,997,1009,5,0) in routes  # Springlands Spire lava wall
+for values in sorted(routes):
     lines.append('    {' + ', '.join(f'{n:.2f}f' for n in values) + '},')
 Path('../../src/interior_passages.inl').write_text('\n'.join(lines+['};','']))

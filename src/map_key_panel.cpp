@@ -22126,7 +22126,14 @@ void DrawInner(uint8_t* client, void* w) {
     }
     if (floorBelow && g_cutMode == 1)
         mesh.LowerPads(d,*floorBelow,viewY,GameClientOf(client));
-    if (selected) mesh.Passages(d, *selected);
+    if (selected) {
+        if (!g_lootSection.empty()) {
+            halls::LoadSteps(g_lootSection);
+            mesh.Footprints(inRange);
+        }
+        if (g_cutMode==1 && !g_plan) mesh.Climbs(d,*selected,viewY);
+        mesh.Passages(d,*selected);
+    }
     // what this is, top middle
     {
         char line[420];
