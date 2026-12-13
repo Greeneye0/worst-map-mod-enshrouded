@@ -134,26 +134,40 @@ struct Deck {
 inline constexpr Deck decks[] = {
 #include "live_deck.inc"
 };
-// Components at the same elevation share one ray-plane intersection.
-struct Mask {
-    int y=0;
-    const Deck* parts[sizeof(decks)/sizeof(Deck)]{};
-    unsigned count=0;
-    explicit operator bool() const { return count!=0; }
-    bool Inside(float x,float z) const {
-        for (unsigned i=0;i<count;++i)
-            if (parts[i]->Inside(x,z)) return true;
-        return false;
-    }
+// Trace the first exposed surface from the actual cut. A lower cavity
+// must remain hidden on upper views without masking foreground rooms.
+inline constexpr uint64_t columns[2][56*56] = {
+#include "live_spire_solids.inc"
 };
-inline Mask Preview(int site,float base,float cut) {
-    Mask result;
-    if (site==17) for (const auto& deck : decks) {
-        if (base!=deck.base || cut<=deck.y) continue;
-        result.y=deck.y;
-        result.parts[result.count++]=&deck;
+inline bool HiddenRay(float x,float y,float z,float dx,float dz) {
+    // Direction is (dx,-1,dz). Traverse voxel boundaries in metres down.
+    // A shallow view can enter the tower through a side of the grid.
+    float enter=std::max(0.0f,y-1056);
+    auto clip=[&](float pos,float dir,float low) {
+        if (pos<low && dir>0) enter=std::max(enter,(low-pos)/dir);
+        if (pos>=low+56 && dir<0) enter=std::max(enter,(low+56-pos)/dir);
+    };
+    clip(x,dx,3480);
+    clip(z,dz,1928);
+    if (enter>y-992) return false;
+    x+=enter*dx; z+=enter*dz; y-=enter;
+    int ix=int(std::floor(x)), iz=int(std::floor(z)), iy=int(std::ceil(y))-1;
+    if (dx<0 && x==ix) --ix;
+    if (dz<0 && z==iz) --iz;
+    const int sx=dx>=0 ? 1 : -1, sz=dz>=0 ? 1 : -1;
+    const float stepX=1/std::max(0.00001f,std::fabs(dx)), stepZ=1/std::max(0.00001f,std::fabs(dz));
+    float tx=(sx>0 ? ix+1-x : x-ix)*stepX, tz=(sz>0 ? iz+1-z : z-iz)*stepZ, ty=y-iy;
+    for (int n=0;n<180 && iy>=992;++n) {
+        if (ix<3480 || ix>=3536 || iz<1928 || iz>=1984 || iy>=1056) return false;
+        const int at=(ix-3480)*56+iz-1928;
+        const uint64_t bit=1ULL<<(iy-992);
+        if (columns[0][at]&bit) return (columns[1][at]&bit)!=0;
+        const float next=std::min(ty,std::min(tx,tz));
+        if (tx<=next) ix+=sx,tx+=stepX;
+        if (tz<=next) iz+=sz,tz+=stepZ;
+        if (ty<=next) --iy,ty+=1;
     }
-    return result;
+    return false;
 }
 // Floor 7's central roof is a separate height tier. The same roof
 // that is ignored by the automatic cut must not raise its focus when

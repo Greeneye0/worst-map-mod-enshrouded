@@ -13,33 +13,29 @@ struct Grid {
 
 int main(int argc, char** argv) {
     namespace deck = live_floor::spire_deck;
-    const auto west=deck::Preview(17,1009,1011);
-    assert(west.Inside(3499,1958));
-    assert(!west.Inside(3509.5f,1949.5f)); // chest
-    assert(!west.Inside(3499,1946)); // opening
-    assert(live_floor::Excluded(17,3499,1009,1958));
-    assert(deck::Preview(17,993,997).Inside(3493,1972));
-    assert(deck::Preview(17,993,997).Inside(3517,1943));
-    assert(live_floor::Excluded(17,3517,993,1943));
-    assert(live_floor::Excluded(17,3520.81f,993,1940.98f));
+    // Floor 5 remains hidden while looking down from floor 6.
+    assert(deck::HiddenRay(3517.5f,1003,1943.5f,0,0));
+    assert(deck::HiddenRay(3517.5f,996,1943.5f,0,0));
+    assert(deck::HiddenRay(3523.5f,1003,1943.5f,-0.6f,0));
+    // Outer masonry belongs only to the cavity. The opposite partition
+    // borders the playable room. Check the ceiling over the west pocket too.
+    assert(deck::HiddenRay(3526.5f,997,1943.5f,1,0));
+    assert(!deck::HiddenRay(3512.5f,997,1943.5f,-1,0));
+    assert(deck::HiddenRay(3490.5f,1009,1943.5f,0,0));
+    // A higher playable slab takes priority over the same cavity.
+    assert(deck::HiddenRay(3515.5f,996,1972.5f,0,0));
+    assert(!deck::HiddenRay(3515.5f,1003,1972.5f,0,0));
+    assert(!deck::HiddenRay(3505.5f,997,1958.5f,0,0));
+    assert(!deck::HiddenRay(3515.5f,1026,1949.5f,0,0));
     assert(!live_floor::Excluded(17,3517,981,1943));
-    assert(!live_floor::Excluded(17,3505,993,1958));
-    assert(!deck::Preview(17,997,1000));
-    assert(deck::Preview(17,997,1002).Inside(3507,1944));
-    const auto both=deck::Preview(17,1023,1026);
-    assert(both.count==2 && !both.Inside(3515,1949));
-    assert(deck::Preview(17,1031,1034).Inside(3507,1965));
     for (const auto& a : deck::decks) {
-        assert(!deck::Preview(16,float(a.base),float(a.y+2)));
-        const auto all=deck::Preview(17,float(a.base),float(a.y+2));
         for (int z=0;z<a.h;++z) for (int x=0;x<a.w;++x) {
             if (!(a.rows[z] & (1ULL<<x))) continue;
             const float wx=float(a.x0+x)+0.5f,wz=float(a.z0+z)+0.5f;
-            assert(all.Inside(wx,wz));
+            assert(deck::HiddenRay(wx,float(a.y)+1,wz,0,0));
             assert(live_floor::Excluded(17,wx,float(a.y),wz));
             assert(!live_floor::Excluded(16,wx,float(a.y),wz));
         }
-        for (const auto& b : deck::decks) assert(a.base!=b.base || a.y==b.y);
     }
     assert(live_floor::CompactBand(1031,1037));
     assert(!live_floor::CompactBand(1047,1056));

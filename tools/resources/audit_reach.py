@@ -84,6 +84,48 @@ def spire_decks():
                 yield key,base,int(y),cells+lo[:2]
 
 
+def bake_spire_solids():
+    # Pack vertical columns of occupied and cavity-only voxels. Keep
+    # geometry beside playable cells, including the floors above a void.
+    lo = np.array([3480,1928,992])
+    solid = terrain()(lo,np.array([3536,1984,1056]))
+    void = np.zeros_like(solid)
+    ground = np.zeros_like(solid)
+    for _,_,y,cells in spire_decks():
+        h = y-lo[2]
+        x,z = (cells-lo[:2]).T
+        ground[x,z,h-1] = True
+        # Stop on the first ceiling. Do not flood sideways through a
+        # shaft or extend into another storey through an open column.
+        air = ~solid[x,z,h:h+20]
+        void[x,z,h:h+20] = np.logical_and.accumulate(air,axis=1)
+    walk = np.zeros_like(solid)
+    for key,cells in grids(both=True):
+        if key[0]!=17:
+            continue
+        for x,z,y in cells-lo:
+            if 0<=y<64:
+                walk[x:x+2,z:z+2,y] = True
+    # A two-metre sample can straddle the wall itself. Only its air
+    # columns can establish a playable side of that wall.
+    walk &= ~void & ~solid
+    # Protect shared partitions on both sides and slab tops. Ignore
+    # isolated decorative voxels in the cavity itself.
+    protected = ndimage.maximum_filter(walk,size=(3,3,3))
+    protected |= ndimage.maximum_filter1d(protected,7,axis=2,origin=3)
+    shell = ndimage.maximum_filter(void,size=(5,5,1))
+    shell[:,:,1:] |= void[:,:,:-1]
+    hidden = ground | (solid & shell & ~protected)
+    rows = ['// audit_reach.py --spire-deck --write (X, Z, Y bits)']
+    for volume in (solid,hidden):
+        columns = np.packbits(volume,axis=2,bitorder='little').view('<u8').ravel()
+        rows.append('{')
+        for i in range(0,len(columns),4):
+            rows.append('    '+', '.join(f'0x{n:016x}ULL' for n in columns[i:i+4])+',')
+        rows.append('},')
+    return '\n'.join(rows)+'\n'
+
+
 def bake_decks():
     # Y1013 is already handled by the live cut over the teleport room.
     reviewed = {(993,736),(1001,173),(1009,318),(1013,232),
@@ -247,6 +289,7 @@ if __name__ == '__main__':
         rows = bake_decks()
         if args.write:
             Path('../../src/live_deck.inc').write_text(rows)
+            Path('../../src/live_spire_solids.inc').write_text(bake_spire_solids())
         raise SystemExit(0)
     rows = audit({k[0] for k,_,_ in REVIEWED} if args.reviewed_only else None)
     if args.write:

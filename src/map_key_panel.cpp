@@ -21972,15 +21972,12 @@ void DrawInner(uint8_t* client, void* w) {
         return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
     };
     LiveDungeonMesh mesh(w, view, proj, viewport);
-    const auto previewDeck = selected && floorBelow && g_cutMode==1 && g_cutAuto && !g_plan && ui_mesh::Ready()
-        ? live_floor::spire_deck::Preview(d,selected->lo,viewY+CutOver())
-        : live_floor::spire_deck::Mask{};
     if (selected && g_cutMode && g_cutAuto && !g_plan) {
         // Once inside the cavity the landing is level with the camera
         // focus. A below-only mask would drop it at steep orbit angles.
         const bool inside = reveal > 0 && floorBelow && viewY <= floorBelow->hi;
         mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
-                        backgroundFloors, inside ? nullptr : floorBelow, previewDeck);
+                        backgroundFloors, inside ? nullptr : floorBelow, g_cutMode==1 ? viewY+CutOver() : 0.0f);
     }
     const float windowTop = viewY + CutOver();
     const bool spireWindow = selected && floorBelow && g_cutAuto && !g_plan && g_cutMode==1 &&
@@ -22292,6 +22289,10 @@ void DrawInner(uint8_t* client, void* w) {
                         k0=below, throughWindow=true;
                     else haveSpot=false;
                 }
+                if (!throughWindow && d==17 && selected && g_cutAuto && !g_plan && g_cutMode==1 &&
+                    k0<2000 && live_floor::spire_deck::HiddenRay(camX+dirX*k0,camY+dirY*k0,
+                                                                camZ+dirZ*k0,dirX/-dirY,dirZ/-dirY))
+                    haveSpot=false;
                 const float k1 = k0 + 60.0f / len;
                 const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
                 float met[3];

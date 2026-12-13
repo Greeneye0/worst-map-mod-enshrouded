@@ -77,7 +77,7 @@ struct LiveDungeonMesh {
     // Project the selected floor and nearby cells below. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
     void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
-                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below, const live_floor::spire_deck::Mask& previewDeck) {
+                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below, float cavityCut) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
         constexpr int W = 160, H = 100;
@@ -126,7 +126,7 @@ struct LiveDungeonMesh {
         // The normal edge feather extends six metres around each floor
         // sample. Cut the roof footprint after feathering so nearby
         // rooms cannot paint the roof back over the relief.
-        if (previewDeck && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
+        if (site==17 && cavityCut>992 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
             const auto eye = [&](int i) { return -(v[i]*v[12]+v[i+1]*v[13]+v[i+2]*v[14]); };
             const float ex=eye(0), ey=eye(4), ez=eye(8);
             for (int j=0; j<H; ++j) {
@@ -135,10 +135,14 @@ struct LiveDungeonMesh {
                     const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
                     const float dy=vx*v[4]+vy*v[5]+v[6];
                     if (dy>=-0.01f) continue;
-                    const float t=(previewDeck.y-ey)/dy;
-                    if (t>0 && previewDeck.Inside(ex+t*(vx*v[0]+vy*v[1]+v[2]),
-                                                             ez+t*(vx*v[8]+vy*v[9]+v[10])))
+                    const float start=std::min(ey,cavityCut);
+                    const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
+                    const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
+                    if (live_floor::spire_deck::HiddenRay(ex+(ey-start)*dx,start,ez+(ey-start)*dz,dx,dz))
+                    {
+                        visible=true;
                         mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
+                    }
                 }
             }
         }
