@@ -37,9 +37,47 @@ struct LiveDungeonMesh {
         Face({a.x - dz * f, a.y, a.z + dx * f}, {b.x - dz * f, b.y, b.z + dx * f}, {b.x + dz * f, b.y, b.z - dx * f},
              {a.x + dz * f, a.y, a.z - dx * f}, colour);
     }
+    template<class F> void Shafts(int site, const halls::DetailLevel &floor, F landing) {
+        constexpr P edges[] = {{0,0,0},{5,0,0},{-5,0,0},{0,0,5},{0,0,-5}};
+        auto shaft = [&](const halls::LiftShaft &l, const char *name, float width = 4) {
+            if (l.x < floor.x0-10 || l.x > floor.x0+2*floor.w+10 ||
+                l.z < floor.z0-10 || l.z > floor.z0+2*floor.h+10) return;
+            char text[48];
+            std::snprintf(text, sizeof(text), "%s  %.0f m", name, l.top - l.bottom);
+            for (bool up : {true,false}) {
+                const float y = up ? l.bottom : l.top;
+                // A shaft centre may be empty. Look for a walkable lip on
+                // this storey, including openings with a single entry ledge.
+                for (const auto &edge : edges) {
+                    const float x = l.x + edge.x, z = l.z + edge.z;
+                    if (halls::LevelScore(floor,x,y,z) <= 4.5f && halls::OnDungeonFloor(x,y,z,site,7,4)) {
+                        landing(l.x,y,l.z,text,up,width);
+                        break;
+                    }
+                }
+            }
+        };
+        for (const auto &l : halls::kLiftShafts)
+            shaft(l, "Lift");
+        for (const auto &c : halls::kClimbShafts) {
+            bool lift = false;
+            for (const auto &l : halls::kLiftShafts)
+                if (std::fabs(c.x - l.x) < 1 && std::fabs(c.z - l.z) < 1 && std::fabs(c.bottom - l.bottom) < 3)
+                    lift = true;
+            if (!lift)
+                shaft(c, "Climb");
+        }
+        for (const auto &pad : halls::kJumpShafts)
+            if (halls::OnDungeonFloor(pad.x,pad.top,pad.z,site,11,4))
+                shaft(pad,"Jump",6);
+        for (const auto &g : halls::kGrappleShafts)
+            if (halls::OnDungeonFloor(g.x,g.bottom,g.z,site,10,4) && halls::OnDungeonFloor(g.x,g.top,g.z,site,10,4))
+                shaft(g, "Grapple", 5);
+    }
     // Project only the selected walking cells. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
-    void FrameFloor(const halls::DetailLevel &lv, float x, float z) {
+    void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
+                    const std::vector<const halls::DetailLevel*> &others) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
         constexpr int W = 160, H = 100;
@@ -48,33 +86,48 @@ struct LiveDungeonMesh {
         const int cx = int((x - lv.x0) * 0.5f), cz = int((z - lv.z0) * 0.5f);
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
         bool visible = false;
+        auto stamp = [&](P a) {
+            halls::spin::Vtx q{};
+            if (!Project(a, q))
+                return;
+            const float u = (q.x - vp[0]) / sx, t = (q.y - vp[1]) / sy;
+            const float r = std::max(2.0f, std::fabs(p[0]) * vp[2] * 3.0f / (Depth(a) * sx));
+            if (u < -r || u > W + r || t < -r || t > H + r)
+                return;
+            visible = true;
+            for (int row = std::max(0, int(t - r)); row <= std::min(H - 1, int(t + r)); ++row) {
+                const float dy = (row - t) / r;
+                for (int col = std::max(0, int(u - r)); col <= std::min(W - 1, int(u + r)); ++col) {
+                    const float dx = (col - u) / r;
+                    mask[row][col] = std::max(mask[row][col], 1.0f - dx * dx - dy * dy);
+                }
+            }
+        };
         for (int j = std::max(0, cz - reach); j < std::min(lv.h, cz + reach + 1); ++j)
             for (int i = std::max(0, cx - reach); i < std::min(lv.w, cx + reach + 1); ++i) {
                 const size_t idx = 2 * (size_t(j) * lv.w + i);
                 if (lv.span[idx] == 65535)
                     continue;
                 P a{float(lv.x0 + 2 * i + 1), float(lv.span[idx]) + 0.8f, float(lv.z0 + 2 * j + 1)};
-                halls::spin::Vtx q{};
-                if (!Project(a, q))
-                    continue;
-                const float u = (q.x - vp[0]) / sx, t = (q.y - vp[1]) / sy;
-                const float r = std::max(2.0f, std::fabs(p[0]) * vp[2] * 3.0f / (Depth(a) * sx));
-                if (u < -r || u > W + r || t < -r || t > H + r)
-                    continue;
-                visible = true;
-                for (int row = std::max(0, int(t - r)); row <= std::min(H - 1, int(t + r)); ++row) {
-                    const float dy = (row - t) / r;
-                    for (int col = std::max(0, int(u - r)); col <= std::min(W - 1, int(u + r)); ++col) {
-                        const float dx = (col - u) / r;
-                        mask[row][col] = std::max(mask[row][col], 1.0f - dx * dx - dy * dy);
+                stamp(a);
+            }
+        // Keep the lip and the first metres of the well out of the
+        // exterior fade. Do not reveal the entire neighbouring floor.
+        Shafts(site,lv,[&](float x,float y,float z,const char*,bool up,float width) {
+            for (int i=-2;i<=2;++i)
+                for (int j=-2;j<=2;++j) {
+                    P a{x+i*width*0.6f,y,z+j*width*0.6f};
+                    stamp(a);
+                    if (!up) {
+                        for (int k=0; k<4; ++k) { a.y -= 4.5f; stamp(a); }
                     }
                 }
-            }
-        if (!visible)
-            return;
+        });
+        if (!visible) return;
         auto vertex = [&](int i, int j) {
-            const float fade = std::clamp(mask[j][i] * 1.7f, 0.0f, 1.0f);
-            return halls::spin::Vtx{vp[0] + sx * i, vp[1] + sy * j, 0x00191310u | (uint32_t(255 * (1 - fade)) << 24)};
+            const float fade = std::clamp(mask[j][i]*1.7f,0.0f,1.0f);
+            constexpr uint32_t rgb = 0x00191310u;
+            return halls::spin::Vtx{vp[0]+sx*i, vp[1]+sy*j, rgb | (uint32_t(255*(1-fade))<<24)};
         };
         for (int j = 0; j < H - 1; ++j)
             for (int i = 0; i < W - 1;) {
@@ -92,6 +145,54 @@ struct LiveDungeonMesh {
                 }
                 i = end;
             }
+        // Keep work bounded even on sprawling Hollow Halls. Draw a muted
+        // relief only where the active floor and its shafts are absent.
+        int budget = 24000;
+        for (const auto *level : others) {
+            if (!level || level == &lv || budget <= 0) continue;
+            const int mx = int((x-level->x0)*0.5f), mz = int((z-level->z0)*0.5f);
+            const int r = std::min(reach, 90);
+            for (int j=std::max(0,mz-r); j<std::min(level->h,mz+r+1) && budget>0; ++j)
+                for (int i=std::max(0,mx-r); i<std::min(level->w,mx+r+1) && budget>0; ++i) {
+                    --budget;
+                    const auto low = level->span[2*(size_t(j)*level->w+i)];
+                    if (low == 65535 || std::fabs(low-focusY)>60) continue;
+                    P a{float(level->x0+2*i+1),float(low),float(level->z0+2*j+1)};
+                    halls::spin::Vtx q{};
+                    if (!Project(a,q) || Depth(a)<g_dist*0.3f) continue;
+                    const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
+                    if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
+                    const bool above = low > focusY;
+                    auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
+                        halls::spin::Vtx pts[4]{};
+                        if (!Project(first,pts[0]) || !Project(second,pts[1]) ||
+                            !Project(third,pts[2]) || !Project(last,pts[3])) return;
+                        for (auto &pt : pts) {
+                            const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
+                            const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
+                            const float opacity=std::max(0.0f,1-mask[z0][x0]*3);
+                            pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
+                        }
+                        if (out.Full()) out.Flush();
+                        out.Quad(pts[0],pts[1],pts[2],pts[3]);
+                    };
+                    const float h=0.97f;
+                    P corners[]={{a.x-h,a.y,a.z-h},{a.x+h,a.y,a.z-h},{a.x+h,a.y,a.z+h},{a.x-h,a.y,a.z+h}};
+                    tile(corners[0],corners[1],corners[2],corners[3],above ? 0x9056402bu : 0x90394755u);
+                    const int di[]={0,1,0,-1}, dj[]={-1,0,1,0};
+                    for (int k=0;k<4;++k) {
+                        const int ni=i+di[k], nj=j+dj[k];
+                        if (ni>=0 && nj>=0 && ni<level->w && nj<level->h &&
+                            level->span[2*(size_t(nj)*level->w+ni)]!=65535) continue;
+                        P l=corners[k], rgt=corners[(k+1)%4];
+                        P topL=l,topR=rgt;
+                        topL.y+=1.8f; topR.y+=1.8f;
+                        tile(l,rgt,topR,topL,above ? 0x99715b3cu : 0x99445c79u);
+                        l.y+=1.65f; rgt.y+=1.65f;
+                        tile(l,rgt,topR,topL,above ? 0xb0c8af7au : 0xb07fafdbu);
+                    }
+                }
+        }
         out.Flush();
     }
     // Small screen-space arrow. Direction of travel is vertical even overhead.
@@ -107,7 +208,7 @@ struct LiveDungeonMesh {
         if (site < 0 || !ui_mesh::Ready())
             return;
         auto landing = [&](float x, float y, float z, const char *name, bool up, float width) {
-            if (halls::LevelScore(floor, x, y, z) > 4.5f || !halls::OnDungeonFloor(x, y, z, site, 5, 4.0f))
+            if (width < 2 && (halls::LevelScore(floor, x, y, z) > 4.5f || !halls::OnDungeonFloor(x, y, z, site, 5, 4.0f)))
                 return;
             halls::spin::Vtx q{};
             if (!Project({x, y, z}, q) || !out.Inside(q))
@@ -121,13 +222,23 @@ struct LiveDungeonMesh {
                 const P a = corners[i], b = corners[(i + 1) % 4];
                 Strip(a, b, 0.34f, 0xff221b14u);
                 Strip(a, b, 0.16f, colour);
-                for (int k = 0; k < 3; ++k) {
-                    P lo = a, hi = a;
-                    lo.y += k * sign;
-                    hi.y += (k + 1) * sign;
-                    const float dx = v[0] * 0.10f, dz = v[8] * 0.10f;
-                    Face({lo.x - dx, lo.y, lo.z - dz}, {lo.x + dx, lo.y, lo.z + dz}, {hi.x + dx, hi.y, hi.z + dz},
-                         {hi.x - dx, hi.y, hi.z - dz}, (colour & 0xffffffu) | ((215u - k * 65u) << 24));
+                if (width < 2) continue;
+                // A translucent section of the well. Limit its projected
+                // length at low tilt so it never runs across the room.
+                const float depth = 3.0f + 4.0f * std::fabs(v[6]);
+                const auto slice = [&](P c, float t) {
+                    const float scale = 1.0f - (up ? 0.07f : 0.12f)*t;
+                    return P{x+(c.x-x)*scale,y+sign*t*depth,z+(c.z-z)*scale};
+                };
+                const auto tint = [&](unsigned alpha) { return (colour & 0xffffffu) | (alpha << 24); };
+                for (unsigned k=0; k<4; ++k) {
+                    const float t=k*0.25f;
+                    const P lo=slice(a,t), hi=slice(a,t+0.25f), opposite=slice(b,t+0.25f);
+                    Face(lo,slice(b,t),opposite,hi,tint(24-5*k));
+                    Strip(hi,opposite,0.10f,tint(170-30*k));
+                    const float dx = v[0]*0.08f, dz = v[8]*0.08f;
+                    Face({lo.x-dx,lo.y,lo.z-dz},{lo.x+dx,lo.y,lo.z+dz},
+                         {hi.x+dx,hi.y,hi.z+dz},{hi.x-dx,hi.y,hi.z-dz},tint(230-40*k));
                 }
             }
             out.Flush();
@@ -146,27 +257,18 @@ struct LiveDungeonMesh {
             out.Flush();
             DrawLabelAbs(tx + 28, ty, w - 31, 28, name, colour, 1, TextAlignH::Center, TextAlignV::Center);
         };
-        auto shaft = [&](const halls::LiftShaft &l, const char *name) {
-            char text[48];
-            std::snprintf(text, sizeof(text), "%s  %.0f m", name, l.top - l.bottom);
-            landing(l.x, l.bottom, l.z, text, true, 4);
-            landing(l.x, l.top, l.z, text, false, 4);
-        };
-        for (const auto &l : halls::kLiftShafts)
-            shaft(l, "Lift");
-        for (const auto &c : halls::kClimbShafts) {
-            bool lift = false;
-            for (const auto &l : halls::kLiftShafts)
-                if (std::fabs(c.x - l.x) < 1 && std::fabs(c.z - l.z) < 1 && std::fabs(c.bottom - l.bottom) < 3)
-                    lift = true;
-            if (!lift)
-                shaft(c, "Climb");
+        Shafts(site, floor, landing);
+        for (const auto &pad : halls::kJumpPads) {
+            bool paired = false;
+            for (const auto &well : halls::kJumpShafts)
+                if (well.x == pad.x && well.z == pad.z && well.bottom == pad.y &&
+                    halls::OnDungeonFloor(well.x,well.top,well.z,site,11,4)) paired = true;
+            if (!paired) landing(pad.x, pad.y, pad.z, "Jump", true, 1.8f);
         }
-        for (const auto &pad : halls::kJumpPads)
-            landing(pad.x, pad.y, pad.z, "Jump", true, 1.8f);
     }
     void Player(P pos, float viewY, int mine, int shown) {
-        const bool other = shown >= 0 && mine != shown;
+        const float delta = pos.y - viewY;
+        const bool other = shown >= 0 && (mine != shown || std::fabs(delta) >= 1.0f);
         P mark{pos.x, (other ? viewY : pos.y) + 1, pos.z};
         halls::spin::Vtx q{};
         const float cx = vp[0] + vp[2] * 0.5f, cy = vp[1] + vp[3] * 0.5f;
@@ -188,15 +290,17 @@ struct LiveDungeonMesh {
         DrawAssetRectAbs(out.widget, edge || other ? kCirclePrimitive : kCircleOutlinePrimitive, q.x - 17, q.y - 17, 34, 34,
                          0xff08280fu, 0.93f);
         DrawAssetRectAbs(out.widget, kCircleOutlinePrimitive, q.x - 15, q.y - 15, 30, 30, green, 1);
-        if ((edge || other) && ui_mesh::Ready()) {
+        if ((edge || (other && std::fabs(delta) >= 0.05f)) && ui_mesh::Ready()) {
             Arrow(q.x, q.y, edge ? dx : 0, edge ? dy : (pos.y > viewY ? -1.0f : 1.0f), green);
             out.Flush();
         } else
             DrawAssetRectAbs(out.widget, kCirclePrimitive, q.x - 4, q.y - 4, 8, 8, green, 1);
         if (other) {
             char text[80];
-            std::snprintf(text, sizeof(text), "You   %s %d (%s)", umm_lang::T(umm_lang::Str::Floor), mine + 1,
-                          pos.y > viewY ? "above" : "below");
+            char distance[40] = "level";
+            if (std::fabs(delta) >= 0.05f)
+                std::snprintf(distance, sizeof(distance), "%.1f m %s", std::fabs(delta), delta > 0 ? "above" : "below");
+            std::snprintf(text, sizeof(text), "You   %s %d   %s", umm_lang::T(umm_lang::Str::Floor), mine + 1, distance);
             const float w = umm_lang::TextWidth(text) * 1.3f + 24;
             const float x = std::clamp(q.x - w * 0.5f, out.left + 4, std::max(out.left + 4, out.right - w - 4));
             const float y = q.y + (q.y > out.bottom - 56 ? -50 : 22);

@@ -21577,6 +21577,7 @@ void DrawInner(uint8_t* client, void* w) {
     // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
     // height under its middle (or the nearest of its floor within some 24 m).
     const halls::DetailLevel* selected = nullptr;
+    std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
     {
         const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
@@ -21707,6 +21708,10 @@ void DrawInner(uint8_t* client, void* w) {
             g_floorShift = shown - mine;
             g_floorShown = shown, g_floorCount = total;
             selected = storey(shown);
+            if (selected && g_cutAuto && !g_plan) {
+                for (int n=0; n<total; ++n)
+                    if (n != shown) backgroundFloors.push_back(storey(n));
+            }
             if (selected) {
                 selectedPart = halls::SplitParts(dHere) ? std::max(0, part) : 0;
                 selectedLevel = shown;
@@ -21867,9 +21872,10 @@ void DrawInner(uint8_t* client, void* w) {
         if (selected) return halls::LevelScore(*selected, x, y, z) <= 3.0f;
         return std::fabs(y - viewY) < (g_floorShown >= 0 ? 5.0f : 90.0f);
     };
+    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
     LiveDungeonMesh mesh(w, view, proj, viewport);
     if (selected && g_cutMode && g_cutAuto && !g_plan)
-        mesh.FrameFloor(*selected, fx, fz);
+        mesh.FrameFloor(d, *selected, fx, fz, viewY, backgroundFloors);
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
     // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the
@@ -21973,7 +21979,6 @@ void DrawInner(uint8_t* client, void* w) {
     }
     // the game's own markers the filters show (places, your pins, graves, teleporters): each with its own icon
     halls::Load(); // (the dungeons' list: read on first use)
-    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
     const auto dungeonBeacon = [&](float x, float z) {
         if (d < 0) return false;
         const halls::Dungeon& g = halls::g_dungeons[d];
