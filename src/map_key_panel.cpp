@@ -12965,15 +12965,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         const bool havePosition = GetHudPlayerWorldPos(client, px, pz);
                         bool live = false;
 #ifdef UMM_DEV_BRIDGE
-                        // ("I think I want the prototype to replace the existing 3d mapping", the user, 2026-11-29.)
-                        // Standing in the dungeon the map shows: the live view comes up on the
-                        // storey shown. The live view is the game's own picture round you, so a dungeon you are not
-                        // in keeps the drawn 3D view.
-                        // A pin's height belongs to its entrance or selected
-                        // floor. Identify the player using their actual elevation.
-                        float playerY = 0;
-                        if (havePosition && LocalPlayerY(client, playerY) &&
-                            halls::DungeonAt(px, playerY, pz) == halls::g_mapDungeon)
+                        if (havePosition)
                             live = live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel);
 #endif
                         if (!live) halls::spin::Enter(px, py, pz);
@@ -21369,10 +21361,62 @@ extern float g_pickAt[3], g_reachSeen[2];
 // [2D] button puts the view away and gives the game its map key.
 int g_floorWant = -1;        // the storey to show as it does
 bool g_showMapAfter = false; // (dev: the last [2D] press reached the game)
+// A remote map keeps the real player as the camera offset origin, but
+// selects floor grids and cut heights from the pinned site.
+struct RemoteSite {
+    int site=-1, part=0, level=0;
+    float panX=0,panZ=0,height=0;
+};
+RemoteSite remoteSite;
+bool RemoteTarget(RemoteSite& target) {
+    auto* client=GetUiClient();
+    float px,py,pz;
+    if (!client || !GetHudPlayerWorldPos(client,px,pz) || !LocalPlayerY(client,py)) return false;
+    const int site=halls::g_mapDungeon;
+    if (halls::DungeonAt(px,py,pz)==site) return true;
+    const int part=std::max(0,halls::g_mapFloor),level=halls::g_mapLevel;
+    const auto* levels=halls::DetailLevels(site,part);
+    if (!levels || level<0 || level>=int(levels->size())) return false;
+    const auto& grid=(*levels)[level];
+    float best=1e30f,x=0,z=0,y=0;
+    for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
+        if (!grid.rows.FocusCell(grid.span[2*(size_t(j)*grid.w+i)])) continue;
+        const float dx=2*i+1-grid.w,dz=2*j+1-grid.h;
+        if (dx*dx+dz*dz>=best) continue;
+        best=dx*dx+dz*dz;
+        x=grid.x0+2*i+1;
+        z=grid.z0+2*j+1;
+    }
+    if (best==1e30f || std::max(std::fabs(x-px),std::fabs(z-pz))>kPanMax ||
+        !live_floor::HeightAt(grid,x,z,y)) return false;
+    if (g_log) g_log("Remote dungeon %d part %d level %d at %.1f %.1f %.1f from %.1f %.1f %.1f",site,part,level,x,y,z,px,py,pz);
+    if (std::hypot(x-px,z-pz)<300.f) {
+        target={site,part,level,x-px,z-pz,y-py};
+        return true;
+    }
+    // The baked model remains available when this part of the world
+    // isn't resident. Probe several floor cells to tolerate a stair or gap.
+    auto* game=GameClientOf(client);
+    for (int i=0;i<5;++i) {
+        const float ax=x+(i==1 ? 2 : i==2 ? -2 : 0),az=z+(i==3 ? 2 : i==4 ? -2 : 0);
+        const float a[]={ax,y+1.5f,az},b[]={ax,y-3.f,az};
+        float hit[3];
+        if (game && LiveRay(game,a,b,hit)) {
+            target={site,part,level,x-px,z-pz,y-py};
+            return true;
+        }
+    }
+    return false;
+}
 bool OpenFromMap(int floorNumber) {
+    RemoteSite target;
+    if (floorNumber>=0 && halls::MapActive() && !RemoteTarget(target)) return false;
     if (g_photo || !HookCamera() || !HookRawImport()) return false;
     ResetMouse();
-    g_panX=g_panZ=0;
+    remoteSite=target;
+    g_panX=target.panX;
+    g_panZ=target.panZ;
+    g_panY=g_panYGoal=target.height;
     g_liveTick=0;
     g_liveInputActive=false;
     g_floorWant=floorNumber;
@@ -21530,7 +21574,7 @@ void Keys() {
     const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
     if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
     // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
-    if (BindingDown(g_keys.liveHome)) g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = g_glideZ = 0.0f, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    if (BindingDown(g_keys.liveHome)) g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = remoteSite.panX, g_glideZ = remoteSite.panZ, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
     // End: what stands between the camera and you cut away, or not
     static bool s_end = false;
     const bool end = BindingDown(g_keys.liveInside);
@@ -21959,6 +22003,8 @@ void DrawInner(uint8_t* client, void* w) {
     float px = 0.0f, py = 0.0f, pz = 0.0f;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
     LocalPlayerY(client, py);
+    const bool remote=g_liveWorldMap && remoteSite.site>=0;
+    const int d=remote ? remoteSite.site : (halls::g_dungeonCount ? halls::DungeonAt(px,py,pz) : -1);
     // (for the level cut: the view as drawn and your feet)
     if (std::isfinite(view[4] + view[5] + view[6] + view[12] + view[13] + view[14]) && py > 1.0f) {
         std::memcpy(g_viewNow, view, sizeof(g_viewNow));
@@ -21975,11 +22021,12 @@ void DrawInner(uint8_t* client, void* w) {
     int selectedPart = 0, selectedLevel = 0;
     float reveal = 0, poolCut = 0, preview = 0, lip = live_floor::spire_jump::Window::lip;
     {
-        const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
+        const int dHere = d;
         room_cut::g_wantedNow = false;
         room_cut::g_midX.store(px + g_panX), room_cut::g_midZ.store(pz + g_panZ), room_cut::g_midReach.store(std::max(150.0f, g_dist * 1.2f));
         int part = -1, level = 0;
-        if (dHere >= 0) halls::PlaceLevel(dHere, px, py, pz, part, level);
+        if (remote) part=remoteSite.part,level=remoteSite.level;
+        else if (dHere >= 0) halls::PlaceLevel(dHere, px, py, pz, part, level);
         if (g_padPart >= 0 && halls::SplitParts(dHere)) part = g_padPart;
         const int total = dHere >= 0 ? halls::LevelTotal(dHere, part) : 0;
         g_dbgFloor[0] = dHere, g_dbgFloor[1] = part, g_dbgFloor[2] = level, g_dbgAt[0] = px, g_dbgAt[1] = py, g_dbgAt[2] = pz;
@@ -22188,7 +22235,7 @@ void DrawInner(uint8_t* client, void* w) {
             // has climbed 2.5 m, and with the cut still 2.6 m over your feet its corridor was sliced 10 cm over its
             // floor: no walls, a doorway as a sill, its door mark over the band looked at; the user's screenshot at
             // 788 190 8917, 2026-11-29.)
-            if (shown != mine || std::fabs(g_panX) + std::fabs(g_panZ) > 12.0f) {
+            if (remote || shown != mine || std::fabs(g_panX) + std::fabs(g_panZ) > 12.0f) {
                 const float cx0 = px + (g_glide ? g_glideX : g_panX);
                 const float cz0 = pz + (g_glide ? g_glideZ : g_panZ);
                 float y = 0.0f;
@@ -22201,7 +22248,7 @@ void DrawInner(uint8_t* client, void* w) {
             // manual cut offsets independent from automatic focus.
             if (selected && g_cutAuto && g_cutMode==1 && !g_plan)
                 goal = live_floor::spire_deck::AutoFocus(dHere,selected->lo,selected->rows.raisedDeck,
-                                                         py+goal,shown==mine,py)-py;
+                                                         py+goal,!remote && shown==mine,py)-py;
             // Resolve in world space before converting to the camera's player-relative offset.
             if (selected && selected->rows.walkY && !g_plan)
                 goal = selected->rows.walkY - py;
@@ -22293,7 +22340,7 @@ void DrawInner(uint8_t* client, void* w) {
         g_openPending = false;
         g_historyReset = true; // (the undo history starts at the view as it comes up, after the distance it opens with is set below)
         // (only until the zoom has been set by hand: after that the view opens as it was left)
-        if (!g_distChosen && halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0 && g_distGoal > 45.0f) g_distGoal = 40.0f, g_dist = 40.0f;
+        if (!g_distChosen && d >= 0 && g_distGoal > 45.0f) g_distGoal = 40.0f, g_dist = 40.0f;
     }
     // (no tilt limit: "Limiting tilt does not fix the problem", "that's like just making the map 2d so you don't have to
     // deal with 3d problems", the user, 2026-11-27)
@@ -22317,7 +22364,7 @@ void DrawInner(uint8_t* client, void* w) {
         ? live_floor::spire_deck::Gallery(cutSite,selected->lo,selected->rows.raisedDeck,g_feetY,
                                          eyeCoord(0),eyeCoord(4),eyeCoord(8))
         : live_floor::spire_deck::GalleryCut{};
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0,
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, d >= 0,
             GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview, gallery);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
@@ -22354,7 +22401,7 @@ void DrawInner(uint8_t* client, void* w) {
     g_focusAt[1].store(static_cast<int64_t>(static_cast<double>(viewY) * 4294967296.0));
     g_focusAt[2].store(static_cast<int64_t>(static_cast<double>(fz) * 4294967296.0));
     g_focusTick.store(GetTickCount64());
-    g_fillInDungeon = halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0;
+    g_fillInDungeon = d >= 0;
     DayLight(client);
     SizeBias(true);
     Features(client, true, selected && g_cutMode==1 && !g_plan && !g_photo);
@@ -22376,7 +22423,7 @@ void DrawInner(uint8_t* client, void* w) {
         }
     }
     if (g_clean) return;
-    const int d = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
+
     const auto inRange = [&](float x, float y, float z) {
         if (std::fabs(x - fx) >= g_range || std::fabs(z - fz) >= g_range) return false;
         if (selected && live_floor::Excluded(d, x, y, z)) return false;
@@ -22404,7 +22451,7 @@ void DrawInner(uint8_t* client, void* w) {
     // where the camera shows that spot of the floor (the drawing's x, y stand for a spot east and north of the middle).
     // So the drawn floor lies on the real one at any turn and tilt. ("get the lighting correct even with rotations",
     // the user, 2026-11-27.)
-    if (g_plan && halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0 && std::fabs(proj[0]) > 0.01f) {
+    if (g_plan && d >= 0 && std::fabs(proj[0]) > 0.01f) {
         const float depth = fx * view[2] + py * view[6] + fz * view[10] + view[14];
         if (depth > 5.0f) {
             // (drawn at the scale the middle of the view has, over a square wide enough for the screen and then some)
@@ -22758,8 +22805,9 @@ void DrawInner(uint8_t* client, void* w) {
     }
     if (g_uiOver) hoverPin = haveSpot = false; // (on the view's own buttons: no ground marker, no position plate, no teleport hold)
     // The hazard meshes use world space. Keep the map symbols for doors, switches and barriers.
-    if (halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0) {
-        halls::UpdateTrapLive(px, py, pz);
+    if (d >= 0) {
+        if (remote) halls::UpdateTrapLive(fx,viewY,fz);
+        else halls::UpdateTrapLive(px, py, pz);
         halls::UpdateFireballs(px, py, pz);
         float m0x = 0.0f, m0y = 0.0f, m1x = 0.0f, m1y = 0.0f, ppm = 20.0f;
         if (toScreen(fx, viewY, fz, m0x, m0y) && toScreen(fx + g_rightX, viewY, fz + g_rightZ, m1x, m1y))
@@ -22829,7 +22877,7 @@ void DrawInner(uint8_t* client, void* w) {
         }
     }
     // Draw after the moving traps so the player stays identifiable on every floor.
-    mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
+    if (!remote) mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
     // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
     // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
     // switches; the beacons in view).
@@ -23081,7 +23129,7 @@ void DrawInner(uint8_t* client, void* w) {
                     g_glide = true, g_glideX = tx - px, g_glideZ = tz - pz;
                     g_floorAnchorOn = true; // (the place looked at from now)
                     int number = -1;
-                    if (const int dAt = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1; dAt >= 0) {
+                    if (const int dAt = d; dAt >= 0) {
                         int part = -1, level = 0;
                         halls::PlaceLevel(dAt, tx, ty, tz, part, level);
                         if (halls::LevelTotal(dAt, part) > 1) number = halls::LevelsBelow(dAt, part) + level;
@@ -23173,6 +23221,7 @@ void StopEmbedded() {
     if (!g_liveWorldMap) return;
     g_tpStart = g_tpLeaveTick = 0;
     g_tpHold = g_tpSpent = g_tpLeaving = false;
+    remoteSite={};
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;
     g_bridgeRefreshMap=true;
