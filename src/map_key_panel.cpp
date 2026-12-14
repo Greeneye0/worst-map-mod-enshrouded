@@ -23037,8 +23037,16 @@ bool SafeDrawInner(uint8_t* client, void* w) {
         return false;
     }
 }
+// The native World widget is still drawn behind the live map. Only the
+// visible map may start a teleport hold. Retired hot reload copies go stale.
+extern "C" __declspec(dllexport) int MapLiveTeleportOwner(double*) {
+    if (GetTickCount64()-g_mapKeyLastFrameTick >= 500) return 0;
+    return g_liveWorldMap ? 1 : 2;
+}
 void StopEmbedded() {
     if (!g_liveWorldMap) return;
+    g_tpStart = g_tpLeaveTick = 0;
+    g_tpHold = g_tpSpent = g_tpLeaving = false;
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;
     g_bridgeRefreshMap=true;
