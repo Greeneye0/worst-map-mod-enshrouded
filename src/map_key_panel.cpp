@@ -8775,6 +8775,13 @@ void DrawFilterNotice(void* widgetRaw, const float* rootRect, bool onHud = false
 #include "chest_silhouette.inl"
 #include "vein_sight.inl"
 bool LocalPlayerY(uint8_t* client, float& y);
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+namespace live_view {
+bool LiveRay(uint8_t*,const float*,const float*,float*);
+extern int g_pickState;
+extern float g_pickAt[3];
+}
+#endif
 #include "map_pings.inl"
 #include "chest_glow.inl"
 
