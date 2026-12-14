@@ -437,6 +437,8 @@ struct Sealed {
     }
 };
 inline constexpr Sealed sealed[] = {
+    // End Hunter Vault at the return beacon courtyard, before the western stairs.
+    {49, 0, 0, 4098, 1800, 807, 4154, 1920, 859},
 #include "live_sealed.inc"
 };
 inline bool Excluded(int site, float x, float y, float z) {
@@ -804,6 +806,32 @@ struct Rows {
     // under the next storey. A nearest-cell lookup jumps between all three.
     // Only lock when a narrow, continuous band owns two thirds of the map.
     int walkY = 0, walkLow = 0, walkHigh = 0;
+    // Stay inside the occupied bounds and near at least one room.
+    // A wider view can bridge larger gaps between rooms.
+    template<class Grid>
+    void LimitFocus(const Grid& grid,float distance,float& x,float& z) const {
+        if (runs.empty()) return;
+        const float margin=std::clamp(distance*.24f,3.f,80.f);
+        float left=1e9f,right=-1e9f,south=1e9f,north=-1e9f;
+        float best=1e30f,nearX=x,nearZ=z;
+        for (int j=0;j<grid.h;++j) {
+            if (offset[j]==offset[j+1]) continue;
+            const float row=float(grid.z0+2*j);
+            south=std::min(south,row);
+            north=row+2;
+            const float tz=std::clamp(z,row-margin,row+2+margin);
+            for (unsigned k=offset[j]; k<offset[j+1]; ++k) {
+                const float lo=float(grid.x0+2*runs[k].begin),hi=float(grid.x0+2*runs[k].end);
+                left=std::min(left,lo);
+                right=std::max(right,hi);
+                const float tx=std::clamp(x,lo-margin,hi+margin);
+                const float d=(tx-x)*(tx-x)+(tz-z)*(tz-z);
+                if (d<best) best=d,nearX=tx,nearZ=tz;
+            }
+        }
+        x=std::clamp(nearX,left,right);
+        z=std::clamp(nearZ,south,north);
+    }
     bool FocusCell(int y) const {
         return y!=65535 && (!walkY || (y>=walkLow && y<=walkHigh));
     }

@@ -20528,6 +20528,21 @@ bool HookCamera() {
 // matrices the pins are drawn with, so it cannot disagree with the picture: the view matrix's third row is the
 // direction the camera looks along (see toScreen below: depth = x * view[2] + y * view[6] + z * view[10]).
 float g_lookX = 0.0f, g_lookZ = 1.0f, g_rightX = 1.0f, g_rightZ = 0.0f;
+struct MapPanBounds {
+    const halls::DetailLevel* floor=nullptr;
+    float originX=0, originZ=0;
+    void Limit(float& dx,float& dz) const {
+        if (!floor) return;
+        float x=originX+dx,z=originZ+dz;
+        floor->rows.LimitFocus(*floor,g_dist,x,z);
+        if (x!=originX+dx || z!=originZ+dz) {
+            dx=x-originX;
+            dz=z-originZ;
+            g_followOn=false;
+        }
+    }
+};
+MapPanBounds panBounds;
 void Pan(float forward, float right) {
     // Up the screen, on the ground: a quarter turn from the screen's right. (It was the way the camera looks, flattened;
     // looking straight down that has no length, and forward fell back to north however the view was turned: "A and D
@@ -20537,8 +20552,12 @@ void Pan(float forward, float right) {
     g_floorFollow = g_manualFloor < 0;
     const float fx = -g_rightZ, fz = g_rightX;
     // (right of forward on the ground: the screen's right, by the sign of the view matrix's first row, set in DrawInner)
-    g_panX = ClampPan(g_panX + fx * forward + g_rightX * right,remoteSite.panX);
-    g_panZ = ClampPan(g_panZ + fz * forward + g_rightZ * right,remoteSite.panZ);
+    float x=ClampPan(g_panX + fx * forward + g_rightX * right,remoteSite.panX);
+    float z=ClampPan(g_panZ + fz * forward + g_rightZ * right,remoteSite.panZ);
+    // Apply before publishing to the camera, including on a fast drag.
+    panBounds.Limit(x,z);
+    g_panX=x;
+    g_panZ=z;
 }
 void* ProjDetour3(float* out, float angle, float aspect, float nearZ, float farZ) {
     greeneye::Lease lease;
@@ -22048,6 +22067,7 @@ void DrawInner(uint8_t* client, void* w) {
     // The floor shown: yours, or the one the floor keys stepped to. Floors are counted as the dungeon map and the
     // minimap count them (every storey of every part: "Floor 8 / 10"), and the view goes to that storey's own floor
     // height under its middle (or the nearest of its floor within some 24 m).
+    panBounds={};
     const halls::DetailLevel* selected = nullptr;
     float roomTop = 0;
     const halls::DetailLevel* floorBelow = nullptr;
@@ -22260,7 +22280,12 @@ void DrawInner(uint8_t* client, void* w) {
             }
             // Keep the selected floor in reach when panning past its perimeter.
             // Do not move the camera on a floor step or during a focus glide.
-            if (selected && g_manualFloor >= 0 && !g_glide && !g_floorAnchorOn) {
+            if (selected && g_liveWorldMap) {
+                // Constrain the destination so glides can still cross gaps.
+                panBounds={selected,px,pz};
+                if (g_glide) panBounds.Limit(g_glideX,g_glideZ);
+                else panBounds.Limit(g_panX,g_panZ);
+            } else if (selected && g_manualFloor >= 0 && !g_glide && !g_floorAnchorOn) {
                 const float pad = std::min(10.0f, g_dist * 0.12f);
                 g_panX = std::clamp(g_panX, selected->x0 - px - pad, selected->x0 + 2*selected->w - px + pad);
                 g_panZ = std::clamp(g_panZ, selected->z0 - pz - pad, selected->z0 + 2*selected->h - pz + pad);
@@ -23263,6 +23288,7 @@ void StopEmbedded() {
     g_tpStart = g_tpLeaveTick = 0;
     g_tpHold = g_tpSpent = g_tpLeaving = false;
     g_remoteFocus.store(false);
+    panBounds={};
     remoteSite={};
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;

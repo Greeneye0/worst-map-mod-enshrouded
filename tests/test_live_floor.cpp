@@ -353,6 +353,21 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==49 && a[1]==0 && a[2]==0) {
+            live_floor::RemoveSealed(level,49,0,0);
+            level.rows.Build(level);
+            for (float distance : {12.f,40.f,400.f}) {
+                float x=4109,z=1856;
+                level.rows.LimitFocus(level,distance,x,z);
+                assert(x>=4154 && x<4161 && z==1856);
+                x=4161; z=1854;
+                level.rows.LimitFocus(level,distance,x,z);
+                assert(x==4161 && z==1854);
+                x=6000; z=3000;
+                level.rows.LimitFocus(level,distance,x,z);
+                assert(x<=4338 && z<=1920);
+            }
+        }
         if (a[0]==0 && a[1]==0 && unsigned(a[2])<3) {
             level.fileLevel=a[2];
             springlands[a[2]]=level;
