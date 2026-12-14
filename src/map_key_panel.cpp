@@ -21010,9 +21010,9 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
     // keep the cut horizontal and clear the highest walkable metre (hi is
     // exclusive). Keep the normal slope fit for climbing halls.
     if (storey && g_cutAuto && g_cutMode == 1 && g_leanOn &&
-        live_floor::CompactBand(storey->lo, storey->hi)) {
+        (storey->rows.walkY || live_floor::CompactBand(storey->lo, storey->hi))) {
         const float clearance = std::clamp(g_cutHeight - trim - 0.65f, 0.65f, 1.6f);
-        const float target = storey->rows.CutTarget(h0, storey->hi - 1.0f, clearance);
+        const float target = storey->rows.CutTarget(h0, storey->rows.walkY ? float(storey->rows.walkHigh) : storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
         AcquireSRWLockExclusive(&g_leanLock);
         // The flight above the lava rises toward the landing. Pass under
@@ -22059,7 +22059,7 @@ void DrawInner(uint8_t* client, void* w) {
                     const auto& lv = *selected;
                     const auto walk = [&](int i, int j) {
                         return i >= 0 && i < lv.w && j >= 0 && j < lv.h &&
-                               lv.span[2 * (size_t(j) * lv.w + i)] != 0xffffu;
+                               lv.rows.FocusCell(lv.span[2 * (size_t(j) * lv.w + i)]);
                     };
                     // Prefer the centre of a nearby passage over its wall, but
                     // never average across a gap or choose a point in solid rock.
@@ -22138,6 +22138,9 @@ void DrawInner(uint8_t* client, void* w) {
             if (selected && g_cutAuto && g_cutMode==1 && !g_plan)
                 goal = live_floor::spire_deck::AutoFocus(dHere,selected->lo,selected->rows.raisedDeck,
                                                          py+goal,shown==mine,py)-py;
+            // Resolve in world space before converting to the camera's player-relative offset.
+            if (selected && selected->rows.walkY && !g_plan)
+                goal = selected->rows.walkY - py;
             g_panYGoal = goal;
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
@@ -22195,6 +22198,10 @@ void DrawInner(uint8_t* client, void* w) {
                 const float safe=measured>base ? std::min(measured+0.2f,exterior) : exterior;
                 roomTop=std::max(roomTop,std::min(safe,base-g_dist*view[6]-1.25f));
             }
+            // A survey through the empty centre can see the ceiling of the
+            // next room. Keep the automatic cut below its walking surface.
+            if (selected->rows.walkY && floorAbove && floorAbove->lo>base)
+                roomTop=std::min(roomTop,floorAbove->lo-1.25f);
             if (live_floor::spire_jump::OnFloor(dHere,selected->lo,selected->hi)) {
                 const float landing=live_floor::NearbyLanding(floorAbove,x,z,base,16);
                 if (landing>base) {

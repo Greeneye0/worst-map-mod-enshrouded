@@ -609,6 +609,42 @@ struct Rows {
     // A raised deck can share a floor number with the room beside it.
     // Count the walking surfaces, not the high ends of stacked cells.
     int raisedDeck = 0;
+    // A perimeter walk can surround disconnected pits and a small shelf
+    // under the next storey. A nearest-cell lookup jumps between all three.
+    // Only lock when a narrow, continuous band owns two thirds of the map.
+    int walkY = 0, walkLow = 0, walkHigh = 0;
+    bool FocusCell(int y) const {
+        return y!=65535 && (!walkY || (y>=walkLow && y<=walkHigh));
+    }
+    template<class Grid> void FindWalkBand(const Grid& grid) {
+        walkY=walkLow=walkHigh=0;
+        if (grid.hi-grid.lo<=6 || grid.hi-grid.lo>32) return;
+        int bins[32]{}, total=0;
+        for (size_t i=0;i<grid.span.size();i+=2) {
+            if (grid.span[i]==65535) continue;
+            const int k=int(grid.span[i])-int(grid.lo);
+            if (k<0 || k>=32) return;
+            ++bins[k]; ++total;
+        }
+        if (!total) return;
+        int peak=0;
+        for (int k=1;k<32;++k) if (bins[k]>bins[peak]) peak=k;
+        int lo=peak, hi=peak, count=bins[peak];
+        for (int k=peak-1;k>=0 && lo-k<=2;--k)
+            if (bins[k]) { lo=k; count+=bins[k]; }
+        for (int k=peak+1;k<32 && k-hi<=2;++k)
+            if (bins[k]) { hi=k; count+=bins[k]; }
+        // Require isolated samples both above and below the perimeter,
+        // plus a gap under its centre. Do not flatten ordinary split rooms.
+        if (hi-lo>4 || count*3<total*2 || lo<3 || grid.lo+hi+3>=grid.hi) return;
+        bool lower=false, upper=false;
+        for (int k=0;k<lo;++k) lower |= bins[k]>0;
+        for (int k=hi+1;k<32;++k) upper |= bins[k]>0;
+        if (!lower || !upper || grid.span[2*(size_t(grid.h/2)*grid.w+grid.w/2)]!=65535) return;
+        walkY=int(grid.lo)+peak;
+        walkLow=int(grid.lo)+lo;
+        walkHigh=int(grid.lo)+hi;
+    }
     float CutTarget(float focus, float highest, float clearance) const {
         if (raisedDeck && focus <= raisedDeck-3)
             return focus+clearance;
@@ -617,6 +653,7 @@ struct Rows {
     template<class Grid>
     void Build(const Grid& grid) {
         raisedDeck = 0;
+        FindWalkBand(grid);
         if (CompactBand(grid.lo,grid.hi) && grid.hi-grid.lo >= 5) {
             unsigned heights = 0;
             for (size_t i=0; i<grid.span.size(); i+=2) {

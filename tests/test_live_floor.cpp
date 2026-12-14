@@ -240,6 +240,19 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==17 && a[1]==0 && a[2]==1) {
+            level.lo=955; level.hi=972;
+            level.rows.Build(level);
+            assert(level.rows.walkY==964 && level.rows.walkHigh==966);
+            assert(level.rows.FocusCell(963) && level.rows.FocusCell(966));
+            assert(!level.rows.FocusCell(955) && !level.rows.FocusCell(971));
+            float landing=0, pit=0;
+            assert(live_floor::HeightAt(level,3514,1966,landing) && landing==971);
+            assert(live_floor::HeightAt(level,3483,1966,pit) && pit<=956);
+            Grid incline{0,0,7,1,{955,955,957,957,959,959,65535,65535,961,961,963,963,965,965},955,966};
+            incline.rows.Build(incline);
+            assert(!incline.rows.walkY);
+        }
         if (a[0]==17 && a[1]==2 && a[2]==2) {
             level.lo=1009; level.hi=1014;
             level.rows.Build(level);
