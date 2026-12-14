@@ -20986,7 +20986,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut, float lip, float across) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut, float lip, float across, const live_floor::spire_deck::GalleryCut& gallery) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -21026,6 +21026,11 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         g_leanAZ = poolCut > 0 ? Window::lipZ : az;
         g_leanLift = lift + poolCut * (lip - h0 - g_cutHeight + trim - lift);
         if (roof>lip) g_leanLift+=across*(roof-0.15f-lip);
+        if (gallery.top) {
+            g_leanGX=gallery.gx; g_leanGZ=gallery.gz;
+            g_leanAX=gallery.x; g_leanAZ=gallery.z;
+            g_leanLift=0;
+        }
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -22247,8 +22252,13 @@ void DrawInner(uint8_t* client, void* w) {
     poolCut = std::max(preview,poolCut*std::clamp((g_feetY-1028)/3,0.f,1.f));
     // Keep the climb above the corridor even when looking straight
     // along it. A plane rising only along Z hits the sealed deck first.
+    const auto eyeCoord=[&](int i) { return -(view[i]*view[12]+view[i+1]*view[13]+view[i+2]*view[14]); };
+    const auto gallery=adjustCut && g_cutAuto && g_leanOn && !g_photo && !reveal && !room_cut::Active()
+        ? live_floor::spire_deck::Gallery(cutSite,selected->lo,selected->rows.raisedDeck,g_feetY,
+                                         eyeCoord(0),eyeCoord(4),eyeCoord(8))
+        : live_floor::spire_deck::GalleryCut{};
     LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0,
-            GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview);
+            GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview, gallery);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
@@ -22256,7 +22266,8 @@ void DrawInner(uint8_t* client, void* w) {
                                           g_feetY,g_cutHeight+LeanNow().lift,trim)
         : trim;
     g_wallTrim = autoTrim - g_cutOffset;
-    if (roomTop>0 && adjustCut && g_leanOn) {
+    if (gallery.top) g_wallTrim=g_feetY+g_cutHeight-gallery.top-g_cutOffset;
+    else if (roomTop>0 && adjustCut && g_leanOn) {
         const float eyeY=-(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]);
         const float top=std::min(roomTop,eyeY-1.1f);
         const float plane=g_feetY+g_cutHeight+LeanNow().lift-autoTrim;

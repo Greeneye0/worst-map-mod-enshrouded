@@ -72,6 +72,25 @@ int main(int argc, char** argv) {
     assert(live_floor::ShaftCeiling(1959)==1037);
     assert(live_floor::ShaftCeiling(1945)==1029);
     namespace deck = live_floor::spire_deck;
+    {
+        // Floor 7 from above the southern railing, looking down into Floor 6.
+        constexpr float x=3505.8f,y=1024.23f,z=1981.35f;
+        const auto cut=deck::Gallery(17,1009,1013,1009,x,y,z);
+        assert(cut.At(3504,1953)<1008 && cut.At(3519,1969)<1011);
+        assert(cut.At(3524,1949)>=1015.29f);
+        const float dx=(3507-x)/(y-993), dz=(1957-z)/(y-993);
+        auto hidden=[&](deck::GalleryCut plane,float& hit) {
+            const float drop=live_floor::Entry(y-plane.At(x,z),-1,plane.gx*dx+plane.gz*dz);
+            return deck::HiddenRay(x+dx*drop,y-drop,z+dz*drop,dx,dz,&hit);
+        };
+        float hit=0;
+        assert(hidden({1015.30f,0,0},hit));
+        hit=0;
+        assert(!hidden(cut,hit) && hit>=993 && hit<1009);
+        assert(deck::Gallery(17,1009,1013,1009,3524,1013,1949).At(3524,1949)<=1011.91f);
+        assert(!deck::Gallery(16,1009,1013,1009,x,y,z).top);
+        assert(!deck::Gallery(17,1009,1013,1013,x,y,z).top);
+    }
     for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
         for (float facing : {-1.f,1.f}) {
             const float vz=facing*std::cos(tilt),vy=-std::sin(tilt);

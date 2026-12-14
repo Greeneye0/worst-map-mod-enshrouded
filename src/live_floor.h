@@ -300,6 +300,33 @@ float CeilingTrim(int site,const Grid& grid,float top,float gx,float gz,double a
     return trim;
 }
 
+// One native plane must miss both sealed slabs and still clear the
+// switch on the tall wall. Fit through the central slab edge, the
+// southern rib and the switch wall, independent of the pan position.
+struct GalleryCut {
+    static constexpr float x=3511, z=1953;
+    float top=0, gx=0, gz=0;
+    float At(float wx,float wz) const { return top+gx*(wx-x)+gz*(wz-z); }
+};
+inline GalleryCut Gallery(int site,float base,int deck,float focus,float eyeX,float eyeY,float eyeZ) {
+    if (site!=17 || base!=1009 || deck!=1013 || std::abs(focus-base)>1) return {};
+    // Y1008 west slab ends at (3504,1953), Y1011 ribs start at
+    // (3519,1969), and the switch wall reaches Y1015.3 at (3524,1949).
+    const float west=base-1.15f, south=deck-2.15f, wall=1015.30f;
+    const float gx=(4*(wall-west)+(south-west))/(4*20+15);
+    const float gz=((south-west)-15*gx)/16;
+    GalleryCut cut{west+7*gx,gx,gz};
+    // At close range flatten toward a level cut before lowering it.
+    const float limit=eyeY-1.1f, rise=cut.At(eyeX,eyeZ)-cut.top;
+    if (rise>0 && cut.top+rise>limit) {
+        const float scale=std::max(0.f,(limit-cut.top)/rise);
+        cut.gx*=scale;
+        cut.gz*=scale;
+    }
+    cut.top=std::min(cut.top,limit);
+    return cut;
+}
+
 // Floor 7's central roof is a separate height tier. The same roof
 // that is ignored by the automatic cut must not raise its focus when
 // a pan moves beyond the last nearby sample of the playable floor.
