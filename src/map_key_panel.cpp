@@ -12149,7 +12149,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         static bool s_cWasDown = false;
         static int s_hallRecenterFrames = 0;
         const bool cDown = focused && !g_keySearchFocused && BindingDown(g_keys.hallRecenter);
-        if (cDown && !s_cWasDown && halls::MapActive() && !halls::g_mapOverworld) s_hallRecenterFrames = 6;
+        if (!g_liveWorldMap && cDown && !s_cWasDown && halls::MapActive() && !halls::g_mapOverworld) s_hallRecenterFrames = 6;
         s_cWasDown = cDown;
         // A vault's or spire's map: the floor shown, one up / down
         static bool s_upWas = false, s_downWas = false;
@@ -20161,6 +20161,7 @@ int g_padPart = -1; // remote part of a vault reached via a map pad
 int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
 live_floor::Flight g_flight;
+live_floor::FlightMotion g_velocity;
 bool g_photo = false; // HD base photos run behind the world map.
 float g_landingLift = 0.0f; // framing only, independent of floor selection and picking
 int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
@@ -20213,6 +20214,7 @@ void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
     g_flight = {};
+    g_velocity = {};
     g_floorShift = 0, g_panY = g_panYGoal = g_landingLift = 0.0f;
     g_padPart = g_manualFloor = g_floorSlid = -1;
     g_floorKeep = false;
@@ -21519,6 +21521,7 @@ void History(bool keys, bool checkpoint = false) {
             g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
             g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
             g_flight = v.flight;
+            g_velocity = {};
             g_manualFloor = v.manualFloor;
             g_padPart = v.padPart;
             g_floorWant = -1;
@@ -21573,6 +21576,7 @@ void History(bool keys, bool checkpoint = false) {
 void Keys() {
     const bool focus = inp::GameHasFocus() && !GameTextInputActive();
     if (!focus) {
+        g_velocity={};
         if (g_on) History(false); // (the view's history is kept with the game behind another window too; no keys then)
         return;
     }
@@ -21611,9 +21615,7 @@ void Keys() {
     // the floor keys (Ctrl + Up / Down as they ship: the arrows alone slide the view, so not while a floor key is held)
     const bool floorUp = BindingDown(g_keys.floorUp), floorDown = BindingDown(g_keys.floorDown);
     static bool s_floorUp = false, s_floorDown = false;
-    if (g_flight.active) {
-        g_flight.y+=(int(floorUp)-int(floorDown))*8.f*dt;
-    } else {
+    if (!g_flight.active) {
         if (floorUp && !s_floorUp) ++g_floorStepReq;
         if (floorDown && !s_floorDown) --g_floorStepReq;
     }
@@ -21635,17 +21637,28 @@ void Keys() {
     const float fwd = floorKey ? 0.0f : (slideDown(g_keys.liveUp) ? 1.0f : 0.0f) - (slideDown(g_keys.liveDown) ? 1.0f : 0.0f);
     const float side = floorKey ? 0.0f : (slideDown(g_keys.liveRight) ? 1.0f : 0.0f) - (slideDown(g_keys.liveLeft) ? 1.0f : 0.0f);
     const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
-    if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
+    const float sx=float(g_liveStickX)/32767.f, sy=float(g_liveStickY)/32767.f;
+    const bool sink=g_flight.active && KeyIsDown('C') && !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_MENU);
+    if (g_flight.active) {
+        const float mag=std::hypot(sx,sy);
+        const float stick=mag>0.22f ? (mag-0.22f)/(0.78f*mag) : 0.f;
+        const float rise=int(floorUp || KeyIsDown(VK_SPACE))-int(floorDown || sink);
+        const auto step=g_velocity.Step(fwd+sy*stick,side+sx*stick,rise,fastHeld,dt);
+        if (step.forward || step.right) {
+            g_glide=false;
+            Pan(step.forward,step.right);
+        }
+        g_flight.y+=step.up;
+    } else if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
     // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
-    if (BindingDown(g_keys.liveHome)) g_flight={}, g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = remoteSite.panX, g_glideZ = remoteSite.panZ, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    if (!sink && BindingDown(g_keys.liveHome)) g_flight={}, g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = remoteSite.panX, g_glideZ = remoteSite.panZ, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
     // End: what stands between the camera and you cut away, or not
     static bool s_end = false;
     const bool end = BindingDown(g_keys.liveInside);
     if (end && !s_end) NextCut();
     s_end = end;
     // the left stick slides the view too
-    {
-        const float sx = static_cast<float>(g_liveStickX) / 32767.0f, sy = static_cast<float>(g_liveStickY) / 32767.0f;
+    if (!g_flight.active) {
         if (std::fabs(sx) > 0.22f || std::fabs(sy) > 0.22f) Pan(sy * g_dist * 0.9f * fast * dt, sx * g_dist * 0.9f * fast * dt), g_glide = false;
     }
 }
@@ -22428,7 +22441,7 @@ void DrawInner(uint8_t* client, void* w) {
         g_landingLift += (lift-g_landingLift)*live_floor::Blend(elapsed,12.0f);
         if (std::fabs(lift-g_landingLift)<0.02f) g_landingLift=lift;
         const float cameraGoal = g_panYGoal + reveal*(live_floor::spire_jump::height-py-g_panYGoal);
-        g_panY += (cameraGoal - g_panY) * live_floor::Blend(elapsed, 12.0f);
+        g_panY += (cameraGoal - g_panY) * live_floor::Blend(elapsed, g_flight.active ? 32.f : 12.f);
         if (std::fabs(cameraGoal - g_panY) < 0.02f) g_panY = cameraGoal;
     }
     // Inside a vault or spire the view opens 40 m up: from 80 m the rooms are small and, exposed for the daylight all
@@ -22778,6 +22791,14 @@ void DrawInner(uint8_t* client, void* w) {
             toolX += sb + gap;
         }
         if (canFly) {
+            if (g_flight.active) {
+                const char* hint="Space  Rise      C  Descend      Shift  Boost      Home  Recenter";
+                const float width=umm_lang::TextWidth(hint)*1.3f+30;
+                const float left=viewport[0]+(viewport[2]-width)*0.5f;
+                const float y=ry+(g_liveWorldMap ? -34.f : 38.f);
+                DrawSolidRectAbs(w,left,y,width,30,0xff15191au,0.86f);
+                DrawLabelAbs(left,y,width,30,hint,0xfffff2c3u,1,TextAlignH::Center,TextAlignV::Center);
+            }
             char altitude[32];
             std::snprintf(altitude,sizeof altitude,"Fly %.1fm",viewY);
             button(toolX,146,g_flight.active ? altitude : "Free flight",true,14,g_flight.active);
@@ -23005,7 +23026,9 @@ void DrawInner(uint8_t* client, void* w) {
         }
     }
     // Draw after the moving traps so the player stays identifiable on every floor.
-    if (!remote) mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
+    if (!remote && (!g_flight.active || std::hypot(g_panX,g_panZ)>1.5f))
+        mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
+    if (g_flight.active) mesh.Wisp({fx,viewY,fz});
     // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
     // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
     // switches; the beacons in view).
@@ -23095,6 +23118,7 @@ void DrawInner(uint8_t* client, void* w) {
                 g_cutOffset = g_uiOver == 13 ? 0.0f : g_cutOffset + (g_uiOver == 12 ? 1.0f : -1.0f);
             } else if (g_uiOver == 14) {
                 g_flight={!g_flight.active,viewY};
+                g_velocity={};
                 g_manualFloor=g_floorShown;
                 g_floorFollow=g_followOn=false;
             } else if (g_uiOver==15 || g_uiOver==16) {
@@ -23184,12 +23208,14 @@ void DrawInner(uint8_t* client, void* w) {
         float ground[3];
         illuminate = LiveRay(GameClientOf(client),start,end,ground) && std::fabs(ground[1]-spotY)<0.12f;
     }
-    FillLights(true,fx,viewY,fz,g_cutMode==1 ? floorBelow : nullptr,illuminate ? &cursor : nullptr);
+    const CursorLight wisp{fx,viewY+0.85f,fz};
+    FillLights(true,fx,viewY,fz,g_cutMode==1 ? floorBelow : nullptr,
+               g_flight.active ? &wisp : illuminate ? &cursor : nullptr);
     if (!g_curRight) {
         // the name under the pointer
         if (g_uiOver >= 4 && g_uiOver <= 16) {
             const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut", "Lower cut by 1 m", "Raise cut by 1 m", "Reset cut height",
-                g_flight.active ? "Return to floor view" : "Fly with floor keys", "Descend 1 m", "Ascend 1 m"};
+                g_flight.active ? "Return to floor view" : "Fly as a wisp", "Descend 1 m", "Ascend 1 m"};
             DrawSolidRectAbs(w, g_curX - 138, viewport[1] + 152, 276, 30, 0xff15191au, 0.95f);
             DrawLabelAbs(g_curX - 138, viewport[1] + 152, 276, 30, tips[g_uiOver - 4], 0xffffffffu, 1, TextAlignH::Center, TextAlignV::Center);
         } else if (!g_uiOver && hoverName[0] && hoverY > viewport[1] + 196) {
@@ -23401,6 +23427,7 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     if (!mouse && g_curLeft) g_curDragged=true;
     InterlockedExchange(&g_liveButtons,buttons);
     if (keys && (!g_lastMapState || !g_lastMapState[0xf8])) Keys();
+    else g_velocity={};
     // Use the native World toggle once. Keep rendering until the game
     // changes screens so no intermediate flat map is visible.
 #ifdef UMM_DEV_BRIDGE

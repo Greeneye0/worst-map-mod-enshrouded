@@ -602,6 +602,43 @@ struct LiveDungeonMesh {
             if (!paired) landing(pad.x, pad.y, pad.z, "Jump", true, 1.8f);
         }
     }
+    void Wisp(P focus) {
+        struct Sample { P pos; uint64_t stamp; };
+        static Sample trail[16]{};
+        static unsigned next=0;
+        const uint64_t now=GetTickCount64();
+        const float t=float(now%60000)*0.001f;
+        focus.y+=0.85f+0.07f*std::sin(t*3.14159f);
+        halls::spin::Vtx q{};
+        if (!Project(focus,q)) return;
+        const auto glow=[&](float x,float y,float radius,uint32_t tint,float alpha) {
+            DrawAssetRectAbs(out.widget,kSoftGlowPrimitive,x-radius,y-radius,2*radius,2*radius,tint,alpha);
+        };
+        // Reproject the wake so turning in place never drags it across the map.
+        const auto& last=trail[(next+15)%16];
+        if (now-last.stamp>400 || std::hypot(last.pos.x-focus.x,last.pos.y-focus.y,last.pos.z-focus.z)>4.f)
+            for (auto& s:trail) s.stamp=0;
+        if (now-last.stamp>=22) trail[next++%16]={focus,now};
+        for (const auto& s:trail) {
+            const float life=1.f-float(now-s.stamp)/350.f;
+            halls::spin::Vtx pt{};
+            if (life<=0 || !Project(s.pos,pt) || std::hypot(pt.x-q.x,pt.y-q.y)<5) continue;
+            glow(pt.x,pt.y,4+14*life,0xffffad42u,0.66f*life);
+            glow(pt.x,pt.y,2+5*life,0xfffff5aeu,life);
+        }
+        const float pulse=std::sin(t*3.14159f);
+        glow(q.x,q.y,48+4*pulse,0xffff812eu,0.68f);
+        glow(q.x,q.y,26+2*pulse,0xffffdc55u,1);
+        glow(q.x,q.y,14,0xffffffbau,1);
+        DrawAssetRectAbs(out.widget,kCirclePrimitive,q.x-5,q.y-5,10,10,0xffffffffu,1);
+        for (int i=0;i<9;++i) {
+            const float age=std::fmod(t+float(i)/9,1.f), angle=i*2.4f+age*3;
+            const float x=q.x+std::cos(angle)*(8+age*16), y=q.y+std::sin(angle)*9-25*age;
+            const float a=std::sin(age*3.14159f);
+            glow(x,y,6,0xffffe578u,a);
+            DrawAssetRectAbs(out.widget,kCirclePrimitive,x-1.5f,y-1.5f,3,3,0xffffffc8u,a);
+        }
+    }
     void Player(P pos, float viewY, int mine, int shown) {
         const float delta = pos.y - viewY;
         const bool other = shown >= 0 && (mine != shown || std::fabs(delta) >= 1.0f);

@@ -1011,6 +1011,27 @@ inline float OccupiedWeight(bool localFloor,float panX,float panZ,float goal) {
     return std::clamp((18.f-std::hypot(panX,panZ))/6.f,0.f,1.f);
 }
 
+// Ease into long moves, brake quickly on release, and give height finer
+// control than lateral travel. Integrate the exponential over the frame so
+// tapping a direction moves the same distance at different frame rates.
+struct FlightMotion {
+    float forward=0, right=0, up=0;
+    FlightMotion Step(float f,float r,float u,bool boost,float dt) {
+        dt=std::clamp(dt,0.f,0.1f);
+        const float scale=(boost ? 2.4f : 1.f)/std::max(1.f,std::sqrt(f*f+r*r+u*u));
+        const auto move=[&](float& speed,float input) {
+            const float target=input*scale;
+            if (speed*target<0) speed=0;
+            const float rate=std::fabs(speed)>std::fabs(target) ? 40.f : 6.f;
+            const float delta=(target-speed)*(1.f-std::exp(-rate*dt));
+            speed+=delta;
+            if (std::fabs(speed)<0.01f && !target) speed=0;
+            return target*dt-delta/rate;
+        };
+        return {move(forward,12*f),move(right,12*r),move(up,6*u)};
+    }
+};
+
 // Free flight owns world altitude. Floor changes only select the map
 // data and label. Prefer nearby scanned passages, with a small bias
 // toward the current floor where the two volumes overlap.

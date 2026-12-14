@@ -15,6 +15,31 @@ struct Grid {
 
 int main(int argc, char** argv) {
     {
+        for (int hz : {30,60,120}) {
+            live_floor::FlightMotion velocity{};
+            float moved=0, rise=0;
+            const float dt=1.f/hz;
+            for (int i=0;i<hz;++i) {
+                moved+=velocity.Step(1,0,0,false,dt).forward;
+                if (i+1==hz/10) assert(moved>0.29f && moved<0.31f);
+            }
+            assert(moved>10 && moved<10.01f);
+            float coast=0;
+            for (int i=0;i<hz;++i) coast+=velocity.Step(0,0,0,false,dt).forward;
+            assert(coast<0.31f && velocity.forward==0);
+            for (int i=0;i<hz;++i) rise+=velocity.Step(0,0,1,false,dt).up;
+            assert(std::fabs(2*rise-moved)<0.001f);
+            assert(velocity.Step(0,0,-1,false,dt).up<0);
+            velocity={};
+            float diagonal=0;
+            for (int i=0;i<hz;++i) {
+                auto step=velocity.Step(1,1,0,true,dt);
+                diagonal+=std::hypot(step.forward,step.right);
+            }
+            assert(std::fabs(diagonal-2.4f*moved)<0.001f);
+        }
+    }
+    {
         Grid levels[2]{};
         levels[0].lo=850; levels[0].hi=872;
         levels[1].lo=872; levels[1].hi=890;
