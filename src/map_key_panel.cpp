@@ -9017,9 +9017,8 @@ std::vector<PendingTitle> g_pendingTitles;
 std::string ChestStatus(size_t index) {
     if (index >= kTotalChestCount) return {};
     const auto& st = g_chestLootStates[index];
-    if (!st.looted && !st.everLooted) return {};
+    if (!st.looted) return {};
     using S = umm_lang::Str;
-    if (!st.looted) return umm_lang::T(S::QReady);
     if (g_chestsStayLooted) return umm_lang::T(S::QDisabled);
     if (st.protectedZone) return umm_lang::T(S::QProtected);
     if (st.nearby) return umm_lang::T(S::QNearby);
