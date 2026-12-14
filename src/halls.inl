@@ -1672,6 +1672,7 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
                     [lowestCeiling](const DetailLevel& lv) { return lv.lo < lowestCeiling; });
                 if (next != first) std::rotate(first, next, next + 1);
             }
+            live_floor::OrderSpringlandsHall(site,part,levels);
         }
     }
     if (d < 0) return nullptr;

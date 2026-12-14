@@ -6,6 +6,28 @@
 #include <vector>
 
 namespace live_floor {
+// The Springlands hall's entrance route crosses both other sheets.
+// Compare shared columns because its descent spans almost the entire height
+// of the hall. Only swap the two lower sheets with a clear majority.
+template<class Grid>
+void OrderSpringlandsHall(int site,int part,std::vector<Grid>& levels) {
+    if (site!=0 || part!=0 || levels.size()!=3) return;
+    const auto& route=levels[0];
+    const auto& lower=levels[1];
+    if (route.fileLevel!=0 || lower.fileLevel!=1) return;
+    const int dx=lower.x0-route.x0, dz=lower.z0-route.z0;
+    if (dx%2 || dz%2) return;
+    int below=0, above=0;
+    for (int j=std::max(0,-dz/2); j<std::min(lower.h,route.h-dz/2); ++j)
+        for (int i=std::max(0,-dx/2); i<std::min(lower.w,route.w-dx/2); ++i) {
+            const auto a=lower.span[2*(size_t(j)*lower.w+i)];
+            const auto b=route.span[2*(size_t(j+dz/2)*route.w+i+dx/2)];
+            if (a==65535 || b==65535) continue;
+            below+=a<b;
+            above+=a>b;
+        }
+    if (below>2*above) std::swap(levels[0],levels[1]);
+}
 // Extra entrance-section scans below the first puzzle landing. Match
 // reviewed source grids, never displayed numbers. Other spires have
 // lower chambers connected to traps or an exterior climbing route.

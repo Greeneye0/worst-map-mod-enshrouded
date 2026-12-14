@@ -10,6 +10,7 @@ struct Grid {
     std::vector<uint16_t> span;
     float lo=0, hi=0;
     live_floor::Rows rows{};
+    int fileLevel=0;
 };
 
 int main(int argc, char** argv) {
@@ -342,6 +343,7 @@ int main(int argc, char** argv) {
     f.read(reinterpret_cast<char*>(header), sizeof header);
     assert(f && header[0]==0x31524c46);
     Grid lower{}, stairs{}, padRoom{};
+    std::vector<Grid> springlands(3);
     unsigned checked=0, high=0;
     for (unsigned n=0; n<header[1]; ++n) {
         int a[7]{};
@@ -351,6 +353,10 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==0 && a[1]==0 && unsigned(a[2])<3) {
+            level.fileLevel=a[2];
+            springlands[a[2]]=level;
+        }
         if (a[0]==17 && a[1]==1 && a[2]==1) {
             level.lo=977; level.hi=983;
             assert(deck::HiddenRay(3514.94f,996.88f,1966.02f,0,0));
@@ -437,6 +443,11 @@ int main(int argc, char** argv) {
     assert(!live_floor::LowerLight(padRoom,3516,1968,1004,y));
     assert(!live_floor::LowerLight(padRoom,3516,1968,1023,y));
     assert(!live_floor::LowerLight(padRoom,3490,1900,1009,y));
+    // Springlands keeps its entrance and beacon route on the middle sheet.
+    live_floor::OrderSpringlandsHall(1,0,springlands);
+    assert(springlands[0].fileLevel==0);
+    live_floor::OrderSpringlandsHall(0,0,springlands);
+    assert(springlands[0].fileLevel==1 && springlands[1].fileLevel==0 && springlands[2].fileLevel==2);
     // Floor 2 trail from floor 3, a deep shaft, and blocked candidates.
     Grid landing{3494,1960,1,1,{973,973},973,977};
     Grid upperRoom{3494,1960,1,1,{979,979},977,983};
