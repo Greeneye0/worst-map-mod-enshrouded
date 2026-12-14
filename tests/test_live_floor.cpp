@@ -273,6 +273,9 @@ int main(int argc, char** argv) {
     }
     assert(live_floor::CompactBand(1031,1037));
     assert(!live_floor::CompactBand(1047,1056));
+    assert(live_floor::StepHit(0.03f,0.1f,0.02f));
+    assert(!live_floor::StepHit(0,0.3f,0)); // floor above
+    assert(!live_floor::StepHit(0.25f,0.02f,0)); // wall in front
     assert(live_floor::Entry(12,-1,0)==12);
     assert(live_floor::Entry(12,-1,0.5f)==8);
     assert(live_floor::Entry(12,-1,-0.5f)==24);

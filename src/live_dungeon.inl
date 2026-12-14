@@ -369,7 +369,7 @@ struct LiveDungeonMesh {
     }
     // Trace from the rendered cut, not through the roof that was clipped
     // away. The first solid must be at the projected marker's surface.
-    bool SurfaceVisible(P target,float focus,uint8_t* client) const {
+    bool SurfaceVisible(P target,float focus,uint8_t* client,bool trail=false) const {
         if (!client) return false;
         const Lean lean = LeanNow();
         const float cx = -(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]);
@@ -377,15 +377,18 @@ struct LiveDungeonMesh {
         const float cz = -(v[8]*v[12]+v[9]*v[13]+v[10]*v[14]);
         const float above = cy-focus-CutOver()-LeanAt(cx,cz);
         const float dx=target.x-cx, dy=target.y-cy, dz=target.z-cz;
-        if (dy>=-0.5f) return false;
-        float start=live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz);
+        if (!trail && dy>=-0.5f) return false;
+        const float start=g_cutMode==1 ? live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz) : 0.f;
         if (start>=1.0f) return false;
-        const float end=1.0f-0.8f/dy;
+        // Stair treads and props may have no voxel floor. Trace only to
+        // the actual offset print, allowing a little tread height error.
+        const float end=trail ? 1.f : 1.0f-0.8f/dy;
         const float a[3]={cx+dx*start,cy+dy*start,cz+dz*start};
         const float b[3]={cx+dx*end,cy+dy*end,cz+dz*end};
         float hit[3];
-        return LiveRay(client,a,b,hit) &&
-               live_floor::PadHit(hit[0]-target.x,hit[1]-target.y,hit[2]-target.z);
+        if (!LiveRay(client,a,b,hit)) return trail && g_pickState==4;
+        if (trail) return live_floor::StepHit(hit[0]-target.x,hit[1]-target.y,hit[2]-target.z);
+        return live_floor::PadHit(hit[0]-target.x,hit[1]-target.y,hit[2]-target.z);
     }
     // A pad's own emissive effect can disappear at oblique cut angles.
     // Mark the disk in world space, only through a clear opening.

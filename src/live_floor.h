@@ -197,6 +197,10 @@ bool LowerLight(const Grid& grid, float x, float z, float focus, float& y) {
 }
 
 // A pad marker requires the first terrain hit to be on its own surface.
+inline bool StepHit(float dx,float dy,float dz) {
+    return dx*dx+dy*dy+dz*dz<=0.14f*0.14f;
+}
+
 inline bool PadHit(float dx, float dy, float dz) {
     return std::fabs(dy)<=0.55f && dx*dx+dz*dz<=0.75f*0.75f;
 }
