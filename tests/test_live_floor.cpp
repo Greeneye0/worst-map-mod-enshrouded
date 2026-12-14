@@ -280,6 +280,21 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==17 && a[1]==1 && a[2]==1) {
+            level.lo=977; level.hi=983;
+            assert(deck::HiddenRay(3514.94f,996.88f,1966.02f,0,0));
+            assert(live_floor::Excluded(17,3514.94f,989,1966.02f));
+            assert(!live_floor::Excluded(17,3514.94f,981,1966.02f));
+            Grid deep{3514,1966,1,1,{973,973},973,974};
+            std::vector<const Grid*> candidates{&deep,&level};
+            assert(live_floor::CavityPreview(17,candidates,993,3514.94f,989,1966.02f,0,0)==981);
+            assert(live_floor::CavityPreview(17,candidates,993,3514.94f,989,1966.02f,10,0)==0);
+            assert(live_floor::CavityPreview(17,candidates,973,3514.94f,989,1966.02f,0,0)==0);
+            const int owner[]={981,981,981,981};
+            live_floor::Coverage blocked[4]{};
+            assert((live_floor::ReliefAt<2,2>(blocked,0.5f,0.5f,owner,981)==1));
+            assert((live_floor::ReliefAt<2,2>(blocked,0.5f,0.5f,owner,973)==0));
+        }
         if (a[0]==17 && a[1]==0 && a[2]==1) {
             level.lo=955; level.hi=972;
             level.rows.Build(level);

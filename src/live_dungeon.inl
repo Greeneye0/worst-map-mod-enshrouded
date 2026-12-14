@@ -83,6 +83,7 @@ struct LiveDungeonMesh {
             return;
         constexpr int W = 160, H = 100;
         float mask[H][W]{};
+        std::vector<int> previewY(site==17 ? W*H : 0);
         using live_floor::Coverage;
         std::vector<Coverage> coverage(W*H, {1,1});
         const float sx = vp[2] / (W - 1), sy = vp[3] / (H - 1);
@@ -167,7 +168,7 @@ struct LiveDungeonMesh {
                 bounds.right=live_floor::spire_jump::Window::right-1.0f;
             const Lean lean=LeanNow();
             const float above=ey-cavityCut-float(lean.gx*(ex-lean.ax)+lean.gz*(ez-lean.az));
-            const auto trace=[&](float i,float j) -> Coverage {
+            const auto trace=[&](float i,float j,int* preview=nullptr) -> Coverage {
                 const float vy=(1-2.0f*j/(H-1)-p[9]-p[13])/p[5];
                 const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
                 const float dy=vx*v[4]+vy*v[5]+v[6];
@@ -180,8 +181,12 @@ struct LiveDungeonMesh {
                 if (bounds.Outside(wx,wz,dx,dz)) return {0,1};
                 if (site!=17 || cavityCut<=960) return {1,1};
                 float hitY=0;
-                if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY))
-                    return {0,0}; // Sealed cavity, including relief tiles.
+                if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY)) {
+                    if (preview)
+                        *preview=live_floor::CavityPreview(site,others,focusY,
+                            ex+(ey-hitY)*dx,hitY,ez+(ey-hitY)*dz,dx,dz);
+                    return {0,0}; // Suppress live geometry and ordinary previews here.
+                }
                 if (!hitY && live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz))
                     return {0,1};
                 if (hitY>focusY+1.5f && j>H/2) {
@@ -199,7 +204,7 @@ struct LiveDungeonMesh {
             // so a filtered edge cannot spread across a row as it is drawn.
             std::vector<Coverage> raw(W*H);
             for (int j=0;j<H;++j) for (int i=0;i<W;++i) {
-                const auto c=trace(float(i),float(j));
+                const auto c=trace(float(i),float(j),previewY.empty() ? nullptr : &previewY[j*W+i]);
                 raw[j*W+i]=c;
                 if (!c.scene && !c.relief) visible=true;
             }
@@ -218,7 +223,7 @@ struct LiveDungeonMesh {
             c.relief*=1-c.scene*std::clamp(mask[j][i]*3.f,0.f,1.f);
             c.scene*=std::clamp(mask[j][i]*1.7f,0.f,1.f);
         }
-        auto relief=[&](float u,float t) { return live_floor::ReliefAt<W,H>(coverage.data(),u,t); };
+
         auto vertex = [&](int i, int j) {
             const float fade = coverage[j*W+i].scene;
             constexpr uint32_t rgb = 0x00191310u;
@@ -262,6 +267,10 @@ struct LiveDungeonMesh {
                         const float strength = std::clamp((Depth(a)/g_dist-0.30f)*1.6f,0.0f,0.68f);
                         const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
                         if (u < 0 || u >= W || t < 0 || t >= H) continue;
+                        auto relief=[&](float u,float t) {
+                            return live_floor::ReliefAt<W,H>(coverage.data(),u,t,
+                                previewY.empty() ? nullptr : previewY.data(),low);
+                        };
                         const float center=std::min(1.f,3.f*relief(u,t));
                         if (center<=0) continue;
                         --budget;

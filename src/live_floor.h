@@ -40,12 +40,19 @@ template<class Sample> Coverage EdgeCoverage(float x,float y,const Sample& sampl
     }
     return {sum.scene/16,sum.relief/16};
 }
-template<int W,int H> float ReliefAt(const Coverage* grid,float x,float y) {
+template<int W,int H> float ReliefAt(const Coverage* grid,float x,float y,
+                                         const int* preview=nullptr,int height=0) {
     x=std::clamp(x,0.f,float(W-1));
     y=std::clamp(y,0.f,float(H-1));
     int i=std::min(int(x),W-2), j=std::min(int(y),H-2);
-    const auto* a=grid+j*W+i;
-    return a[0].mix(a[1],x-i).mix(a[W].mix(a[W+1],x-i),y-j).relief;
+    const auto sample=[&](int k) {
+        auto c=grid[k];
+        if (preview && height && preview[k]==height)
+            c.relief=std::max(c.relief,1.f-c.scene);
+        return c;
+    };
+    const int k=j*W+i;
+    return sample(k).mix(sample(k+1),x-i).mix(sample(k+W).mix(sample(k+W+1),x-i),y-j).relief;
 }
 // Windows may report a notch through both WM_INPUT and WM_MOUSEWHEEL.
 // Use one source for the gesture, even across render frame boundaries.
@@ -373,6 +380,30 @@ inline bool Excluded(int site, float x, float y, float z) {
     for (const auto& box : sealed)
         if (box.site == site && box.Contains(x,y,z)) return true;
     return false;
+}
+
+// Match the same two-metre tile that FrameFloor projects. Stop at the
+// first valid lower surface along the view ray, skipping other cavities.
+// This is visual only: it cannot create a pick or a teleport destination.
+template<class Grid>
+int CavityPreview(int site,const std::vector<const Grid*>& levels,float focus,
+                  float x,float hit,float z,float dx,float dz) {
+    int best=0;
+    for (auto level:levels) {
+        if (!level || !level->w || level->lo>=focus || level->lo>=hit) continue;
+        const int top=int(std::ceil(std::min({level->hi,focus,hit})))-1;
+        const int bottom=std::max(best+1,int(std::ceil(std::max(level->lo,focus-60.f))));
+        for (int y=top;y>=bottom;--y) {
+            const int i=int(std::floor((x+(hit-y)*dx-level->x0)*0.5f));
+            const int j=int(std::floor((z+(hit-y)*dz-level->z0)*0.5f));
+            if (i<0 || i>=level->w || j<0 || j>=level->h) continue;
+            if (level->span[2*(size_t(j)*level->w+i)]!=y ||
+                Excluded(site,float(level->x0+2*i+1),float(y),float(level->z0+2*j+1))) continue;
+            best=y;
+            break;
+        }
+    }
+    return best;
 }
 
 // The east edge of the jump shaft borders the tower exterior. Trace
