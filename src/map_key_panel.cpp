@@ -11938,6 +11938,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // In a Hollow Hall the map shows the dungeon; with Dungeon Maps off, the overworld centred on the hall's
         // entrance (where the game puts you on it; your own spot is the empty rock of the halls' corner)
         s_openOnEntrance = false;
+        g_dungeonFromPin = false;
         halls::OnMapOpen(client);
         g_padUndo.clear();
         g_padRedo.clear();
@@ -12037,6 +12038,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (g_log) g_log("Map: Esc on a dungeon map opened from its pin: back to the overworld");
     }
     if (const int d = g_openDungeonMap.exchange(-1); d >= 0) {
+#ifdef UMM_DEV_BRIDGE
+        // Leave a previous live scene once when navigating to a pin.
+        // Keep the origin flag for Esc, independent of later 3D toggles.
+        if (g_liveWorldMap) live_view::StopEmbedded();
+#endif
         halls::OpenDungeonMap(d);
         g_dungeonFromPin = halls::MapActive();
         g_worldMapOpenCenterFrames = 2;
@@ -12433,7 +12439,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
 #endif
         // (KeepDungeonInView: moving the view from here fought the game's own drag and zoom; not used)
 #ifdef UMM_DEV_BRIDGE
-        if (g_liveWorldMap && (!halls::MapActive() || g_dungeonFromPin)) live_view::StopEmbedded();
+        if (g_liveWorldMap && !halls::MapActive()) live_view::StopEmbedded();
 #endif
         hall_pan::Update(mapState, rootRect); // the game's pan clamp: the hall's box on a dungeon map
         {
@@ -12914,14 +12920,18 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     if (halls::spin::g_on) { halls::spin::Leave(); RememberDungeonView(2); }
                     else {
                         float px = 0.0f, pz = 0.0f, py = halls::g_mapPy;
-                        GetHudPlayerWorldPos(client, px, pz);
+                        const bool havePosition = GetHudPlayerWorldPos(client, px, pz);
                         bool live = false;
 #ifdef UMM_DEV_BRIDGE
                         // ("I think I want the prototype to replace the existing 3d mapping", the user, 2026-11-29.)
                         // Standing in the dungeon the map shows: the live view comes up on the
                         // storey shown. The live view is the game's own picture round you, so a dungeon you are not
                         // in keeps the drawn 3D view.
-                        if (halls::VaultAt(px, py, pz) == halls::g_mapDungeon)
+                        // A pin's height belongs to its entrance or selected
+                        // floor. Identify the player using their actual elevation.
+                        float playerY = 0;
+                        if (havePosition && LocalPlayerY(client, playerY) &&
+                            halls::DungeonAt(px, playerY, pz) == halls::g_mapDungeon)
                             live = live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel);
 #endif
                         if (!live) halls::spin::Enter(px, py, pz);
