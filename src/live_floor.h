@@ -6,6 +6,19 @@
 #include <vector>
 
 namespace live_floor {
+// Extra entrance-section scans below the first puzzle landing. Match
+// reviewed source grids, never displayed numbers. Other spires have
+// lower chambers connected to traps or an exterior climbing route.
+inline bool StructuralLayer(int site,int part,int fileLevel,float lo,float hi) {
+    if (part!=0 || fileLevel!=1) return false;
+    switch (site) {
+    case 12: return lo==898 && hi==913;   // steppes
+    case 14: return lo==852 && hi==900;   // capital, including sealed Y899 slab
+    case 17: return lo==955 && hi==972;   // Springlands
+    case 18: return lo==1243 && hi==1260; // cold
+    default: return false;
+    }
+}
 // Visibility of the game scene and of the muted floor previews behind it.
 struct Coverage {
     float scene, relief;
@@ -327,7 +340,7 @@ inline GalleryCut Gallery(int site,float base,int deck,float focus,float eyeX,fl
     return cut;
 }
 
-// Floor 7's central roof is a separate height tier. The same roof
+// Springlands' central roof is a separate height tier. The same roof
 // that is ignored by the automatic cut must not raise its focus when
 // a pan moves beyond the last nearby sample of the playable floor.
 inline float AutoFocus(int site, float base, int deck, float target, bool onLevel, float playerY) {
@@ -335,7 +348,7 @@ inline float AutoFocus(int site, float base, int deck, float target, bool onLeve
     if (onLevel && playerY >= deck-0.5f) return target;
     return base;
 }
-// Floor 7's Y1013 roof has ribs extending down to Y1011. Keep the
+// Springlands' Y1013 roof has ribs extending down to Y1011. Keep the
 // visible slice and the start of its pick ray in air below those ribs.
 inline float RoofTrim(int site, float base, int deck, float focus, float height, float trim) {
     if (site!=17 || base!=1009 || deck!=1013 || focus<base-1 || focus>base+1)

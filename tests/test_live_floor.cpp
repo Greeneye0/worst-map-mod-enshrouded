@@ -3,6 +3,7 @@
 #include <fstream>
 #include <vector>
 #include <cstdio>
+#include <string>
 
 struct Grid {
     int x0, z0, w, h;
@@ -73,7 +74,7 @@ int main(int argc, char** argv) {
     assert(live_floor::ShaftCeiling(1945)==1029);
     namespace deck = live_floor::spire_deck;
     {
-        // Floor 7 from above the southern railing, looking down into Floor 6.
+        // Floor 6 from above the southern railing, looking down into Floor 5.
         constexpr float x=3505.8f,y=1024.23f,z=1981.35f;
         const auto cut=deck::Gallery(17,1009,1013,1009,x,y,z);
         assert(cut.At(3504,1953)<1008 && cut.At(3519,1969)<1011);
@@ -149,7 +150,7 @@ int main(int argc, char** argv) {
     assert(live_floor::LandingLift(17,997,3514,1960,0,-1,0,16)==0);
     assert(live_floor::LandingLift(17,997,3514,1960,0,-0.5f,0.866f,16)==0);
     assert(live_floor::LandingLift(17,1009,3514,1960,0,-0.5f,-0.866f,16)==0);
-    // Both parts of the floor 3 gallery are hidden, including from
+    // Both parts of the floor 2 gallery are hidden, including from
     // an oblique angle. The adjacent spike chamber and upper floor remain.
     assert(deck::HiddenRay(3522,977,1969,0,0));
     assert(deck::HiddenRay(3516,977,1966,0,0));
@@ -157,7 +158,7 @@ int main(int argc, char** argv) {
     assert(!deck::HiddenRay(3514,977,1959,0,0));
     assert(!deck::HiddenRay(3516,984,1966,0,0));
     assert(!live_floor::Excluded(17,3516,981,1966));
-    // Floor 5 remains hidden while looking down from floor 6.
+    // Floor 4 remains hidden while looking down from floor 5.
     assert(deck::HiddenRay(3517.5f,1003,1943.5f,0,0));
     assert(deck::HiddenRay(3517.5f,996,1943.5f,0,0));
     assert(deck::HiddenRay(3523.5f,1003,1943.5f,-0.6f,0));
@@ -166,7 +167,7 @@ int main(int argc, char** argv) {
     assert(deck::HiddenRay(3526.5f,997,1943.5f,1,0));
     assert(!deck::HiddenRay(3512.5f,997,1943.5f,-1,0));
     assert(deck::HiddenRay(3490.5f,1009,1943.5f,0,0));
-    // Floor 6 above the lava. The playable side continues up from Y993.
+    // Floor 5 above the lava. The playable side continues up from Y993.
     assert(!deck::HiddenRay(3518.5f,1004,1954.5f,0,-1));
     assert(!deck::HiddenRay(3518.5f,1004,1956.5f,1,0));
     // A higher playable slab takes priority over the same cavity.
@@ -244,7 +245,27 @@ int main(int argc, char** argv) {
         for (int i=0; i<hz/3; ++i) left *= 1-live_floor::Blend(1.0f/hz, 12);
         assert(std::fabs(left-std::exp(-4.0f)) < 0.0001f);
     }
+    assert(live_floor::StructuralLayer(17,0,1,955,972));
+    assert(!live_floor::StructuralLayer(17,0,1,955,973));
+    assert(!live_floor::StructuralLayer(17,1,1,955,972));
+    assert(!live_floor::StructuralLayer(17,0,0,955,972));
     if (argc < 2) return 0;
+    std::string path=argv[1];
+    std::ifstream levelFile(path.substr(0,path.find_last_of("/\\")+1)+"levels.txt");
+    int site,part,file,counts[7]={},removed[7]={};
+    float lo,hi;
+    while (levelFile>>site>>part>>file>>lo>>hi) {
+        const bool skip=live_floor::StructuralLayer(site,part,file,lo,hi);
+        if (site<12 || site>18) { assert(!skip); continue; }
+        if (skip) ++removed[site-12];
+        else ++counts[site-12];
+        if (site==17 && part==1 && file==0) assert(!skip && counts[5]==2 && lo==973);
+    }
+    constexpr int expected[]={8,11,9,9,9,9,9};
+    for (int i=0;i<7;++i) {
+        assert(counts[i]==expected[i]);
+        assert(removed[i]==(i==0 || i==2 || i==5 || i==6));
+    }
     std::ifstream f(argv[1],std::ios::binary);
     uint32_t header[2]{};
     f.read(reinterpret_cast<char*>(header), sizeof header);
@@ -324,12 +345,12 @@ int main(int argc, char** argv) {
             if (ground-low>=62) ++high;
         }
     }
-    // Floor 7 at Y 1009 looks down to the paired pad on floor 6.
+    // Floor 6 at Y 1009 looks down to the paired pad on floor 5.
     assert(live_floor::LowerLight(padRoom,3516,1968,1009,y) && y==1001);
     assert(!live_floor::LowerLight(padRoom,3516,1968,1004,y));
     assert(!live_floor::LowerLight(padRoom,3516,1968,1023,y));
     assert(!live_floor::LowerLight(padRoom,3490,1900,1009,y));
-    // Floor 3 trail from floor 4, a deep shaft, and blocked candidates.
+    // Floor 2 trail from floor 3, a deep shaft, and blocked candidates.
     Grid landing{3494,1960,1,1,{973,973},973,977};
     Grid upperRoom{3494,1960,1,1,{979,979},977,983};
     std::vector<const Grid*> levels{nullptr,&landing};
@@ -345,7 +366,7 @@ int main(int argc, char** argv) {
     assert(!live_floor::PadHit(0,8,0));
     assert(!live_floor::PadHit(1,0,0));
     assert(!live_floor::PadHit(0,-8,0));
-    // Springlands Spire. A hit on floor 8 through a gap on floor 9.
+    // Springlands Spire. A hit on floor 7 through a gap on floor 8.
     assert(live_floor::HeightAt(stairs,3519,1955,y) && y>=1035);
     assert(live_floor::HeightAt(lower,3507,1946,y) && y==1023);
     const auto score = [](const Grid& grid) {
@@ -377,11 +398,11 @@ int main(int argc, char** argv) {
                 });
                 assert(covered);
             }
-    // Floor 9 looking into the real floor 8 scene, including the gap
-    // absent from the walk grid. Floor 10 is a distant teleport section.
+    // Floor 8 looking into the real floor 7 scene, including the gap
+    // absent from the walk grid. Floor 9 is a distant teleport section.
     lower.lo=1023; lower.hi=1026;
     lower.rows.Build(lower);
-    // The sealed area above the Floor 8 corridor must never mask the
+    // The sealed area above the Floor 7 corridor must never mask the
     // corridor as the automatic wall cut rises and falls while panning.
     assert(deck::HiddenRay(3507.5f,1032,1965.5f,0,0));
     for (float top : {1028.f,1029.9f,1030.5f,1032.f,1035.f}) {

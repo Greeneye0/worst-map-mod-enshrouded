@@ -1656,6 +1656,12 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
             for (size_t i = 0; i < levels.size(); ++i) levels[i].fileLevel = static_cast<int>(i);
             if (levels.size() < 2 || std::any_of(levels.begin(), levels.end(),
                 [](const DetailLevel& lv) { return !(lv.lo < lv.hi); })) continue;
+            // Compact the shared list only after binding the original
+            // tile IDs. Floor buttons, minimap and live view all count it.
+            const int site=entry.first/256, part=entry.first%256;
+            levels.erase(std::remove_if(levels.begin(),levels.end(),[=](const DetailLevel& lv) {
+                return live_floor::StructuralLayer(site,part,lv.fileLevel,lv.lo,lv.hi);
+            }),levels.end());
             // Take the earliest route stop with no remaining storey wholly
             // below it. Overlapping ranges are not a sortable comparator.
             for (auto first = levels.begin(); first != levels.end(); ++first) {
