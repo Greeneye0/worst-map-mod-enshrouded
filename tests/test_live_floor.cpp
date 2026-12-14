@@ -75,6 +75,11 @@ int main(int argc, char** argv) {
     })==108.65f);
     assert(live_floor::PoolPreview(3519,1953,.73f,-.52f,.44f)==1);
     assert(live_floor::PoolPreview(3519,1953,.01f,-1,0)==0);
+    // Springlands floor 7, orbit from the lava pool toward the doorway.
+    assert(live_floor::PoolPreview(3516,1957,.58432f,-.58922f,-.55802f)==1);
+    assert(live_floor::PoolPreview(3516,1957,-.55802f,-.58922f,.58432f)==0);
+    assert(live_floor::PoolPreview(3516,1957,-.58f,-.59f,-.56f)==0);
+    assert(live_floor::PoolPreview(3490,1976,.58f,-.59f,-.56f)==0);
     // Interior gap at X=7. The wall survey must reach the far room
     // and ignore an isolated prop at the perimeter.
     for (int j=0;j<room.h;++j) room.span[2*(j*room.w+3)]=65535;

@@ -585,7 +585,12 @@ inline float LandingPreview(float vy) {
 // At shallow angles looking toward the climbing grid, expose the
 // landing behind it. Keep the normal slice overhead and on reverse views.
 inline float PoolPreview(float x,float z,float vx,float vy,float vz) {
-    const float facing=std::clamp((vx+vz-0.35f)*2.f,0.f,1.f);
+    // The east wall remains visible while orbiting past the diagonal.
+    // Negative Z must not cancel that sightline. From behind the wall
+    // keep the original cut so the staircase cannot cover the pool.
+    const float diagonal=std::clamp((vx+vz-0.35f)*2.f,0.f,1.f);
+    const float east=std::clamp(vx/0.45f,0.f,1.f);
+    const float facing=std::max(diagonal,east*east*(3-2*east));
     return spire_jump::Window::CutWeight(x,z)*LandingPreview(vy)*facing;
 }
 inline float LandingLift(int site,int base,float ax,float az,float vx,float vy,float vz,float distance) {
