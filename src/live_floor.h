@@ -603,6 +603,25 @@ float SurveyTop(const Grid& grid,const Grid* upper,float x,float floor,float z,P
     return open>=4 && !n && landing>0 ? landing+1.4f : 0;
 }
 
+// The two Hunter staircases overlap the hall. The low end of a tile's
+// span can be seven metres below the landing. Follow the upper samples
+// across the tile seams, tapering back to normal in the central aisle.
+template<class Grid>
+float HunterLandingFocus(int site,const Grid& grid,float x,float z,float focus) {
+    if (site!=49 || grid.x0!=4256 || grid.z0!=1830) return focus;
+    // The parallel passages beyond the outside walls descend to Y859.
+    if (z<1844 || z>=1866) return focus;
+    const int cx=int(std::floor((x-grid.x0)/2)), cz=int(std::floor((z-grid.z0)/2));
+    for (int j=std::max(0,cz-3);j<std::min(grid.h,cz+4);++j)
+        for (int i=std::max(0,cx-3);i<std::min(grid.w,cx+4);++i) {
+            const int high=grid.span[2*(size_t(j)*grid.w+i)+1];
+            if (high<867 || high>871) continue;
+            const float distance=std::hypot(x-(grid.x0+2*i+1),z-(grid.z0+2*j+1));
+            focus=std::max(focus,high-2.5f*std::max(0.f,distance-2.f));
+        }
+    return focus;
+}
+
 // Hunter's west door sits below a Y860 ceiling. The hall descends
 // toward it, so the fitted walking slope cuts through the high button.
 // Raise the far end only, keeping the near cut below the camera.

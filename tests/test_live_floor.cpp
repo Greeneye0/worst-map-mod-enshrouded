@@ -353,6 +353,14 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==49 && a[1]==0 && a[2]==1) {
+            using live_floor::HunterLandingFocus;
+            for (float z : {1847.f,1859.9f,1861.f,1862.f})
+                assert(HunterLandingFocus(49,level,4306.4f,z,864)==871);
+            assert(HunterLandingFocus(49,level,4306,1854,864)==864);
+            assert(HunterLandingFocus(49,level,4308,1869,859)==859);
+            assert(HunterLandingFocus(17,level,4306,1861,864)==864);
+        }
         if (a[0]==49 && a[1]==0 && a[2]==2) {
             level.lo=872; level.hi=890;
             live_floor::RemoveSealed(level,49,0,2);

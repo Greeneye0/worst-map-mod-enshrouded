@@ -22312,6 +22312,9 @@ void DrawInner(uint8_t* client, void* w) {
             // Resolve in world space before converting to the camera's player-relative offset.
             if (selected && selected->rows.walkY && !g_plan)
                 goal = selected->rows.walkY - py;
+            if (selected && !g_plan && (remote || shown!=mine || g_panX || g_panZ))
+                goal = live_floor::HunterLandingFocus(dHere,*selected,px+(g_glide?g_glideX:g_panX),
+                                                      pz+(g_glide?g_glideZ:g_panZ),py+goal)-py;
             g_panYGoal = goal;
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
