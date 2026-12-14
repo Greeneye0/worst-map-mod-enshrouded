@@ -28,6 +28,21 @@ int main(int argc, char** argv) {
     live_floor::Coverage grid[]={{0,0},{0,1},{1,0},{1,1}};
     assert((live_floor::ReliefAt<2,2>(grid,0.25f,0.5f)==0.25f));
     assert((live_floor::ReliefAt<2,2>(grid,3.f,2.f)==1));
+    // Pan across an edge between two preview floors under the same
+    // opaque cavity. Scene and normal relief are identical on both sides.
+    float previous=0;
+    for (int step=-8;step<=8;++step) {
+        live_floor::PreviewSamples samples;
+        live_floor::EdgeCoverage(step/8.f,0,[&](float x,float) {
+            samples.Add(x>0 ? 981 : 973);
+            return live_floor::Coverage{0,0};
+        });
+        const float weight=samples.Weight(981);
+        assert(weight>=previous && weight-previous<=1.f/16);
+        assert(weight+samples.Weight(973)==1 && samples.Weight(993)==0);
+        previous=weight;
+    }
+    assert(previous==1);
     for (bool rawFirst : {false,true}) {
         live_floor::WheelSource source;
         live_floor::FloorWheel wheel;
@@ -290,7 +305,8 @@ int main(int argc, char** argv) {
             assert(live_floor::CavityPreview(17,candidates,993,3514.94f,989,1966.02f,0,0)==981);
             assert(live_floor::CavityPreview(17,candidates,993,3514.94f,989,1966.02f,10,0)==0);
             assert(live_floor::CavityPreview(17,candidates,973,3514.94f,989,1966.02f,0,0)==0);
-            const int owner[]={981,981,981,981};
+            live_floor::PreviewSamples owner[4]{};
+            for (auto& sample:owner) sample.Add(981);
             live_floor::Coverage blocked[4]{};
             assert((live_floor::ReliefAt<2,2>(blocked,0.5f,0.5f,owner,981)==1));
             assert((live_floor::ReliefAt<2,2>(blocked,0.5f,0.5f,owner,973)==0));

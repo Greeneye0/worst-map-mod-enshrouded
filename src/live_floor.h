@@ -40,15 +40,25 @@ template<class Sample> Coverage EdgeCoverage(float x,float y,const Sample& sampl
     }
     return {sum.scene/16,sum.relief/16};
 }
+// Keep the floor selected by each subpixel. Two rooms sharing a shadow
+// edge must split its opacity, even where the live scene is fully hidden.
+struct PreviewSamples {
+    uint16_t heights[16]{};
+    int count=0;
+    void Add(int height) { heights[count++]=uint16_t(height); }
+    float Weight(int height) const {
+        if (!count || !height) return 0;
+        return float(std::count(heights,heights+count,height))/count;
+    }
+};
 template<int W,int H> float ReliefAt(const Coverage* grid,float x,float y,
-                                         const int* preview=nullptr,int height=0) {
+                                         const PreviewSamples* preview=nullptr,int height=0) {
     x=std::clamp(x,0.f,float(W-1));
     y=std::clamp(y,0.f,float(H-1));
     int i=std::min(int(x),W-2), j=std::min(int(y),H-2);
     const auto sample=[&](int k) {
         auto c=grid[k];
-        if (preview && height && preview[k]==height)
-            c.relief=std::max(c.relief,1.f-c.scene);
+        if (preview) c.relief=std::min(1.f,c.relief+preview[k].Weight(height));
         return c;
     };
     const int k=j*W+i;

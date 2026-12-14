@@ -83,7 +83,7 @@ struct LiveDungeonMesh {
             return;
         constexpr int W = 160, H = 100;
         float mask[H][W]{};
-        std::vector<int> previewY(site==17 ? W*H : 0);
+        std::vector<live_floor::PreviewSamples> previews(site==17 ? W*H : 0);
         using live_floor::Coverage;
         std::vector<Coverage> coverage(W*H, {1,1});
         const float sx = vp[2] / (W - 1), sy = vp[3] / (H - 1);
@@ -203,6 +203,7 @@ struct LiveDungeonMesh {
             // Refine only mixed neighbourhoods. Keep the first pass immutable
             // so a filtered edge cannot spread across a row as it is drawn.
             std::vector<Coverage> raw(W*H);
+            std::vector<int> previewY(previews.size());
             for (int j=0;j<H;++j) for (int i=0;i<W;++i) {
                 const auto c=trace(float(i),float(j),previewY.empty() ? nullptr : &previewY[j*W+i]);
                 raw[j*W+i]=c;
@@ -213,8 +214,20 @@ struct LiveDungeonMesh {
                 bool edge=false;
                 for (int y0=std::max(0,j-1);y0<=std::min(H-1,j+1) && !edge;++y0)
                     for (int x0=std::max(0,i-1);x0<=std::min(W-1,i+1);++x0)
-                        if (c.differs(raw[y0*W+x0])) { edge=true; break; }
-                coverage[j*W+i]=edge ? live_floor::EdgeCoverage(float(i),float(j),trace) : c;
+                        if (c.differs(raw[y0*W+x0]) || (!previewY.empty() &&
+                            previewY[j*W+i]!=previewY[y0*W+x0])) { edge=true; break; }
+                const int k=j*W+i;
+                if (!edge) {
+                    coverage[k]=c;
+                    if (!previews.empty()) previews[k].Add(previewY[k]);
+                    continue;
+                }
+                coverage[k]=live_floor::EdgeCoverage(float(i),float(j),[&](float u,float t) {
+                    int height=0;
+                    const auto sample=trace(u,t,&height);
+                    if (!previews.empty()) previews[k].Add(height);
+                    return sample;
+                });
             }
         }
         if (!visible) return;
@@ -266,29 +279,51 @@ struct LiveDungeonMesh {
                         // view with oversized opaque blue squares.
                         const float strength = std::clamp((Depth(a)/g_dist-0.30f)*1.6f,0.0f,0.68f);
                         const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
-                        if (u < 0 || u >= W || t < 0 || t >= H) continue;
+                        const bool above = low > focusY;
+                        const float margin=above ? 0.f : 2.f*std::fabs(p[0])*vp[2]/(Depth(a)*sx);
+                        if (u < -margin || u >= W+margin || t < -margin || t >= H+margin) continue;
                         auto relief=[&](float u,float t) {
                             return live_floor::ReliefAt<W,H>(coverage.data(),u,t,
-                                previewY.empty() ? nullptr : previewY.data(),low);
+                                previews.empty() ? nullptr : previews.data(),low);
                         };
-                        const float center=std::min(1.f,3.f*relief(u,t));
+                        // A lower tile straddling a shadow must not blink as its
+                        // centre moves behind a wall. Sample shared vertices instead.
+                        const float center=above ? std::min(1.f,3.f*relief(u,t)) : 1.f;
                         if (center<=0) continue;
-                        --budget;
-                        const bool above = low > focusY;
-                        auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
+                        bool emitted=false;
+                        auto tile = [&](P first, P second, P third, P last, uint32_t colour, bool soften=false) {
                             halls::spin::Vtx pts[4]{};
                             if (!Project(first,pts[0]) || !Project(second,pts[1]) ||
                                 !Project(third,pts[2]) || !Project(last,pts[3])) return;
-                            for (auto &pt : pts) {
-                                const float opacity=strength*center*relief((pt.x-vp[0])/sx,(pt.y-vp[1])/sy);
+                            uint32_t alpha=0;
+                            const P world[]={first,second,third,last};
+                            for (int n=0;n<4;++n) {
+                                auto& pt=pts[n];
+                                // Feather the old grid line into the surface instead
+                                // of leaving a thin gap that flickers with distance.
+                                const float shade=soften
+                                    ? 1.f-0.08f*(std::abs(world[n].x-a.x)+std::abs(world[n].z-a.z)) : 1.f;
+                                const float opacity=shade*strength*center*relief((pt.x-vp[0])/sx,(pt.y-vp[1])/sy);
                                 pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
+                                alpha|=pt.colour>>24;
                             }
+                            if (!alpha) return;
+                            if (!emitted) { --budget; emitted=true; }
                             if (out.Full()) out.Flush();
                             out.Quad(pts[0],pts[1],pts[2],pts[3]);
                         };
-                        const float h=0.97f;
+                        // Close the subpixel gaps on distant lower tiles.
+                        const float h=above ? 0.97f : 1.f;
                         P corners[]={{a.x-h,a.y,a.z-h},{a.x+h,a.y,a.z-h},{a.x+h,a.y,a.z+h},{a.x-h,a.y,a.z+h}};
-                        tile(corners[0],corners[1],corners[2],corners[3],above ? 0x9056402bu : 0x90394755u);
+                        if (above) tile(corners[0],corners[1],corners[2],corners[3],0x9056402bu);
+                        else if (site!=17) tile(corners[0],corners[1],corners[2],corners[3],0x90394755u);
+                        else {
+                            // One-metre spacing keeps the fade local to the edge.
+                            for (int dz=-1;dz<1;++dz) for (int dx=-1;dx<1;++dx) {
+                                const float x=a.x+dx,z=a.z+dz;
+                                tile({x,a.y,z},{x+1,a.y,z},{x+1,a.y,z+1},{x,a.y,z+1},0x90394755u,true);
+                            }
+                        }
                         const int di[]={0,1,0,-1}, dj[]={-1,0,1,0};
                         for (int k=0;k<4;++k) {
                             const int ni=i+di[k], nj=j+dj[k];
