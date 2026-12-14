@@ -615,6 +615,24 @@ float NearbyLanding(const Grid* upper,float x,float z,float floor,float radius) 
     return landing;
 }
 
+// In a tall atrium a probe through the centre can hit a roof above
+// the galleries on both sides. Keep the lower room open when several
+// upper-floor cells surround the focus. A lone step isn't a ceiling.
+template<class Grid>
+float GalleryLimit(const Grid* upper,float x,float base,float z,float top) {
+    if (!upper || top<=base+8 || upper->span.empty()) return top;
+    const int cx=int(std::floor((x-upper->x0)/2)), cz=int(std::floor((z-upper->z0)/2));
+    int count=0;
+    for (int j=std::max(0,cz-6);j<std::min(upper->h,cz+7);++j)
+        for (int i=std::max(0,cx-6);i<std::min(upper->w,cx+7);++i) {
+            const auto y=upper->span[2*(size_t(j)*upper->w+i)];
+            if (y<base+5 || y>top+2 || y==65535) continue;
+            const float dx=upper->x0+2*i+1-x, dz=upper->z0+2*j+1-z;
+            if (dx*dx+dz*dz<=144 && ++count>=4) return base+7;
+        }
+    return top;
+}
+
 // Trace vertically from walkable cells. Discard a lone low prop but
 // respect a roof supported by multiple samples. A clear shaft can show
 // the lip of a nearby upper floor, even when the focus is over a gap.

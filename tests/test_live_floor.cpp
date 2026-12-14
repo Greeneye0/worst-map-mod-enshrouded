@@ -117,10 +117,14 @@ int main(int argc, char** argv) {
     };
     assert(survey(104)==103.65f && survey(111)==110.65f);
     assert(survey(-1)==0 && survey(0)==109.4f);
+    assert(live_floor::GalleryLimit(&balcony,5,100,5,120)==107);
+    assert(live_floor::GalleryLimit(&balcony,5,100,5,106)==106);
+    assert(live_floor::GalleryLimit(&balcony,30,100,5,120)==120);
     balcony.span.assign(72,112);
     assert(survey(0)==113.4f);
     balcony.span.assign(72,65535);
     assert(survey(0)==0);
+    assert(live_floor::GalleryLimit(&balcony,5,100,5,120)==120);
     assert(live_floor::SurveyTop(room,&balcony,5,100,5,[](float x,float,float z){
         return x==5 && z==5 ? 103.f : 109.f;
     })==108.65f);

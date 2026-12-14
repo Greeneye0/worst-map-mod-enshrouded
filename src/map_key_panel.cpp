@@ -19255,6 +19255,13 @@ std::atomic<uint64_t> g_focusTick{0};
 // Keep the proximity check for other views (including Town Portal).
 std::atomic<int64_t> g_focusOrigin[3];
 std::atomic<bool> g_remoteFocus{false};
+// A remote map can be the only thing keeping a distant region loaded.
+// Hold its focus across short stalls. Closing the map still releases it
+// immediately through g_on. Read the published tick before the clock.
+bool FocusFresh() {
+    const auto tick=g_focusTick.load();
+    return tick && GetTickCount64()-tick < (g_remoteFocus.load() ? 2000u : 300u);
+}
 bool MapFocusMatches(const int64_t* at,const int64_t* want) {
     bool destination=true,origin=g_remoteFocus.load();
     for (int k=0;k<3;++k) {
@@ -19664,7 +19671,7 @@ bool Install(const GreeneyeHost* h, uint8_t* exe) {
 } // namespace room_cut
 bool BrickFocusWanted() {
     greeneye::Lease lease;
-    return lease && g_on && g_focusMove && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+    return lease && g_on && g_focusMove && !g_leaving.load() && FocusFresh();
 }
 void* BrickFocusDetour(void* a, void* tree, uint8_t* params) {
     greeneye::Lease held; // (over the game's own call too: see RawDetour)
@@ -19743,7 +19750,7 @@ bool MesherFocusCopy(const int64_t* given, int64_t* mine) {
 }
 bool MesherFocusWanted() {
     greeneye::Lease lease;
-    return lease && g_on && g_mesherFocus && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+    return lease && g_on && g_mesherFocus && !g_leaving.load() && FocusFresh();
 }
 // (the update's third argument: 0x28 bytes the mesher keeps at + 0xc478; its first 24 a 32.32 fixed position too)
 double g_mesherParam[5] = {};
@@ -19769,7 +19776,7 @@ bool MesherParamCopy(const void* given, int64_t* mine) {
 }
 bool MesherViewOn() {
     greeneye::Lease lease;
-    return lease && g_on && !g_leaving.load() && GetTickCount64() - g_focusTick.load() < 300;
+    return lease && g_on && !g_leaving.load() && FocusFresh();
 }
 void* MesherDetour(void* mesher, const int64_t* focus, void* params, void* d) {
     static int64_t s_mine[3], s_param[5]; // (the render thread's alone)
@@ -19810,7 +19817,7 @@ float g_lodDist = 0.0f; // (dev op "live lod <m>"; off: at 60 it changed nothing
 int g_lodDone = 0;
 void CullCameraFix(uint8_t* record) {
     greeneye::Lease lease;
-    if (!lease || !g_on || g_lodDist <= 0.0f || !record || g_leaving.load() || GetTickCount64() - g_focusTick.load() > 300) return;
+    if (!lease || !g_on || g_lodDist <= 0.0f || !record || g_leaving.load() || !FocusFresh()) return;
     int64_t at[3];
     std::memcpy(at, record + 0x1a8, sizeof(at)); // (the renderer's own stack: readable)
     double d[3], len = 0.0;
@@ -22466,6 +22473,8 @@ void DrawInner(uint8_t* client, void* w) {
             // next room. Keep the automatic cut below its walking surface.
             if (selected->rows.walkY && floorAbove && floorAbove->lo>base)
                 roomTop=std::min(roomTop,floorAbove->lo-1.25f);
+            if (remote && !compact)
+                roomTop=live_floor::GalleryLimit(floorAbove,x,base,z,roomTop);
             if (live_floor::spire_jump::OnFloor(dHere,selected->lo,selected->hi)) {
                 const float landing=live_floor::NearbyLanding(floorAbove,x,z,base,16);
                 if (landing>base) {
@@ -23497,6 +23506,14 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     g_flightKeys=g_flight.active && keys && !g_mapSubMenu && !GameTextInputActive() &&
                  (!g_lastMapState || !g_lastMapState[0xf8]);
     if (g_floorShown>=0) {
+        // A map pad can switch sections without changing the floor number.
+        const int site=g_dbgFloor[0], part=g_dbgFloor[1];
+        if (site>=0 && site==halls::g_mapDungeon && halls::SplitParts(site) &&
+            part>=0 && part<halls::FloorCount(site) && part!=halls::g_mapFloor) {
+            halls::SelectFloor(part);
+            halls::ApplyLevel(g_floorShown,true);
+            halls::g_mapRefit=true;
+        }
         for (int i=0;i<g_floorCount;++i) {
             int current=halls::LevelsBelow(halls::g_mapDungeon,halls::g_mapFloor)+halls::g_mapLevel;
             if (g_floorShown==current) break;
@@ -25783,7 +25800,23 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         // dev: the live view "on" / "off" (the camera far up over you, the map's pins drawn over the world), or its height in m
         if (std::strncmp(value, "floor ", 6)==0 || std::strcmp(value,"toolbar")==0) {
             if (*value=='t') live_view::g_devToolbarTap=true;
-            else live_view::g_floorStepReq+=std::atoi(value+6);
+            else {
+                // "floor target part level x z" simulates taking a map pad.
+                int part,level;
+                float x,z;
+                const int site=live_view::g_dbgFloor[0];
+                if (sscanf_s(value+6,"target %d %d %f %f",&part,&level,&x,&z)==4 &&
+                    g_liveWorldMap && site>=0 && halls::SplitParts(site) &&
+                    part>=0 && part<halls::FloorCount(site) && level>=0 && level<halls::LevelCount(site,part) &&
+                    std::isfinite(x+z)) {
+                    live_view::g_padPart=part;
+                    live_view::g_floorWant=live_view::g_floorSlid=level;
+                    live_view::g_floorAnchorOn=live_view::g_glide=true;
+                    live_view::g_floorFollow=live_view::g_followOn=false;
+                    live_view::g_glideX=x-live_view::g_dbgAt[0];
+                    live_view::g_glideZ=z-live_view::g_dbgAt[2];
+                } else live_view::g_floorStepReq+=std::atoi(value+6);
+            }
         }
         else if (std::strcmp(value, "on") == 0) {
             live_view::ResetMouse(), live_view::g_on = live_view::HookCamera();
