@@ -521,7 +521,7 @@ struct LiveDungeonMesh {
         Face(c, d, tip, tip, 0xffb7d1ffu);
         Face(d, a, tip, tip, 0xff596ac2u);
     }
-    void Rod(const halls::Trap &tr, float height) {
+    template<class Clear> void Rod(const halls::Trap &tr, float height, Clear clear) {
         const float dx = tr.pad[1], dz = tr.pad[2];
         const bool across = dx || dz;
         const int count = across ? int(4 * (dx + dz)) : 8;
@@ -529,6 +529,7 @@ struct LiveDungeonMesh {
         for (int i = 0; i <= count; ++i) {
             const float t = 2.0f * i / count - 1;
             const P a{tr.x + t * dx, height + (across ? 0.0f : 0.2f + 0.48f * i), tr.z + t * dz};
+            if (!clear(a)) continue;
             for (int k = 0; k < 8; ++k) {
                 const float angle = k * 0.78539816f;
                 const auto ring = [&](float u, float r) -> P {
@@ -551,7 +552,40 @@ struct LiveDungeonMesh {
             }
         }
     }
-    template <class Visible> void Hazards(Visible visible) {
+    template <class Visible> void Hazards(Visible visible,int site,float focus,uint8_t* client) {
+        // Trace from the visible cut, not the camera behind the removed
+        // roof. Test each cell separately so a wall can split a plate.
+        const Lean lean=LeanNow();
+        const float top=focus+CutOver();
+        const P eye{-(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]),
+                    -(v[4]*v[12]+v[5]*v[13]+v[6]*v[14]),
+                    -(v[8]*v[12]+v[9]*v[13]+v[10]*v[14])};
+        const float above=eye.y-top-float(lean.gx*(eye.x-lean.ax)+lean.gz*(eye.z-lean.az));
+        auto clear=[&](P at) {
+            halls::spin::Vtx q{};
+            if (!Project(at,q) || !out.Inside(q)) return false;
+            const float dx=at.x-eye.x,dy=at.y-eye.y,dz=at.z-eye.z;
+            const float t=g_cutMode==1 ? live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz) : 0;
+            if (t>=1) return false;
+            const float a[3]={eye.x+t*dx,eye.y+t*dy,eye.z+t*dz};
+            if (site==17 && dy<-.01f && at.x>=3480 && at.x<3536 && at.z>=1928 && at.z<1984 && at.y>=960 && at.y<1056) {
+                float hit=0;
+                live_floor::spire_deck::HiddenRay(a[0],a[1],a[2],dx/-dy,dz/-dy,&hit);
+                return hit<=at.y+0.06f;
+            }
+            const float b[3]={at.x,at.y,at.z};
+            float hit[3];
+            return !client || !LiveRay(client,a,b,hit);
+        };
+        auto segments=[&](P a,P b,float width,uint32_t colour) {
+            const int count=std::clamp(int(std::ceil(2*std::hypot(b.x-a.x,b.z-a.z))),1,128);
+            auto point=[&](float i){return P{a.x+(b.x-a.x)*i/count,a.y,a.z+(b.z-a.z)*i/count};};
+            for (int i=0;i<count;++i) {
+                P mid=point(i+0.5f);
+                mid.y+=0.08f;
+                if (clear(mid)) Strip(point(float(i)),point(float(i+1)),width,colour);
+            }
+        };
         const uint64_t now = GetTickCount64();
         for (size_t n = 0; n < halls::g_traps.size(); ++n) {
             const auto &tr = halls::g_traps[n];
@@ -560,8 +594,8 @@ struct LiveDungeonMesh {
             const float x = tr.x, y = tr.y, z = tr.z;
             if (tr.kind == 4) {
                 const float dx = tr.ex - x, dz = tr.ez - z;
-                Strip({x - dx, y, z - dz}, {x + dx, y, z + dz}, 0.32f, 0xff282331u);
-                Strip({x - dx, y + 0.05f, z - dz}, {x + dx, y + 0.05f, z + dz}, 0.12f, 0xff7398bdu);
+                segments({x - dx, y, z - dz}, {x + dx, y, z + dz}, 0.32f, 0xff282331u);
+                segments({x - dx, y + 0.05f, z - dz}, {x + dx, y + 0.05f, z + dz}, 0.12f, 0xff7398bdu);
             } else if (tr.kind == 1) {
                 const bool disabled = n < halls::g_trapLive.size() && halls::g_trapLive[n] == 2;
                 const uint16_t mask = n < halls::g_trapMask.size() ? halls::g_trapMask[n] : 0xffff;
@@ -576,18 +610,19 @@ struct LiveDungeonMesh {
                 for (int i = 0; i < 16; ++i)
                     if (mask & (1u << i)) {
                         const float a = x - 1.5f + i % 4, b = z + 1.5f - i / 4;
+                        if (!clear({a,y+0.12f,b})) continue;
                         Strip({a - 0.48f, y, b}, {a + 0.48f, y, b}, 0.96f, disabled ? 0x99535655u : 0xd52c223fu);
                         if (!disabled)
                             Spike({a, y, b}, {a, y + height, b}, 0.36f);
                     }
             } else if (tr.kind == 3 && (tr.pad[0] & 2)) {
                 // Leave the actual launcher meshes visible. Only span steady electric beams.
-                Strip({x, y, z}, {tr.ex, y, tr.ez}, 0.14f, 0xffffea80u);
+                segments({x, y, z}, {tr.ex, y, tr.ez}, 0.14f, 0xffffea80u);
             }
         }
         for (const auto &pose : halls::g_liveRodPoses)
             if (visible(pose.rail))
-                Rod(pose.rail, pose.height);
+                Rod(pose.rail, pose.height,clear);
         out.Flush();
         const float dt = std::min(0.25f, (now - halls::g_ballsTick) * 0.001f);
         for (const auto &b : halls::g_balls) {
@@ -595,7 +630,7 @@ struct LiveDungeonMesh {
             tr.kind = b.kind, tr.x = b.x + b.vx * dt, tr.y = b.y, tr.z = b.z + b.vz * dt;
             halls::spin::Vtx q{};
             const P pos{tr.x, tr.y, tr.z};
-            if (!visible(tr) || !Project(pos, q) || !out.Inside(q))
+            if (!visible(tr) || !clear(pos) || !Project(pos, q) || !out.Inside(q))
                 continue;
             const float r = std::clamp(std::fabs(p[0]) * vp[2] * 0.45f / Depth(pos), 2.0f, 80.0f);
             const bool fire = b.kind == 2;

@@ -1654,6 +1654,13 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
                         static_cast<UINT>(-1) &&
                     ri.header.dwType == RIM_TYPEMOUSE) {
                     constexpr USHORT kDown = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_WHEEL;
+#ifdef UMM_DEV_BRIDGE
+                    if (g_liveWorldMap && g_spinTurning && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                        g_liveHwnd=msg->hwnd;
+                        InterlockedExchangeAdd(&g_liveDx,ri.data.mouse.lLastX);
+                        InterlockedExchangeAdd(&g_liveDy,ri.data.mouse.lLastY);
+                    }
+#endif
                     if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
                         CaptureMapWheel(g_spinWheel,true,static_cast<SHORT>(ri.data.mouse.usButtonData));
                     if (ri.data.mouse.usButtonFlags & kDown) msg->message = WM_NULL;
@@ -12993,7 +13000,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         }
                     }
                 }
-                if (!halls::spin::g_on) g_spinTurning = false;
+                if (!halls::spin::g_on) g_spinTurning = g_liveWorldMap && s_drag && rmb && !g_settingsOpen && !g_findDialogOpen;
                 // C (Recenter): the view's middle back on you (the game's own recenter moves the flat map under it)
                 {
                     static bool s_cWas = false;
@@ -13040,7 +13047,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 const bool menuUp = mapState[0xf8] == 3 || mapState[0xf8] == 4 || *reinterpret_cast<const uint64_t*>(mapState + 0x542e8) != 0;
                 const bool pinHover = GetTickCount64() - g_spinPinHoverTick < 200;
                 if (g_liveWorldMap && inView) ClearMapViewClickLatch(mapState);
-                g_spinMouse = !menuUp && (inView || (halls::spin::g_on && s_drag));
+                g_spinMouse = !menuUp && (inView || (halls::spin::g_on && s_drag) || (g_liveWorldMap && g_spinTurning));
                 g_spinUp = halls::spin::g_on && !menuUp;
                 if (halls::spin::g_on && !menuUp && !pinHover) ClearMapViewClickLatch(mapState);
             } else {
@@ -21523,8 +21530,15 @@ void Mouse(const float* viewport, float mh, float mv) {
     float dx = perPixel * static_cast<float>(InterlockedExchange(&g_liveDx, 0)), dy = perPixel * static_cast<float>(InterlockedExchange(&g_liveDy, 0));
     if (g_liveWorldMap) {
         static float lastX=0,lastY=0;
-        dx=g_curLeft || g_curRight ? g_curX-lastX : 0;
-        dy=g_curLeft || g_curRight ? g_curY-lastY : 0;
+        // Use relative motion throughout a turn. Cursor positions stop at
+        // the desktop boundary; keep them for pan and absolute devices.
+        static bool relative=false;
+        if (!g_curRight) relative=false;
+        else if (dx!=0 || dy!=0) relative=true;
+        if (!relative) {
+            dx=g_curLeft || g_curRight ? g_curX-lastX : 0;
+            dy=g_curLeft || g_curRight ? g_curY-lastY : 0;
+        }
         lastX=g_curX;
         lastY=g_curY;
     }
@@ -22655,7 +22669,7 @@ void DrawInner(uint8_t* client, void* w) {
                 return selected ? inRange(tr.x, y, tr.z) : y >= lo && y <= hi;
             });
         };
-        if (ui_mesh::Ready()) mesh.Hazards(onFloor);
+        if (ui_mesh::Ready()) mesh.Hazards(onFloor,d,viewY,GameClientOf(client));
         g_legendKinds = halls::DrawTraps(w,
                          [&](float x, float z, float& tsx, float& tsy) {
                              if (!toScreen(x, trapY + 0.2f, z, tsx, tsy)) tsx = tsy = -1e6f;
@@ -23039,14 +23053,14 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     SetClientNear(GameClientOf(client),true);
     SetClientFov(GameClientOf(client),true);
     const bool keys=!g_settingsOpen && !g_keySearchFocused && !g_findDialogOpen && !g_padKeyFocus;
-    const bool mouse=keys && haveCursor && g_spinMouse && inp::GameHasFocus();
+    const bool mouse=keys && (haveCursor || g_spinTurning) && g_spinMouse && inp::GameHasFocus();
     g_curX=mx;
     g_curY=my;
     const long wheel=InterlockedExchange(&g_spinWheel,0);
     InterlockedExchange(&g_liveWheel,mouse ? wheel : 0);
     LONG buttons=0;
     if (mouse && (GetAsyncKeyState(VK_LBUTTON)&0x8000)) buttons|=1;
-    if (mouse && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) buttons|=2;
+    if (mouse && g_spinTurning && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) buttons|=2;
     if ((buttons&1) && !(g_liveButtons&1)) InterlockedIncrement(&g_liveLeftDowns);
     if (!mouse && g_curLeft) g_curDragged=true;
     InterlockedExchange(&g_liveButtons,buttons);
