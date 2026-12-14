@@ -20173,6 +20173,32 @@ int g_manualFloor = -1;      // absolute floor chosen by the user, until recente
 float g_panY = 0.0f, g_panYGoal = 0.0f;
 live_floor::Flight g_flight;
 live_floor::FlightMotion g_velocity;
+// Process-local, zero-initialized by the loader. Shared with the other
+// half of the map / Radiance integration across hot reloads.
+struct MapSpark {
+    SRWLOCK lock;
+    uint64_t requested, rendered;
+    float x,y,z;
+};
+MapSpark* g_mapSpark=nullptr;
+// Keep the overlay available on installations without the native renderer.
+bool ShowMapSpark(bool on,float x=0,float y=0,float z=0) {
+    if (!g_mapSpark && on) {
+        const auto* host=greeneye::Host();
+        if (host && host->keep)
+            g_mapSpark=static_cast<MapSpark*>(host->keep("greeneye.map-spark.1",sizeof(MapSpark)));
+    }
+    if (!g_mapSpark) return false;
+    AcquireSRWLockExclusive(&g_mapSpark->lock);
+    const auto now=GetTickCount64();
+    g_mapSpark->requested=on ? now : 0;
+    g_mapSpark->x=x;
+    g_mapSpark->y=y;
+    g_mapSpark->z=z;
+    const bool visible=on && now-g_mapSpark->rendered<250;
+    ReleaseSRWLockExclusive(&g_mapSpark->lock);
+    return visible;
+}
 bool g_photo = false; // HD base photos run behind the world map.
 float g_landingLift = 0.0f; // framing only, independent of floor selection and picking
 int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
@@ -20224,6 +20250,7 @@ uint8_t* g_camera = nullptr;                    // the game's camera, as the tra
 void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
+    ShowMapSpark(false);
     g_flight = {};
     g_velocity = {};
     g_floorShift = 0, g_panY = g_panYGoal = g_landingLift = 0.0f;
@@ -21781,9 +21808,7 @@ void Mouse(const float* viewport, float mh, float mv) {
     const bool changeFloor=inp::GameHasFocus() && (!g_liveWorldMap || g_spinMouse) &&
                            BindingDown(g_keys.liveFloorWheel);
     if (changeFloor) {
-        const int steps=g_wheelSteps.Step(wheel,GetTickCount64());
-        if (g_flight.active) g_flight.y+=steps;
-        else g_floorStepReq+=steps;
+        g_floorStepReq+=g_wheelSteps.Step(wheel,GetTickCount64());
     } else {
         g_wheelSteps={};
     }
@@ -22168,11 +22193,11 @@ void DrawInner(uint8_t* client, void* w) {
                 }
                 return &original;
             };
-            if (requestedFloor>=0 || g_floorStepReq || g_plan) g_flight={};
+            if (requestedFloor>=0 || g_plan) g_flight={};
             if (g_flight.active) {
                 const int current=std::clamp(mine+g_floorShift,0,total-1);
                 g_manualFloor=g_flight.Track(current,total,storey,[&](const auto& lv,float y) {
-                    return halls::LevelScore(lv,px+g_panX,y,pz+g_panZ);
+                    return halls::LevelScore(lv,px+(g_glide?g_glideX:g_panX),y,pz+(g_glide?g_glideZ:g_panZ));
                 });
                 g_floorShift=g_manualFloor-mine;
                 g_floorFollow=g_followOn=false;
@@ -22370,6 +22395,12 @@ void DrawInner(uint8_t* client, void* w) {
                 goal*=1.f-weight;
             }
             if (g_flight.active) {
+                // A floor step uses the same landing as normal navigation.
+                // Adopt its height once, then resume free movement there.
+                if (at!=start) {
+                    g_flight.y=py+goal;
+                    g_velocity={};
+                }
                 goal=g_flight.y-py;
                 occupiedBelow=0;
             }
@@ -22803,7 +22834,7 @@ void DrawInner(uint8_t* client, void* w) {
         }
         if (canFly) {
             if (g_flight.active) {
-                const char* hint="Space  Rise      C  Descend      Shift  Boost      Home  Recenter";
+                const char* hint="Space  Rise      C  Descend      Shift  Boost      Ctrl + Wheel  Floors      Home  Recenter";
                 const float width=umm_lang::TextWidth(hint)*1.3f+30;
                 const float left=viewport[0]+(viewport[2]-width)*0.5f;
                 const float y=ry+(g_liveWorldMap ? -34.f : 38.f);
@@ -23039,7 +23070,8 @@ void DrawInner(uint8_t* client, void* w) {
     // Draw after the moving traps so the player stays identifiable on every floor.
     if (!remote && (!g_flight.active || std::hypot(g_panX,g_panZ)>1.5f))
         mesh.Player({px, py, pz}, viewY, g_floorShown - g_floorShift, g_floorShown);
-    if (g_flight.active) mesh.Wisp({fx,viewY,fz});
+    const bool nativeSpark=ShowMapSpark(g_flight.active,fx,viewY+0.85f,fz);
+    if (g_flight.active && !nativeSpark) mesh.Wisp({fx,viewY,fz});
     // The key to what is drawn ("Make sure to add a key for the displayed icons", the user, 2026-11-29): the dungeon
     // map's own legend, lower left, with the rows for what this view shows now (last frame's traps, doors and
     // switches; the beacons in view).
@@ -23221,7 +23253,7 @@ void DrawInner(uint8_t* client, void* w) {
     }
     const CursorLight wisp{fx,viewY+0.85f,fz};
     FillLights(true,fx,viewY,fz,g_cutMode==1 ? floorBelow : nullptr,
-               g_flight.active ? &wisp : illuminate ? &cursor : nullptr);
+               g_flight.active && !nativeSpark ? &wisp : illuminate ? &cursor : nullptr);
     if (!g_curRight) {
         // the name under the pointer
         if (g_uiOver >= 4 && g_uiOver <= 16) {
