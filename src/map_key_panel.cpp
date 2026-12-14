@@ -8774,6 +8774,8 @@ void DrawFilterNotice(void* widgetRaw, const float* rootRect, bool onHud = false
 }
 #include "chest_silhouette.inl"
 #include "vein_sight.inl"
+bool LocalPlayerY(uint8_t* client, float& y);
+#include "map_pings.inl"
 #include "chest_glow.inl"
 
 // The enabled ore deposits on the world map, drawn by the mod (the game's marker arrays are far too small for
@@ -12806,6 +12808,20 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         const bool padClick = g_mapCursorIn && !g_settingsOpen && !g_findDialogOpen &&
             !(mx >= g_lastPanelX && mx <= g_lastPanelX+g_lastPanelW && my >= g_lastPanelY && my <= g_lastPanelY+g_lastPanelH) &&
             !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_SHIFT) && !KeyIsDown(VK_MENU);
+        if (!g_liveWorldMap && !halls::spin::g_on && map_pings::count) {
+            float zoom,ox,oy,worldH;
+            if (LevelMapView(mapState,zoom,ox,oy,worldH)) {
+                auto* hit=map_pings::DrawMap(root.raw,[&](const auto& p,float& x,float& y) {
+                    x=ox+p.x*zoom;
+                    y=oy+(worldH-p.z)*zoom;
+                    return x>rootRect[0] && x<rootRect[0]+rootW && y>rootRect[1]+115 && y<rootRect[1]+rootH-150;
+                },padClick && !mapState[0xf8],mx,my);
+                if (hit) {
+                    ClearMapViewClickLatch(mapState);
+                    if (clicked) { hit->hidden=true; clicked=false; }
+                }
+            }
+        }
         halls::g_clickedPad = -1;
         if (!g_liveWorldMap && !halls::spin::g_on && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
         if (!g_liveWorldMap && !halls::spin::g_on) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
@@ -18399,29 +18415,15 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             }
         }
 
-        // Also draw active multiplayer map pings if present (*(g + 0xd0) + 0x15688, count at +0x16088)
-        if (auto* g = static_cast<uint8_t*>(GetUiG())) {
-            if (uint8_t* d0 = M.pingsOn ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr) {
-                uint8_t pingCount = d0[M.pingCount];
-                if (pingCount > 0 && pingCount <= 16) {
-                    const void* pingIcon = GetIconRefForType(client, 0x83405288u);
-                    if (!pingIcon) pingIcon = GetIconRefForType(client, 0x26d18a06u);
-                    for (uint8_t p = 0; p < pingCount; ++p) {
-                        uint8_t* pm = d0 + M.pings + static_cast<size_t>(p) * 0xA0;
-                        const float ox=shared_pins::FromFixed(*reinterpret_cast<const int64_t*>(pm+0x10));
-                        const float oz=shared_pins::FromFixed(*reinterpret_cast<const int64_t*>(pm+0x20));
-                        float dxM = ox - playerX;
-                        float dzM = oz - playerZ;
-                        MmRotate(dxM, dzM);
-                        if (std::abs(dxM) <= radiusMeters && std::abs(dzM) <= radiusMeters && pingIcon) {
-                            float osx = vcx + dxM * pxPerMeterX;
-                            float osy = vcy - dzM * pxPerMeterY;
-                            float pSz = 20.0f * btnScale;
-                            DrawIconRectAbs(anchor.raw, pingIcon, osx - pSz * 0.5f, osy - pSz * 0.5f, pSz, pSz, 0xFFFFFFFFu, 1.0f);
-                        }
-                    }
-                }
-            }
+        for (unsigned i=0;i<map_pings::count;++i) {
+            const auto& p=map_pings::list[i];
+            if (p.hidden) continue;
+            float dx=p.x-playerX,dz=p.z-playerZ;
+            MmRotate(dx,dz);
+            const float x=vcx+dx*pxPerMeterX,y=vcy-dz*pxPerMeterY;
+            const float r=8*btnScale;
+            if (std::fabs(x-vcx)+3*r<radiusMeters*pxPerMeterX && std::fabs(y-vcy)+3*r<radiusMeters*pxPerMeterY)
+                map_pings::Ring(anchor.raw,x,y,p.Color(),r);
         }
 
         UMM_FN_LAP(PerfMmPlayers);
@@ -22528,24 +22530,6 @@ void DrawInner(uint8_t* client, void* w) {
             ++drawn;
         }
     }
-    // Active multiplayer pings live separately from the map's permanent
-    // markers. Project their full position using this frame's 3D camera.
-    if (M.pingsOn) if (auto* ui=static_cast<uint8_t*>(GetUiG())) {
-        auto* state=*reinterpret_cast<uint8_t**>(ui+0xd0);
-        const int count=state ? state[M.pingCount] : 0;
-        for (int i=0;i<count && count<=16;++i) {
-            auto* pos=reinterpret_cast<const int64_t*>(state+M.pings+i*0xa0+0x10);
-            const float x=shared_pins::FromFixed(pos[0]), y=shared_pins::FromFixed(pos[1]), z=shared_pins::FromFixed(pos[2]);
-            if (!inRange(x,y,z) || !toScreen(x,y,z,sx,sy)) continue;
-            // Animate the radius only. The centre follows the world hit on every frame.
-            const float phase = float(GetTickCount64() % 1400) / 1400.f;
-            const float radius = 14.f + phase * 24.f;
-            DrawAssetRectAbs(w,kMapPulseRingPrimitive,sx-radius,sy-radius,2*radius,2*radius,0xff3cc8ffu,0.85f*(1-phase));
-            DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-14,sy-14,28,28,0xff070808u,1.f);
-            DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-12,sy-12,24,24,0xff3cc8ffu,1.f);
-            DrawAssetRectAbs(w,kCirclePrimitive,sx-3,sy-3,6,6,0xff3cc8ffu,1.f);
-        }
-    }
     if (selected) {
         if (!g_lootSection.empty()) {
             halls::LoadSteps(g_lootSection);
@@ -22860,6 +22844,13 @@ void DrawInner(uint8_t* client, void* w) {
             else DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 14.0f, sy - 14.0f, 28.0f, 28.0f, 0xff3cc8f8u, 1.0f);
         }
     }
+    // Pings remain visible across floor cuts. Pick the same projected
+    // foot as the ring, even when a different surface is under the cursor.
+    if (map_pings::count) map_pings::Pillars(w,view,proj,viewport,true);
+    auto* pingHit=map_pings::DrawMap(w,[&](const auto& p,float& x,float& y) {
+        return toScreen(p.x,p.y,p.z,x,y) && y>viewport[1]+115 && y<viewport[1]+viewport[3]-180;
+    },!g_uiOver && !g_curRight && !g_menu,g_curX,g_curY);
+    if (pingHit) hoverPin=haveSpot=false;
     // A click that moved nothing opens the menu beside the pointer (Set / Clear Waypoint, Send Ping: the game's own
     // commands, for the pin under the pointer or the ground it points at); a second click within 0.4 s off the menu
     // glides the view there instead. A click on a row does it; any other click closes the menu.
@@ -22945,6 +22936,9 @@ void DrawInner(uint8_t* client, void* w) {
                     g_glideX = std::max(-kPanMax, std::min(kPanMax, spotX - px));
                     g_glideZ = std::max(-kPanMax, std::min(kPanMax, spotZ - pz));
                 }
+            } else if (pingHit) {
+                pingHit->hidden=true;
+                if (g_liveWorldMap) ClearMapViewClickLatch(g_lastMapState);
             } else if (g_liveWorldMap && hoverMarker) {
                 AlignLiveMenu(g_lastMapState,hoverW[0],hoverW[2],hoverX,hoverY);
                 g_clickPin=hoverMarker;
@@ -23316,6 +23310,7 @@ void DrawHudMinimapOverlay() {
     }
     {
         UMM_PERF(PerfGlowDraw);
+        map_pings::Refresh(client);
         chest_glow::DrawMarkers(client); // GG's chests on screen, through walls
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
         live_view::Draw(client); // the map's pins over the world (dev live-view mockup; off unless a base photo is being taken)
@@ -24577,8 +24572,7 @@ bool PlaceNameHidden(uint8_t* mapState, uint8_t* pin) {
         return false;
     }
 }
-// The flat World widget still runs under the embedded camera. Its ping
-// list is separate from the permanent map pins. Draw those only in 3D.
+// Replace the flat game's ping icons with the same dismissible rings on both maps.
 bool LivePingMarker(const uint8_t* m) {
     if (!M.pingsOn || !m) return false;
     auto* ui = static_cast<uint8_t*>(GetUiG());
@@ -24596,7 +24590,7 @@ uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     bool nudged = false;
     {
         greeneye::Lease lease;
-        if (lease && g_worldMapModded && g_liveWorldMap && pin &&
+        if (lease && g_worldMapModded && (g_liveWorldMap || !halls::spin::g_on) && pin &&
             LivePingMarker(*reinterpret_cast<const uint8_t* const*>(pin + 8))) return 0;
         nudged = lease && g_worldMapModded && mapState && pin && NudgePin(static_cast<uint8_t*>(mapState), pin, moved);
         if (lease && g_worldMapModded && mapState && pin) {
