@@ -334,6 +334,23 @@ int main(int argc, char** argv) {
     // absent from the walk grid. Floor 10 is a distant teleport section.
     lower.lo=1023; lower.hi=1026;
     lower.rows.Build(lower);
+    // The sealed area above the Floor 8 corridor must never mask the
+    // corridor as the automatic wall cut rises and falls while panning.
+    assert(deck::HiddenRay(3507.5f,1032,1965.5f,0,0));
+    for (float top : {1028.f,1029.9f,1030.5f,1032.f,1035.f}) {
+        const float cut=top-deck::CeilingTrim(17,lower,top,0,0,3508,1965);
+        assert(cut>1025 && cut<1030 && cut<=top);
+        assert(!deck::HiddenRay(3507.5f,cut,1965.5f,0,0,&hitY) && hitY==1023);
+        assert(deck::CeilingTrim(16,lower,top,0,0,3508,1965)==0);
+    }
+    for (int i=0;i<=10;++i) {
+        const float fraction=i/10.f;
+        const float top=1029.85f+7*fraction;
+        const float gx=.61f*fraction,gz=.14f*fraction;
+        const float trim=deck::CeilingTrim(17,lower,top,gx,gz,3526,1960);
+        assert(top-trim-15*gx+9*gz<1030);
+        if (i==10) assert(trim==0);
+    }
     for (float focus : {1031.f,1047.f,1013.f}) {
         bool pool=false, pillars=false, corridor=false;
         live_floor::FrameCells(17,lower,3519,1953,40,focus,true,[&](float x,float y,float z) {

@@ -22239,7 +22239,10 @@ void DrawInner(uint8_t* client, void* w) {
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
     poolCut = std::max(preview,poolCut*std::clamp((g_feetY-1028)/3,0.f,1.f));
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview*std::clamp((view[2]-0.45f)*3.f,0.f,1.f));
+    // Keep the climb above the corridor even when looking straight
+    // along it. A plane rising only along Z hits the sealed deck first.
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0,
+            GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
@@ -22253,6 +22256,12 @@ void DrawInner(uint8_t* client, void* w) {
         const float plane=g_feetY+g_cutHeight+LeanNow().lift-autoTrim;
         const float target=top+poolCut*(lip-top);
         g_wallTrim+=std::min(0.f,plane-target);
+    }
+    if (adjustCut && g_cutAuto && !g_photo && !reveal) {
+        const Lean lean=LeanNow();
+        const float automaticTop=g_feetY+g_cutHeight+lean.lift-g_wallTrim-g_cutOffset;
+        g_wallTrim+=live_floor::spire_deck::CeilingTrim(cutSite,*selected,automaticTop,
+                                                        lean.gx,lean.gz,lean.ax,lean.az);
     }
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)

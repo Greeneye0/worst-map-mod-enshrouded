@@ -239,6 +239,39 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=null
     }
     return false;
 }
+// A sealed deck is hidden from above, but its underside is a ceiling
+// for the playable room below. Keep the cut in air, even when adjacent
+// tall walls raise the automatic room height. Only use columns with a
+// real floor and a continuous air gap beneath the hidden solid.
+template<class Grid>
+float CeilingTrim(int site,const Grid& grid,float top,float gx,float gz,double ax,double az) {
+    if (site!=17 || grid.w<=0 || top<=grid.lo+2) return 0;
+    float trim=0;
+    for (const auto& deck : decks) {
+        if (deck.y<=grid.hi || deck.y>grid.hi+16 || (gx==0 && gz==0 && top<grid.hi)) continue;
+        for (int j=0;j<deck.h;++j) for (int i=0;i<deck.w;++i) {
+            if (!(deck.rows[j] & (1ULL<<i))) continue;
+            const int x=deck.x0+i,z=deck.z0+j;
+            if (x<grid.x0 || z<grid.z0) continue;
+            const int ix=(x-grid.x0)/2,iz=(z-grid.z0)/2;
+            if (ix>=grid.w || iz>=grid.h) continue;
+            const int floor=grid.span[2*(size_t(iz)*grid.w+ix)];
+            if (floor==65535 || floor<961 || floor>=deck.y-2) continue;
+            const int at=(x-3480)*56+z-1928;
+            const auto solid=[&](int y) {
+                return (columns[y<992 ? 2 : 0][at] >> (y<992 ? y-960 : y-992)) & 1;
+            };
+            if (!solid(floor-1) || solid(floor) || solid(floor+1)) continue;
+            int roof=deck.y-1;
+            if (!solid(roof)) continue;
+            while (roof>floor+2 && solid(roof-1)) --roof;
+            const float high=top+float(gx*(x-ax)+gz*(z-az))+std::max(0.f,gx)+std::max(0.f,gz);
+            trim=std::max(trim,high-(roof-0.12f));
+        }
+    }
+    return trim;
+}
+
 // Floor 7's central roof is a separate height tier. The same roof
 // that is ignored by the automatic cut must not raise its focus when
 // a pan moves beyond the last nearby sample of the playable floor.
