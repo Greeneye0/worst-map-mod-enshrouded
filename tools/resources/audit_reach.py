@@ -69,18 +69,21 @@ def spire_decks():
     ground = air[:,:,1:] & solid[:,:,:-1]
     for h in np.flatnonzero(ground.any(axis=(0,1))):
         yield (17,1,0),973,int(h+1+lo[2]),np.argwhere(ground[:,:,h])+lo[:2]
-    # The recess beside the lava opens into the room above, so an air
-    # flood misses it. Follow only the connected Y989 floor, stopping at
-    # the partitions. This surface is absent from the sampled walk grids.
+    # Both recesses beside the lava open into the room above, so an air
+    # flood misses them. Follow each Y989 surface to its partitions.
+    # Neither surface is present in the sampled walk grids.
     h = 989-lo[2]
     ids,_ = ndimage.label(solid[:,:,h-1] & ~solid[:,:,h] & ~solid[:,:,h+1])
-    label = ids[3514-lo[0],1966-lo[1]]
-    cells = np.argwhere(ids==label)+lo[:2]
-    if (not label or len(cells)!=104 or tuple(cells.min(0))!=(3496,1962)
-            or tuple(cells.max(0))!=(3519,1968)
-            or any(y==h and ids[x,z]==label for x,z,y in anchors)):
-        raise ValueError("Review Springlands lava-side recess")
-    yield (17,2,0),993,989,cells
+    for z,count,lower,upper in (
+            (1966,104,(3496,1962),(3519,1968)),
+            (1951,80,(3504,1946),(3519,1952))):
+        label = ids[3514-lo[0],z-lo[1]]
+        cells = np.argwhere(ids==label)+lo[:2]
+        if (not label or len(cells)!=count or tuple(cells.min(0))!=lower
+                or tuple(cells.max(0))!=upper
+                or any(y==h and ids[x,z]==label for x,z,y in anchors)):
+            raise ValueError(f"Review Springlands lava-side recess at Z{z}")
+        yield (17,2,0),993,989,cells
     for key,c in floors:
         base = int(c[:,2].min())
         for y in np.unique(c[:,2]):
@@ -164,7 +167,7 @@ def bake_spire_solids():
 
 def bake_decks():
     # Y1013 is already handled by the live cut over the teleport room.
-    reviewed = {(989,104),(971,56),(973,271),(993,736),(1001,173),(1009,318),(1013,232),
+    reviewed = {(989,80),(989,104),(971,56),(973,271),(993,736),(1001,173),(1009,318),(1013,232),
                 (1023,86),(1023,154),(1031,40)}
     rows = ['// audit_reach.py --spire-deck --write']
     for key,base,y,cells in spire_decks():

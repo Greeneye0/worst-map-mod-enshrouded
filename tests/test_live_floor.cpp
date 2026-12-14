@@ -171,6 +171,13 @@ int main(int argc, char** argv) {
     assert(deck::HiddenRay(3516,977,1966,0,0));
     assert(deck::HiddenRay(3522,977,1969,-1,-0.6f));
     assert(!deck::HiddenRay(3514,977,1959,0,0));
+    // Both arms of the recessed floor between pad B and the lava.
+    assert(deck::HiddenRay(3507,996.88f,1951,0,0));
+    assert(deck::HiddenRay(3516,996.88f,1948,0,0));
+    assert(deck::HiddenRay(3512.07f,996.88f,1951.74f,-0.0178f,0.00009f));
+    assert(!deck::HiddenRay(3506.5f,996.88f,1943.5f,0,0));
+    assert(!deck::HiddenRay(3508,996.88f,1957,0,0));
+    assert(!live_floor::Excluded(17,3514,981,1951));
     assert(!deck::HiddenRay(3516,984,1966,0,0));
     assert(!live_floor::Excluded(17,3516,981,1966));
     // Floor 4 remains hidden while looking down from floor 5.

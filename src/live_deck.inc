@@ -17,6 +17,10 @@
         0xff0000ULL, 0xff0000ULL, 0xff0000ULL, 0xff0000ULL,
         0xffffffULL, 0xffffffULL, 0xffffffULL,
     }},
+    {993, 989, 3504, 1946, 16, 7, {
+        0xff00ULL, 0xff00ULL, 0xff00ULL, 0xff00ULL,
+        0xffffULL, 0xffffULL, 0xffffULL,
+    }},
     {993, 993, 3489, 1938, 38, 39, {
         0x3333000000ULL, 0x3fff800000ULL, 0x3fff800000ULL, 0x3fff800000ULL,
         0x3fff800037ULL, 0x3fff800077ULL, 0x3fff800077ULL, 0x3fff800077ULL,
