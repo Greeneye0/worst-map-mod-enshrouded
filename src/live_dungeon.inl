@@ -127,7 +127,15 @@ struct LiveDungeonMesh {
                     }
                 }
         });
-        live_floor::FrameWalls(site,lv,cavityCut,mark);
+        live_floor::FrameWalls(site,lv,cavityCut,mark,cx,cz,std::min(reach,90));
+        if (live_floor::spire_jump::OnFloor(site,lv.lo,lv.hi) && cavityCut>0) {
+            using Window=live_floor::spire_jump::Window;
+            for (int j=int(Window::back);j<int(Window::lipZ);++j) {
+                const float wx=Window::right-1;
+                const float top=std::min(live_floor::ShaftCeiling(j),cavityCut+LeanAt(wx,j));
+                if (top>lv.lo) stamp({wx,top,float(j)});
+            }
+        }
         // Carry the frame up to any exposed landing, including the
         // edge of the climb outside the selected floor's walking grid.
         if (above && cavityCut>0 && above->w>0 && above->lo<=cavityCut+2) {

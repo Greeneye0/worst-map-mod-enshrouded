@@ -44,6 +44,18 @@ int main(int argc, char** argv) {
     })==108.65f);
     assert(live_floor::PoolPreview(3519,1953,.73f,-.52f,.44f)==1);
     assert(live_floor::PoolPreview(3519,1953,.01f,-1,0)==0);
+    // Interior gap at X=7. The wall survey must reach the far room
+    // and ignore an isolated prop at the perimeter.
+    for (int j=0;j<room.h;++j) room.span[2*(j*room.w+3)]=65535;
+    auto outer=[](float x,float,float z){
+        assert(x==11);
+        return z==5 ? 103.f : 114.f;
+    };
+    assert(live_floor::ExteriorTop(4,room,3,100,5,1,0,outer)==113.85f);
+    assert(live_floor::ExteriorTop(4,room,3,100,5,0,0,outer)==0);
+    assert(live_floor::ExteriorTop(4,room,3,100,5,1,0,[](float,float,float){return -1.f;})==0);
+    assert(live_floor::ShaftCeiling(1959)==1037);
+    assert(live_floor::ShaftCeiling(1945)==1029);
     namespace deck = live_floor::spire_deck;
     for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
         for (float facing : {-1.f,1.f}) {
@@ -84,6 +96,9 @@ int main(int argc, char** argv) {
         if (y==1007.95f) ++faces;
     };
     live_floor::FrameWalls(17,wallRoom,1007.95f,count);
+    assert(faces==6);
+    faces=0;
+    live_floor::FrameWalls(4,wallRoom,1007.95f,count);
     assert(faces==6);
     wallRoom.span[2]=65535;
     faces=0;

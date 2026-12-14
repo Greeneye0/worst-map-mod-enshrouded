@@ -274,6 +274,17 @@ inline bool Excluded(int site, float x, float y, float z) {
     return false;
 }
 
+// The east edge of the jump shaft borders the tower exterior. Trace
+// the last air column against it, including the underside of the stairs.
+inline float ShaftCeiling(int z) {
+    constexpr int x=int(spire_jump::Window::right)-1;
+    if (z<1928 || z>=1984) return 0;
+    const auto bits=spire_deck::columns[0][(x-3480)*56+z-1928];
+    for (int y=spire_jump::height+2;y<1056;++y)
+        if ((bits>>(y-992))&1) return float(y);
+    return 0;
+}
+
 // Springlands Spire ceiling undersides from the terrain audit. Leave
 // low rooms, sloping routes and the puzzle cutaway on their normal cut.
 inline float WallLimit(int site,float base) {
@@ -284,6 +295,38 @@ inline float WallLimit(int site,float base) {
     if (base==993) return 999.95f;
     if (base==997 || base==1001) return 1007.95f;
     return 0;
+}
+
+// Look along parallel rows toward the visible perimeter. A doorway
+// or an interior partition has more walk cells beyond it. A sealed
+// cavity ends the row even if another room exists behind the cavity.
+template<class Grid,class Probe>
+float ExteriorTop(int site,const Grid& grid,float x,float floor,float z,float vx,float vz,Probe probe) {
+    if (std::hypot(vx,vz)<0.25f || !grid.w || !grid.h) return 0;
+    const bool eastWest=std::fabs(vx)>std::fabs(vz);
+    const int dir=(eastWest?vx:vz)>0 ? 1 : -1;
+    const int cx=int(std::floor((x-grid.x0)/2)), cz=int(std::floor((z-grid.z0)/2));
+    float heights[7];
+    int n=0;
+    for (int row=-3;row<=3;++row) {
+        int edge=-1;
+        float wx=0,wz=0,y=0;
+        for (int k=0;k<(eastWest?grid.w:grid.h);++k) {
+            const int i=cx+(eastWest?k*dir:row), j=cz+(eastWest?row:k*dir);
+            if (i<0 || j<0 || i>=grid.w || j>=grid.h) break;
+            const float a=float(grid.x0+2*i+1), b=float(grid.z0+2*j+1);
+            const int h=grid.span[2*(size_t(j)*grid.w+i)];
+            if (Excluded(site,a,h==65535?floor:float(h),b)) break;
+            if (h==65535) continue;
+            wx=a; wz=b; y=float(h); edge=k;
+        }
+        if (edge<0 || edge>12 || std::fabs(y-floor)>3) continue;
+        const float roof=probe(wx,y+1.25f,wz);
+        if (roof>y+2) heights[n++]=roof;
+    }
+    if (n<2) return 0;
+    std::sort(heights,heights+n);
+    return heights[(n-1)/2]-0.15f;
 }
 
 // Return the nearest real walk surface in the local grid. A remote
@@ -374,14 +417,16 @@ inline float RoomTop(int site,float base,float x,float z,float vx,float vy,float
 // Preserve the projected face beside a missing or sealed walk cell.
 // The final voxel mask can still remove cavity floors behind that face.
 template<class Grid,class Stamp>
-void FrameWalls(int site,const Grid& grid,float top,Stamp stamp) {
-    if (site!=17 || top<=grid.lo) return;
+void FrameWalls(int site,const Grid& grid,float top,Stamp stamp,
+                int cx=0,int cz=0,int reach=100000) {
+    if (top<=grid.lo || grid.w<=0) return;
     auto valid=[&](int i,int j) {
         if (i<0 || j<0 || i>=grid.w || j>=grid.h) return false;
         const auto y=grid.span[2*(size_t(j)*grid.w+i)];
         return y!=65535 && !Excluded(site,float(grid.x0+2*i+1),y,float(grid.z0+2*j+1));
     };
-    for (int j=0;j<grid.h;++j) for (int i=0;i<grid.w;++i) {
+    for (int j=std::max(0,cz-reach);j<std::min(grid.h,cz+reach+1);++j)
+    for (int i=std::max(0,cx-reach);i<std::min(grid.w,cx+reach+1);++i) {
         if (!valid(i,j)) continue;
         const float y=grid.span[2*(size_t(j)*grid.w+i)];
         auto edge=[&](int dx,int dz) {

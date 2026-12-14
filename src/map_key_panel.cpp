@@ -20980,7 +20980,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut, float lip) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut, float lip, float across) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -21011,10 +21011,15 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         // The flight above the lava rises toward the landing. Pass under
         // it while keeping the landing, without moving the camera down.
         using Window = live_floor::spire_jump::Window;
-        g_leanGX = 0;
-        g_leanGZ = Window::rise * poolCut;
-        g_leanAX = ax, g_leanAZ = poolCut > 0 ? Window::lipZ : az;
+        // Pivot at the outside wall. Leave the near side open while
+        // raising the climbing grid to the underside of the ceiling.
+        const float roof=live_floor::ShaftCeiling(int(Window::lipZ)-1);
+        g_leanGX = 0.61f * across;
+        g_leanGZ = Window::rise * poolCut - 0.18f * across;
+        g_leanAX = across>0 ? Window::right-1 : ax;
+        g_leanAZ = poolCut > 0 ? Window::lipZ : az;
         g_leanLift = lift + poolCut * (lip - h0 - g_cutHeight + trim - lift);
+        if (roof>lip) g_leanLift+=across*(roof-0.15f-lip);
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -22146,7 +22151,7 @@ void DrawInner(uint8_t* client, void* w) {
             // Sample the local ceiling even on flat storeys. Reuse the
             // survey between frames and invalidate on movement or floor change.
             static const halls::DetailLevel* last=nullptr;
-            static float lx=0,ly=0,lz=0,measured=0;
+            static float lx=0,ly=0,lz=0,measured=0,exterior=0;
             static uint64_t next=0;
             const auto now=GetTickCount64();
             if (last!=selected || now>=next || std::fabs(ly-base)>1 || std::hypot(x-lx,z-lz)>3) {
@@ -22154,13 +22159,15 @@ void DrawInner(uint8_t* client, void* w) {
                 const auto state=g_pickState;
                 float saved[3]; std::copy_n(g_pickAt,3,saved);
                 auto* game=GameClientOf(client);
-                measured=live_floor::SurveyTop(*selected,floorAbove,x,base,z,[&](float sx,float sy,float sz) {
+                const auto probe=[&](float sx,float sy,float sz) {
                     const float a[3]={sx,sy,sz}, b[3]={sx,sy+std::min(g_dist,24.f),sz};
                     float hit[3];
                     if (!game) return -1.f;
                     if (LiveRay(game,a,b,hit)) return hit[1];
                     return g_terrainRay && g_pickState==4 ? 0.f : -1.f;
-                });
+                };
+                measured=live_floor::SurveyTop(*selected,floorAbove,x,base,z,probe);
+                exterior=live_floor::ExteriorTop(dHere,*selected,x,base,z,view[2],view[10],probe);
                 g_pickState=state;
                 std::copy_n(saved,3,g_pickAt);
             }
@@ -22168,6 +22175,12 @@ void DrawInner(uint8_t* client, void* w) {
             // cut. Elsewhere leave enough distance between the eye and cut.
             if (!roomTop && measured>base && !(dHere==17 && selected->lo==1009))
                 roomTop=std::min(measured,base-g_dist*view[6]-1.25f);
+            // The outer face may rise past the next landing. Keep a
+            // lower ceiling over the room itself from covering the floor.
+            if (exterior>base && !(dHere==17 && selected->lo==1009)) {
+                const float safe=measured>base ? std::min(measured+0.2f,exterior) : exterior;
+                roomTop=std::max(roomTop,std::min(safe,base-g_dist*view[6]-1.25f));
+            }
             if (live_floor::spire_jump::OnFloor(dHere,selected->lo,selected->hi)) {
                 const float landing=live_floor::NearbyLanding(floorAbove,x,z,base,16);
                 if (landing>base) {
@@ -22212,7 +22225,7 @@ void DrawInner(uint8_t* client, void* w) {
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
     poolCut = std::max(preview,poolCut*std::clamp((g_feetY-1028)/3,0.f,1.f));
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview*std::clamp((view[2]-0.45f)*3.f,0.f,1.f));
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
