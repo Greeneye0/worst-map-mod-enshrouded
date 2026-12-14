@@ -1011,6 +1011,31 @@ inline float OccupiedWeight(bool localFloor,float panX,float panZ,float goal) {
     return std::clamp((18.f-std::hypot(panX,panZ))/6.f,0.f,1.f);
 }
 
+// Free flight owns world altitude. Floor changes only select the map
+// data and label. Prefer nearby scanned passages, with a small bias
+// toward the current floor where the two volumes overlap.
+struct Flight {
+    bool active=false;
+    float y=0;
+    template<class Lookup,class Score>
+    int Track(int current,int count,Lookup lookup,Score score) {
+        float bottom=1e9f, top=-1e9f;
+        for (int i=0;i<count;++i) if (const auto* level=lookup(i)) {
+            bottom=std::min(bottom,float(level->lo));
+            top=std::max(top,float(level->hi));
+        }
+        if (bottom>=top) return current;
+        y=std::clamp(y,bottom,top);
+        const int previous=current;
+        float best=1e9f;
+        for (int i=0;i<count;++i) if (const auto* level=lookup(i)) {
+            const float cost=score(*level,y)+(i==previous ? 0.f : 0.75f);
+            if (cost<best) { best=cost; current=i; }
+        }
+        return current;
+    }
+};
+
 inline float Blend(float dt, float rate) {
     return 1.0f - std::exp(-rate * std::clamp(dt, 0.0f, 0.1f));
 }

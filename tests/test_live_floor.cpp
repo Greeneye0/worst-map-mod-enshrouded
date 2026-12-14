@@ -14,6 +14,23 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    {
+        Grid levels[2]{};
+        levels[0].lo=850; levels[0].hi=872;
+        levels[1].lo=872; levels[1].hi=890;
+        live_floor::Flight flight{true,877};
+        auto lookup=[&](int i){return &levels[i];};
+        auto score=[](const Grid& g,float y){return std::fabs(y-(g.lo==850 ? 867.f : 877.f));};
+        assert(flight.Track(0,2,lookup,score)==1 && flight.y==877);
+        flight.y=872.25f;
+        assert(flight.Track(0,2,lookup,score)==0 && flight.y==872.25f);
+        assert(flight.Track(1,2,lookup,score)==1);
+        flight.y=849;
+        assert(flight.Track(1,2,lookup,score)==0 && flight.y==850);
+        flight.y=900;
+        assert(flight.Track(0,2,lookup,score)==1 && flight.y==890);
+        assert(flight.Track(1,2,lookup,[](const Grid&,float){return 1e9f;})==1);
+    }
     for (float focus : {4292.f,4300.f,4310.f}) {
         const float rise=live_floor::HunterWallRise(focus,1855,845,-0.84f,851,0.12f,0);
         assert(std::fabs(851+(focus-4262.4f)*(rise-0.12f)-859.25f)<0.01f);

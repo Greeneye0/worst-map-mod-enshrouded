@@ -20160,6 +20160,7 @@ int g_floorShift = 0;        // floors from yours (0: yours)
 int g_padPart = -1; // remote part of a vault reached via a map pad
 int g_manualFloor = -1;      // absolute floor chosen by the user, until recenter or close
 float g_panY = 0.0f, g_panYGoal = 0.0f;
+live_floor::Flight g_flight;
 bool g_photo = false; // HD base photos run behind the world map.
 float g_landingLift = 0.0f; // framing only, independent of floor selection and picking
 int g_floorShown = -1; // (for the label; -1: not in a dungeon with floors)
@@ -20211,6 +20212,7 @@ uint8_t* g_camera = nullptr;                    // the game's camera, as the tra
 void ResetMouse() {
     InterlockedExchange(&g_liveDx, 0), InterlockedExchange(&g_liveDy, 0), InterlockedExchange(&g_liveWheel, 0);
     InterlockedExchange(&g_liveButtons, 0), InterlockedExchange(&g_liveLeftDowns, 0);
+    g_flight = {};
     g_floorShift = 0, g_panY = g_panYGoal = g_landingLift = 0.0f;
     g_padPart = g_manualFloor = g_floorSlid = -1;
     g_floorKeep = false;
@@ -21501,19 +21503,22 @@ void History(bool keys, bool checkpoint = false) {
         struct ViewState {
             float panX, panZ, dist, yaw, tilt;
             int floor, manualFloor, padPart;
+            live_floor::Flight flight;
         };
         static ViewState s_settled{}, s_seen{};
         static std::vector<ViewState> s_undo, s_redo;
         static uint64_t s_changed = 0;
         static bool s_undoWas = false, s_redoWas = false;
-        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift, g_manualFloor, g_padPart};
+        const ViewState live{g_glide ? g_glideX : g_panX, g_glide ? g_glideZ : g_panZ, g_distGoal, g_yaw, g_tilt, g_floorShift, g_manualFloor, g_padPart, g_flight};
         const auto same = [](const ViewState& a, const ViewState& b) {
             return std::fabs(a.panX - b.panX) + std::fabs(a.panZ - b.panZ) < 0.5f && std::fabs(a.dist - b.dist) < 0.5f && std::fabs(a.yaw - b.yaw) < 0.01f &&
-                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor && a.manualFloor == b.manualFloor && a.padPart == b.padPart;
+                   std::fabs(a.tilt - b.tilt) < 0.01f && a.floor == b.floor && a.manualFloor == b.manualFloor && a.padPart == b.padPart &&
+                   a.flight.active==b.flight.active && (!a.flight.active || std::fabs(a.flight.y-b.flight.y)<0.05f);
         };
         const auto apply = [&](const ViewState& v) {
             g_glide = true, g_glideX = v.panX, g_glideZ = v.panZ;
             g_distGoal = v.dist, g_yaw = v.yaw, g_tilt = v.tilt;
+            g_flight = v.flight;
             g_manualFloor = v.manualFloor;
             g_padPart = v.padPart;
             g_floorWant = -1;
@@ -21606,8 +21611,12 @@ void Keys() {
     // the floor keys (Ctrl + Up / Down as they ship: the arrows alone slide the view, so not while a floor key is held)
     const bool floorUp = BindingDown(g_keys.floorUp), floorDown = BindingDown(g_keys.floorDown);
     static bool s_floorUp = false, s_floorDown = false;
-    if (floorUp && !s_floorUp) ++g_floorStepReq;
-    if (floorDown && !s_floorDown) --g_floorStepReq;
+    if (g_flight.active) {
+        g_flight.y+=(int(floorUp)-int(floorDown))*8.f*dt;
+    } else {
+        if (floorUp && !s_floorUp) ++g_floorStepReq;
+        if (floorDown && !s_floorDown) --g_floorStepReq;
+    }
     s_floorUp = floorUp, s_floorDown = floorDown;
     const bool floorKey = floorUp || floorDown;
     // (a key binding holds only with exactly its own modifiers: with Shift down "W" was no longer W, and the fast key
@@ -21628,7 +21637,7 @@ void Keys() {
     const float fast = fastHeld ? 3.0f : 1.0f; // (the fast key held: three times the slide)
     if (fwd != 0.0f || side != 0.0f) Pan(fwd * g_dist * 0.9f * fast * dt, side * g_dist * 0.9f * fast * dt), g_glide = false;
     // (back to you, and back to the map's own look: north up, straight down; as the 3D map's Reset View)
-    if (BindingDown(g_keys.liveHome)) g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = remoteSite.panX, g_glideZ = remoteSite.panZ, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
+    if (BindingDown(g_keys.liveHome)) g_flight={}, g_padPart = g_manualFloor = -1, g_floorAnchorOn = false, g_floorFollow = false, g_glide = true, g_glideX = remoteSite.panX, g_glideZ = remoteSite.panZ, g_yaw = 0.0f, g_tilt = 1.553f, g_floorShift = 0;
     // End: what stands between the camera and you cut away, or not
     static bool s_end = false;
     const bool end = BindingDown(g_keys.liveInside);
@@ -21648,6 +21657,9 @@ void Keys() {
 // export, to take you there at that height (it lands on the floor found 3 m under to 4 m over it, as from a dungeon
 // map). A ring fills round the pointer meanwhile; letting go, or moving off the spot, calls it off. While the key is
 // down the view is not dragged and no menu opens.
+#ifdef UMM_DEV_BRIDGE
+bool g_devToolbarTap=false;
+#endif
 int g_uiOver = 0;            // the view's own button the pointer is on (DrawInner's floor row)
 unsigned g_legendKinds = 0;  // what DrawTraps drew (its legend's rows)
 bool g_tpHold = false;       // the teleport key is down (Mouse: no drag)
@@ -21745,7 +21757,9 @@ void Mouse(const float* viewport, float mh, float mv) {
     const bool changeFloor=inp::GameHasFocus() && (!g_liveWorldMap || g_spinMouse) &&
                            BindingDown(g_keys.liveFloorWheel);
     if (changeFloor) {
-        g_floorStepReq+=g_wheelSteps.Step(wheel,GetTickCount64());
+        const int steps=g_wheelSteps.Step(wheel,GetTickCount64());
+        if (g_flight.active) g_flight.y+=steps;
+        else g_floorStepReq+=steps;
     } else {
         g_wheelSteps={};
     }
@@ -22130,7 +22144,16 @@ void DrawInner(uint8_t* client, void* w) {
                 }
                 return &original;
             };
-            if (room_cut::g_want && room_cut::g_ready) { // (the cut by rooms: the floors and the one shown)
+            if (requestedFloor>=0 || g_floorStepReq || g_plan) g_flight={};
+            if (g_flight.active) {
+                const int current=std::clamp(mine+g_floorShift,0,total-1);
+                g_manualFloor=g_flight.Track(current,total,storey,[&](const auto& lv,float y) {
+                    return halls::LevelScore(lv,px+g_panX,y,pz+g_panZ);
+                });
+                g_floorShift=g_manualFloor-mine;
+                g_floorFollow=g_followOn=false;
+            }
+            if (!g_flight.active && room_cut::g_want && room_cut::g_ready) { // (the cut by rooms: the floors and the one shown)
                 std::vector<const halls::DetailLevel*> all;
                 for (int number = 0; number < total; ++number) all.push_back(storey(number));
                 room_cut::Want(dHere, std::max(0, std::min(total - 1, mine + g_floorShift)), all);
@@ -22322,8 +22345,13 @@ void DrawInner(uint8_t* client, void* w) {
                 if (goal>0) occupiedBelow=weight;
                 goal*=1.f-weight;
             }
+            if (g_flight.active) {
+                goal=g_flight.y-py;
+                occupiedBelow=0;
+            }
             g_panYGoal = goal;
         } else {
+            g_flight={};
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
         }
         static auto lastHeight = std::chrono::steady_clock::now();
@@ -22332,7 +22360,7 @@ void DrawInner(uint8_t* client, void* w) {
         lastHeight = nowHeight;
         // Preserve the navigation goal across gaps and floor changes.
         // Only the camera and its automatic cut descend into the puzzle.
-        if (selected && floorBelow && g_cutMode == 1 && g_cutAuto && !g_plan &&
+        if (!g_flight.active && selected && floorBelow && g_cutMode == 1 && g_cutAuto && !g_plan &&
             live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
             live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
         {
@@ -22341,7 +22369,7 @@ void DrawInner(uint8_t* client, void* w) {
             if (!reveal && !g_photo && g_leanOn)
                 poolCut = Window::CutWeight(px+g_panX,pz+g_panZ);
         }
-        if (selected && g_cutMode==1 && g_cutAuto && g_leanOn && !g_plan && !g_photo && !reveal) {
+        if (!g_flight.active && selected && g_cutMode==1 && g_cutAuto && g_leanOn && !g_plan && !g_photo && !reveal) {
             const float x=px+g_panX,z=pz+g_panZ,base=py+g_panYGoal;
             const bool compact=live_floor::CompactBand(selected->lo,selected->hi);
             if (compact)
@@ -22423,22 +22451,28 @@ void DrawInner(uint8_t* client, void* w) {
         ? 1.25f * std::clamp((0.88f + view[6]) * 2.0f, 0.0f, 1.0f) : 0.0f;
     static int cutSite = -1, cutFloor = -1;
     const bool adjustCut = selected && g_cutMode == 1 && !g_plan;
-    if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
+    if (!adjustCut || cutSite != g_dbgFloor[0] || (!g_flight.active && cutFloor != g_floorShown)) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
     poolCut = std::max(preview,poolCut*std::clamp((g_feetY-1028)/3,0.f,1.f));
     // Keep the climb above the corridor even when looking straight
     // along it. A plane rising only along Z hits the sealed deck first.
     const auto eyeCoord=[&](int i) { return -(view[i]*view[12]+view[i+1]*view[13]+view[i+2]*view[14]); };
-    const auto gallery=adjustCut && g_cutAuto && g_leanOn && !g_photo && !reveal && !room_cut::Active()
+    const auto gallery=!g_flight.active && adjustCut && g_cutAuto && g_leanOn && !g_photo && !reveal && !room_cut::Active()
         ? live_floor::spire_deck::Gallery(cutSite,selected->lo,selected->rows.raisedDeck,g_feetY,
                                          eyeCoord(0),eyeCoord(4),eyeCoord(8))
         : live_floor::spire_deck::GalleryCut{};
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, d >= 0,
+    if (g_flight.active) {
+        // A level slice travels with the focus. Surveyed roof and ramp
+        // corrections would otherwise drag it back to the walking plane.
+        AcquireSRWLockExclusive(&g_leanLock);
+        g_leanGX=g_leanGZ=g_leanLift=g_westRise=0;
+        ReleaseSRWLockExclusive(&g_leanLock);
+    } else LeanFit(px + g_panX, g_feetY, pz + g_panZ, d >= 0,
             GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip, preview, gallery);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
-    const float autoTrim = adjustCut && g_cutAuto
+    const float autoTrim = g_flight.active ? 0.f : adjustCut && g_cutAuto
         ? live_floor::spire_deck::RoofTrim(cutSite,selected->lo,selected->rows.raisedDeck,
                                           g_feetY,g_cutHeight+LeanNow().lift,trim)
         : trim;
@@ -22451,7 +22485,7 @@ void DrawInner(uint8_t* client, void* w) {
         const float target=top+poolCut*(lip-top);
         g_wallTrim+=std::min(0.f,plane-target);
     }
-    if (adjustCut && g_cutAuto && !g_photo && !reveal) {
+    if (!g_flight.active && adjustCut && g_cutAuto && !g_photo && !reveal) {
         const Lean lean=LeanNow();
         const float automaticTop=g_feetY+g_cutHeight+lean.lift-g_wallTrim-g_cutOffset;
         // LeanFit may still lift the cut over the gallery even after
@@ -22710,7 +22744,9 @@ void DrawInner(uint8_t* client, void* w) {
         char text[64];
         std::snprintf(text, sizeof(text), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), g_floorShown + 1, g_floorCount);
         const float sb = 34.0f, gap = 6.0f, lw = floors ? umm_lang::TextWidth(text) * 1.6f + 24.0f : 0.0f, mw2 = 54.0f;
-        const float toolW = 6 * (sb + gap) + 3 * 72 + 84 + (adjustCut ? 112 + 2 * (sb + gap) : 0);
+        const bool canFly=selected && !g_plan;
+        const float flightW=canFly ? 146+gap+(g_flight.active ? 2*(sb+gap) : 0) : 0;
+        const float toolW = flightW + 6 * (sb + gap) + 3 * 72 + 84 + (adjustCut ? 112 + 2 * (sb + gap) : 0);
         const float rowW = g_liveWorldMap ? toolW : mw2 + toolW + 18 + (floors ? gap + sb + gap + lw + gap + sb : 0.0f);
         const float rx = viewport[0] + viewport[2] * 0.5f - rowW * 0.5f, ry = viewport[1] + (g_liveWorldMap ? viewport[3]-196.0f : 114.0f);
         const auto over = [&](float x, float bw) { return g_curX >= x && g_curX < x + bw && g_curY >= ry && g_curY < ry + sb; };
@@ -22740,6 +22776,18 @@ void DrawInner(uint8_t* client, void* w) {
             toolX += sb + gap;
             button(toolX, sb, "+", g_cutOffset < 6, 12, false);
             toolX += sb + gap;
+        }
+        if (canFly) {
+            char altitude[32];
+            std::snprintf(altitude,sizeof altitude,"Fly %.1fm",viewY);
+            button(toolX,146,g_flight.active ? altitude : "Free flight",true,14,g_flight.active);
+            toolX+=146+gap;
+            if (g_flight.active) {
+                button(toolX,sb,"-",true,15,false);
+                toolX+=sb+gap;
+                button(toolX,sb,"+",true,16,false);
+                toolX+=sb+gap;
+            }
         }
         button(toolX, 84, "Reset", true, 10, false);
         if (!g_liveWorldMap) button(rx, mw2, "2D", true, 2, false);
@@ -22992,8 +23040,14 @@ void DrawInner(uint8_t* client, void* w) {
     // commands, for the pin under the pointer or the ground it points at); a second click within 0.4 s off the menu
     // glides the view there instead. A click on a row does it; any other click closes the menu.
     {
-        const bool clicked = g_click.Update(g_curLeft, g_uiOver, g_curDragged || g_curRight || g_tpHold,
-                                            inp::GameHasFocus());
+        bool clicked = g_click.Update(g_curLeft, g_uiOver, g_curDragged || g_curRight || g_tpHold,
+                                      inp::GameHasFocus());
+#ifdef UMM_DEV_BRIDGE
+        if (g_devToolbarTap) {
+            g_devToolbarTap=false;
+            if (g_uiOver>=4 && g_uiOver<=16 && !g_menu) clicked=true;
+        }
+#endif
         const float mw = std::max(std::max(umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SetWaypoint)), umm_lang::TextWidth(umm_lang::T(umm_lang::Str::ClearWaypoint))),
                                   umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SendPing))) * 1.3f + 36.0f;
         constexpr float kRow = 32.0f;
@@ -23039,7 +23093,14 @@ void DrawInner(uint8_t* client, void* w) {
                 g_distChosen = true;
             } else if (g_uiOver >= 11 && g_uiOver <= 13) {
                 g_cutOffset = g_uiOver == 13 ? 0.0f : g_cutOffset + (g_uiOver == 12 ? 1.0f : -1.0f);
+            } else if (g_uiOver == 14) {
+                g_flight={!g_flight.active,viewY};
+                g_manualFloor=g_floorShown;
+                g_floorFollow=g_followOn=false;
+            } else if (g_uiOver==15 || g_uiOver==16) {
+                g_flight.y+=g_uiOver==16 ? 1.f : -1.f;
             } else if (g_uiOver == 10) {
+                g_flight={};
                 g_cutOffset = 0;
                 g_tilt = 1.553f, g_yaw = 0, g_cutAuto = true;
                 PickCut();
@@ -23126,8 +23187,9 @@ void DrawInner(uint8_t* client, void* w) {
     FillLights(true,fx,viewY,fz,g_cutMode==1 ? floorBelow : nullptr,illuminate ? &cursor : nullptr);
     if (!g_curRight) {
         // the name under the pointer
-        if (g_uiOver >= 4 && g_uiOver <= 13) {
-            const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut", "Lower cut by 1 m", "Raise cut by 1 m", "Reset cut height"};
+        if (g_uiOver >= 4 && g_uiOver <= 16) {
+            const char* tips[] = {"Turn left", "Turn right", "Tilt overhead", "Tilt down", "Zoom out", "Zoom in", "Reset angle and cut", "Lower cut by 1 m", "Raise cut by 1 m", "Reset cut height",
+                g_flight.active ? "Return to floor view" : "Fly with floor keys", "Descend 1 m", "Ascend 1 m"};
             DrawSolidRectAbs(w, g_curX - 138, viewport[1] + 152, 276, 30, 0xff15191au, 0.95f);
             DrawLabelAbs(g_curX - 138, viewport[1] + 152, 276, 30, tips[g_uiOver - 4], 0xffffffffu, 1, TextAlignH::Center, TextAlignV::Center);
         } else if (!g_uiOver && hoverName[0] && hoverY > viewport[1] + 196) {
@@ -25646,7 +25708,10 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         g_devCursorHwnd = f.hwnd;
     } else if (std::strcmp(action, "live") == 0) {
         // dev: the live view "on" / "off" (the camera far up over you, the map's pins drawn over the world), or its height in m
-        if (std::strncmp(value, "floor ", 6) == 0) live_view::g_floorStepReq += std::atoi(value + 6); // "floor 1" / "floor -1": as the floor keys
+        if (std::strncmp(value, "floor ", 6)==0 || std::strcmp(value,"toolbar")==0) {
+            if (*value=='t') live_view::g_devToolbarTap=true;
+            else live_view::g_floorStepReq+=std::atoi(value+6);
+        }
         else if (std::strcmp(value, "on") == 0) {
             live_view::ResetMouse(), live_view::g_on = live_view::HookCamera();
             live_view::g_openPending = live_view::g_on;
@@ -25667,7 +25732,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             if (std::sscanf(value + 4, "%f %f", &f, &r) == 2) live_view::Pan(f, r);
             live_view::g_panLog = 4;
             if (g_log) g_log("Live view: pan op '%s' -> %.1f %.1f", value, live_view::g_panX, live_view::g_panZ);
-        } else if (std::strcmp(value, "home") == 0) live_view::g_manualFloor = -1, live_view::g_floorShift = 0, live_view::g_floorFollow = false, live_view::g_floorAnchorOn = false, live_view::g_glide = true, live_view::g_glideX = live_view::remoteSite.panX, live_view::g_glideZ = live_view::remoteSite.panZ, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
+        } else if (std::strcmp(value, "home") == 0) live_view::g_flight={}, live_view::g_manualFloor = -1, live_view::g_floorShift = 0, live_view::g_floorFollow = false, live_view::g_floorAnchorOn = false, live_view::g_glide = true, live_view::g_glideX = live_view::remoteSite.panX, live_view::g_glideZ = live_view::remoteSite.panZ, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
         else if (std::strncmp(value, "mouse ", 6) == 0) { // "mouse <dx> <dy> <buttons: 1 left, 2 right> <wheel>": as the raw mouse
             long dx = 0, dy = 0, b = 0, wh = 0;
             if (std::sscanf(value + 6, "%ld %ld %ld %ld", &dx, &dy, &b, &wh) >= 3) {
