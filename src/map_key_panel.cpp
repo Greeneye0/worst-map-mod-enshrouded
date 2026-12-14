@@ -19240,6 +19240,19 @@ using BrickFocusFn = void* (*)(void*, void*, uint8_t*);
 BrickFocusFn g_brickFocusNext = nullptr;
 std::atomic<int64_t> g_focusAt[3];
 std::atomic<uint64_t> g_focusTick{0};
+// The main view can still supply the player's position after a long camera jump.
+// Keep the proximity check for other views (including Town Portal).
+std::atomic<int64_t> g_focusOrigin[3];
+std::atomic<bool> g_remoteFocus{false};
+bool MapFocusMatches(const int64_t* at,const int64_t* want) {
+    bool destination=true,origin=g_remoteFocus.load();
+    for (int k=0;k<3;++k) {
+        constexpr double reach=400.0*4294967296.0;
+        destination &= std::fabs(double(at[k])-double(want[k]))<=reach;
+        origin &= std::fabs(double(at[k])-double(g_focusOrigin[k].load()))<=reach;
+    }
+    return destination || origin;
+}
 // (on: with the terrain mesher's, below. The game builds full detail round your character only; a room the view was
 // slid to, some 170 m from the character, stood there as thin wall edges with square holes for floor ("this room looks
 // odd with square cutouts", the user, 2026-11-29) and was whole with both at the view's middle.)
@@ -19254,9 +19267,7 @@ void BrickFocusMove(uint8_t* params) {
         int64_t at[3];
         std::memcpy(at, params, sizeof(at));
         const int64_t want[3] = {g_focusAt[0].load(), g_focusAt[1].load(), g_focusAt[2].load()};
-        constexpr int64_t kNear = 400LL << 32;
-        for (int k = 0; k < 3; ++k)
-            if (at[k] - want[k] > kNear || want[k] - at[k] > kNear) return;
+        if (!MapFocusMatches(at,want)) return;
         std::memcpy(params, want, sizeof(want));
         ++g_focusDone;
         if (uint8_t* state = g_viewState.load()) {
@@ -19709,11 +19720,9 @@ double g_mesherGiven[3] = {};
 bool MesherFocusCopy(const int64_t* given, int64_t* mine) {
     __try {
         const int64_t want[3] = {g_focusAt[0].load(), g_focusAt[1].load(), g_focusAt[2].load()};
-        constexpr int64_t kNear = 400LL << 32;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 3; ++k)
             g_mesherGiven[k] = static_cast<double>(given[k]) / 4294967296.0;
-            if (given[k] - want[k] > kNear || want[k] - given[k] > kNear) return false;
-        }
+        if (!MapFocusMatches(given,want)) return false;
         std::memcpy(mine, want, sizeof(want));
         ++g_mesherDone;
         return true;
@@ -20155,6 +20164,16 @@ float g_dbgAt[3] = {};
 // (150 m until 2026-11-29: "If I press W from here, I am blocked", the user, 152 m from the character in a Hollow Hall
 // some 400 m long)
 constexpr float kPanMax = 1500.0f;
+float ClampPan(float value,float center) {
+    return std::clamp(value,center-kPanMax,center+kPanMax);
+}
+// A remote map keeps the real player as the camera offset origin, but
+// selects floor grids and cut heights from the pinned site.
+struct RemoteSite {
+    int site=-1, part=0, level=0;
+    float panX=0,panZ=0,height=0;
+};
+RemoteSite remoteSite;
 // The farthest the wheel and the controller zoom out (dev: live "zmax <m>"). 200 m until 2026-11-29; measured that day
 // in a Hollow Hall, straight down and tilted 45 degrees, at 40, 110, 200, 350 and 600 m: the floors lit at every one
 // (evidence\live-view-level-cut\zoom-range). A whole hall fits at about 350 m; past 400 m the rooms are specks.
@@ -20503,8 +20522,8 @@ void Pan(float forward, float right) {
     g_floorFollow = g_manualFloor < 0;
     const float fx = -g_rightZ, fz = g_rightX;
     // (right of forward on the ground: the screen's right, by the sign of the view matrix's first row, set in DrawInner)
-    g_panX = std::max(-kPanMax, std::min(kPanMax, g_panX + fx * forward + g_rightX * right));
-    g_panZ = std::max(-kPanMax, std::min(kPanMax, g_panZ + fz * forward + g_rightZ * right));
+    g_panX = ClampPan(g_panX + fx * forward + g_rightX * right,remoteSite.panX);
+    g_panZ = ClampPan(g_panZ + fz * forward + g_rightZ * right,remoteSite.panZ);
 }
 void* ProjDetour3(float* out, float angle, float aspect, float nearZ, float farZ) {
     greeneye::Lease lease;
@@ -20829,7 +20848,9 @@ void DayLight(uint8_t* uiClient) {
 // distances are raised; they go back as the view goes. The effect is looked up each time (a new world has a new
 // table), by its GUID in the effect system: client + 0x188 scene, + 0x98 renderer, + 0x950 manager, + 8 system.
 float g_reachWas[2] = {0.0f, 0.0f}, g_reachSeen[2] = {-1.0f, -1.0f};
-bool g_reachSet = false;
+// The effect is culled relative to the player even with the camera in another dungeon.
+constexpr float kRemoteFade = 32000.f;
+float g_reachApplied = 0.f;
 int g_reachState = 0; // (dev: 0 not tried, 1 no effect system, 2 effect not in the table, 3 found, 4 could not write)
 bool g_lightInflate = false; // (dev op "live inflate 0|1"; off since the true near, g_trueNear, mends the cause: lit from 40 m, 110 m and 200 m, straight down and tilted, with the radius as it is, seen 2026-11-29)
 uint8_t g_reachRecord[0xC0] = {}, g_reachEntry[0xC0] = {};
@@ -20915,30 +20936,34 @@ bool ReachWrite(float* resource, float a, float b) {
     return ok;
 }
 void LightReach(uint8_t* uiClient, bool raise) {
-    constexpr float kMin = 900.0f, kMax = 1000.0f;
+    const bool remote = g_remoteFocus.load();
+    const float kMin = remote ? kRemoteFade : 900.f, kMax = remote ? kRemoteFade+1000.f : 1000.f;
     if (raise) {
         static uint64_t s_tried = 0;
-        if (GetTickCount64() - s_tried < (g_reachP4 > 0.0f || g_reachP36 > 0.0f ? 0u : 1000u)) return; // (once a second: a new world's table)
+        if (g_reachApplied == kMax && GetTickCount64() - s_tried < (g_reachP4 > 0.0f || g_reachP36 > 0.0f ? 0u : 1000u)) return; // (once a second: a new world's table)
         s_tried = GetTickCount64();
-    } else if (!g_reachSet) {
+    } else if (!g_reachApplied) {
         return;
     }
     g_reachState = 1;
     float* resource = ReachOfLight(GameClientOf(uiClient));
     if (!resource) resource = ReachOfLight(uiClient);
     if (!resource) {
-        if (!raise) g_reachSet = false;
+        if (!raise) g_reachApplied = 0;
         return;
     }
     if (raise) {
         if (resource[1] == kMax) return;
-        g_reachSeen[0] = g_reachWas[0] = resource[0], g_reachSeen[1] = g_reachWas[1] = resource[1];
-        if (ReachWrite(resource, kMin, kMax)) g_reachSet = true;
+        if (!g_reachApplied || resource[1] != g_reachApplied) {
+            g_reachSeen[0] = g_reachWas[0] = resource[0];
+            g_reachSeen[1] = g_reachWas[1] = resource[1];
+        }
+        if (ReachWrite(resource, kMin, kMax)) g_reachApplied = kMax;
         else g_reachState = 4;
-        if (g_log) g_log("Live view: the fill lights' effect drew from %.0f to %.0f m of the camera; %s", g_reachWas[0], g_reachWas[1], g_reachSet ? "raised to 1000 m while the view is on" : "could not be raised");
+        if (g_log) g_log("Live view: fill lights fade at %.0f m (requested %.0f m)", resource[1], kMax);
     } else {
-        if (resource[1] == kMax && g_reachWas[1] > 0.0f) ReachWrite(resource, g_reachWas[0], g_reachWas[1]);
-        g_reachSet = false;
+        if (resource[1] == g_reachApplied && g_reachWas[1] > 0.0f) ReachWrite(resource, g_reachWas[0], g_reachWas[1]);
+        g_reachApplied = 0;
     }
 }
 // The player's view's render features (keen::RenderFeature: bit 1 Shadows, 7 Gi, 9 Ssao, 13 ContactShadows2 in the
@@ -21331,7 +21356,7 @@ void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLev
     // From how far the lights are seen: Radiance sets the light effect's own fade distance (50 m as shipped, gone at
     // 75 m) to this. Without it nothing in a room was lit from 85 m up ("nothing looks lit up from here", the user,
     // 2026-11-29; found with the effect's parameter list and the game's Vfx_SetParameters, re/atlas/lights.md).
-    g_fill->pad = 2000.0f;
+    g_fill->pad = g_remoteFocus.load() ? kRemoteFade : 2000.f;
     g_fill->magic = 0x314c4647u;
     g_fill->count = count;
     g_fill->tick = GetTickCount64();
@@ -21361,13 +21386,6 @@ extern float g_pickAt[3], g_reachSeen[2];
 // [2D] button puts the view away and gives the game its map key.
 int g_floorWant = -1;        // the storey to show as it does
 bool g_showMapAfter = false; // (dev: the last [2D] press reached the game)
-// A remote map keeps the real player as the camera offset origin, but
-// selects floor grids and cut heights from the pinned site.
-struct RemoteSite {
-    int site=-1, part=0, level=0;
-    float panX=0,panZ=0,height=0;
-};
-RemoteSite remoteSite;
 bool RemoteTarget(RemoteSite& target) {
     auto* client=GetUiClient();
     float px,py,pz;
@@ -21387,26 +21405,28 @@ bool RemoteTarget(RemoteSite& target) {
         x=grid.x0+2*i+1;
         z=grid.z0+2*j+1;
     }
-    if (best==1e30f || std::max(std::fabs(x-px),std::fabs(z-pz))>kPanMax ||
-        !live_floor::HeightAt(grid,x,z,y)) return false;
-    if (g_log) g_log("Remote dungeon %d part %d level %d at %.1f %.1f %.1f from %.1f %.1f %.1f",site,part,level,x,y,z,px,py,pz);
-    if (std::hypot(x-px,z-pz)<300.f) {
-        target={site,part,level,x-px,z-pz,y-py};
-        return true;
-    }
-    // The baked model remains available when this part of the world
-    // isn't resident. Probe several floor cells to tolerate a stair or gap.
-    auto* game=GameClientOf(client);
-    for (int i=0;i<5;++i) {
-        const float ax=x+(i==1 ? 2 : i==2 ? -2 : 0),az=z+(i==3 ? 2 : i==4 ? -2 : 0);
-        const float a[]={ax,y+1.5f,az},b[]={ax,y-3.f,az};
-        float hit[3];
-        if (game && LiveRay(game,a,b,hit)) {
-            target={site,part,level,x-px,z-pz,y-py};
-            return true;
+    if (best==1e30f) return false;
+    // A large floor's midpoint often lands in rock. Centre the view inside the
+    // nearest room, keeping the original cell if the average is in a gap.
+    const int cx=int((x-grid.x0)/2),cz=int((z-grid.z0)/2);
+    int sx=0,sz=0,count=0;
+    for (int j=std::max(0,cz-10);j<=std::min(int(grid.h)-1,cz+10);++j)
+        for (int i=std::max(0,cx-10);i<=std::min(int(grid.w)-1,cx+10);++i)
+            if (grid.rows.FocusCell(grid.span[2*(size_t(j)*grid.w+i)])) {
+                sx+=i; sz+=j; ++count;
+            }
+    if (count) {
+        const int i=(sx+count/2)/count,j=(sz+count/2)/count;
+        if (grid.rows.FocusCell(grid.span[2*(size_t(j)*grid.w+i)])) {
+            x=grid.x0+2*i+1;
+            z=grid.z0+2*j+1;
         }
     }
-    return false;
+    if (!live_floor::HeightAt(grid,x,z,y) || !std::isfinite(x+y+z)) return false;
+    // A remote scene can stream without a collision world at the destination.
+    target={site,part,level,x-px,z-pz,y-py};
+    if (g_log) g_log("Remote dungeon %d part %d level %d at %.1f %.1f %.1f from %.1f %.1f %.1f",site,part,level,x,y,z,px,py,pz);
+    return true;
 }
 bool OpenFromMap(int floorNumber) {
     RemoteSite target;
@@ -22400,6 +22420,12 @@ void DrawInner(uint8_t* client, void* w) {
     g_focusAt[0].store(static_cast<int64_t>(static_cast<double>(fx) * 4294967296.0));
     g_focusAt[1].store(static_cast<int64_t>(static_cast<double>(viewY) * 4294967296.0));
     g_focusAt[2].store(static_cast<int64_t>(static_cast<double>(fz) * 4294967296.0));
+    if (remote) {
+        g_focusOrigin[0].store(int64_t(px*4294967296.0));
+        g_focusOrigin[1].store(int64_t(py*4294967296.0));
+        g_focusOrigin[2].store(int64_t(pz*4294967296.0));
+    }
+    g_remoteFocus.store(remote);
     g_focusTick.store(GetTickCount64());
     g_fillInDungeon = d >= 0;
     DayLight(client);
@@ -22990,8 +23016,8 @@ void DrawInner(uint8_t* client, void* w) {
                 g_menu = false;
                 if (tick - g_lastClickTick < 400 && haveSpot) {
                     g_glide = true;
-                    g_glideX = std::max(-kPanMax, std::min(kPanMax, spotX - px));
-                    g_glideZ = std::max(-kPanMax, std::min(kPanMax, spotZ - pz));
+                    g_glideX = ClampPan(spotX - px,remoteSite.panX);
+                    g_glideZ = ClampPan(spotZ - pz,remoteSite.panZ);
                 }
             } else if (pingHit) {
                 pingHit->hidden=true;
@@ -23221,6 +23247,7 @@ void StopEmbedded() {
     if (!g_liveWorldMap) return;
     g_tpStart = g_tpLeaveTick = 0;
     g_tpHold = g_tpSpent = g_tpLeaving = false;
+    g_remoteFocus.store(false);
     remoteSite={};
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;
@@ -25585,7 +25612,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             if (std::sscanf(value + 4, "%f %f", &f, &r) == 2) live_view::Pan(f, r);
             live_view::g_panLog = 4;
             if (g_log) g_log("Live view: pan op '%s' -> %.1f %.1f", value, live_view::g_panX, live_view::g_panZ);
-        } else if (std::strcmp(value, "home") == 0) live_view::g_manualFloor = -1, live_view::g_floorShift = 0, live_view::g_floorFollow = false, live_view::g_floorAnchorOn = false, live_view::g_glide = true, live_view::g_glideX = live_view::g_glideZ = 0.0f, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
+        } else if (std::strcmp(value, "home") == 0) live_view::g_manualFloor = -1, live_view::g_floorShift = 0, live_view::g_floorFollow = false, live_view::g_floorAnchorOn = false, live_view::g_glide = true, live_view::g_glideX = live_view::remoteSite.panX, live_view::g_glideZ = live_view::remoteSite.panZ, live_view::g_yaw = 0.0f, live_view::g_tilt = 1.553f;
         else if (std::strncmp(value, "mouse ", 6) == 0) { // "mouse <dx> <dy> <buttons: 1 left, 2 right> <wheel>": as the raw mouse
             long dx = 0, dy = 0, b = 0, wh = 0;
             if (std::sscanf(value + 6, "%ld %ld %ld %ld", &dx, &dy, &b, &wh) >= 3) {
