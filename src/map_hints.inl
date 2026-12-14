@@ -200,8 +200,20 @@ void DrawCombinedMapHints(MapHintSpan* span, void* options) {
         std::memcpy(e + 0x20, &text, sizeof(text));
         e[0x1b] = 1;
     }
-    std::memcpy(entries + count * kMapHintSize, span->data, span->count * kMapHintSize);
-    MapHintSpan combined{entries, span->count + count};
+    MapHintSpan combined{entries, static_cast<uint64_t>(count)};
+    for (uint64_t i=0;i<span->count;++i) {
+        const auto* entry=span->data+i*kMapHintSize;
+#ifdef UMM_DEV_BRIDGE
+        // The flight strip already shows Home. Drop only the native plain-C
+        // prompt, leaving controller hints and other key bindings intact.
+        if (g_liveWorldMap && live_view::g_flight.active && !greeneye::hints::PadInUse()) {
+            const auto* key=MapHintRecord(entry[0]);
+            if (key && key[0]==1 && key[2]==greeneye::hints::VkToHid('C') &&
+                !key[3] && !key[greeneye::hints::kOpSize]) continue;
+        }
+#endif
+        std::memcpy(entries+combined.count++*kMapHintSize,entry,kMapHintSize);
+    }
     uint8_t* previous = g_mapHintEntries;
     g_mapHintEntries = entries;
     __try { g_originalMapHints(&combined, options); }

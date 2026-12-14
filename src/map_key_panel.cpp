@@ -507,10 +507,21 @@ std::atomic<bool> g_liveEsc{false}, g_liveInputActive{false};
 
 std::atomic<bool> g_liveMapPress{false}, g_escapePress{false};
 bool EmbeddedCloseReady();
+std::atomic<bool> g_flightKeys{false}, g_descentPress{false};
 
 // Window and raw keyboard messages share one latch. Polling never triggers M.
 // Keep ownership through repeat and release, even after the camera closes.
 bool TakeMapKey(unsigned vk,bool down) {
+    // The embedded map normally passes keyboard input to the World menu.
+    // Flight polls C separately, so keep its press out of native Recenter.
+    if (vk=='C') {
+        if (!down) return g_descentPress.exchange(false);
+        if (g_descentPress.load()) return true;
+        if (!g_flightKeys.load() || !greeneye::input::GameHasFocus() ||
+            ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU))&0x8000)) return false;
+        g_descentPress=true;
+        return true;
+    }
     if (vk!='M' && vk!=VK_ESCAPE) return false;
     auto& held=vk=='M' ? g_liveMapPress : g_escapePress;
     if (!down) return held.exchange(false);
@@ -23392,6 +23403,7 @@ void StopEmbedded() {
     g_remoteFocus.store(false);
     panBounds={};
     remoteSite={};
+    g_flightKeys=false;
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;
     g_bridgeRefreshMap=true;
@@ -23450,6 +23462,8 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     const bool ok=SafeDrawInner(client,w);
     if (push) g_popUiClipRect(ui);
     if (!ok || !g_on) { StopEmbedded(); return; }
+    g_flightKeys=g_flight.active && keys && !g_mapSubMenu && !GameTextInputActive() &&
+                 (!g_lastMapState || !g_lastMapState[0xf8]);
     if (g_floorShown>=0) {
         for (int i=0;i<g_floorCount;++i) {
             int current=halls::LevelsBelow(halls::g_mapDungeon,halls::g_mapFloor)+halls::g_mapLevel;
