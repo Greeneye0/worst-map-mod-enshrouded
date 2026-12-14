@@ -12,6 +12,21 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    // Pan a sharp silhouette across a vertex in 1/8-cell steps.
+    for (float slope : {0.f,0.4f,1.f,-1.f}) {
+        float last=0;
+        for (int i=-16;i<=16;++i) {
+            auto c=live_floor::EdgeCoverage(i/8.f,0, [=](float x,float y) {
+                return x+slope*y>0 ? live_floor::Coverage{1,1} : live_floor::Coverage{0,0};
+            });
+            assert(c.scene>=last && c.scene-last<=0.1875f && c.scene==c.relief);
+            last=c.scene;
+        }
+        assert(last==1);
+    }
+    live_floor::Coverage grid[]={{0,0},{0,1},{1,0},{1,1}};
+    assert((live_floor::ReliefAt<2,2>(grid,0.25f,0.5f)==0.25f));
+    assert((live_floor::ReliefAt<2,2>(grid,3.f,2.f)==1));
     for (bool rawFirst : {false,true}) {
         live_floor::WheelSource source;
         live_floor::FloorWheel wheel;

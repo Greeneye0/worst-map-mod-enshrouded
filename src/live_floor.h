@@ -6,6 +6,34 @@
 #include <vector>
 
 namespace live_floor {
+// Visibility of the game scene and of the muted floor previews behind it.
+struct Coverage {
+    float scene, relief;
+    Coverage mix(Coverage b,float t) const {
+        return {scene+(b.scene-scene)*t, relief+(b.relief-relief)*t};
+    }
+    bool differs(Coverage b) const {
+        return std::fabs(scene-b.scene)>0.08f || std::fabs(relief-b.relief)>0.08f;
+    }
+};
+// Stable stratified samples over the vertex footprint. Vary offsets across
+// rows and columns so even an axis-aligned edge has 16 coverage steps.
+template<class Sample> Coverage EdgeCoverage(float x,float y,const Sample& sample) {
+    Coverage sum{};
+    for (int j=0;j<4;++j) for (int i=0;i<4;++i) {
+        const auto c=sample(x+(4*i+j-7.5f)/8.f,y+(4*j+3-i-7.5f)/8.f);
+        sum.scene+=c.scene;
+        sum.relief+=c.relief;
+    }
+    return {sum.scene/16,sum.relief/16};
+}
+template<int W,int H> float ReliefAt(const Coverage* grid,float x,float y) {
+    x=std::clamp(x,0.f,float(W-1));
+    y=std::clamp(y,0.f,float(H-1));
+    int i=std::min(int(x),W-2), j=std::min(int(y),H-2);
+    const auto* a=grid+j*W+i;
+    return a[0].mix(a[1],x-i).mix(a[W].mix(a[W+1],x-i),y-j).relief;
+}
 // Windows may report a notch through both WM_INPUT and WM_MOUSEWHEEL.
 // Use one source for the gesture, even across render frame boundaries.
 struct WheelSource {

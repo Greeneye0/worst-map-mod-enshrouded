@@ -83,7 +83,8 @@ struct LiveDungeonMesh {
             return;
         constexpr int W = 160, H = 100;
         float mask[H][W]{};
-        float foregroundFade[H][W]{};
+        using live_floor::Coverage;
+        std::vector<Coverage> coverage(W*H, {1,1});
         const float sx = vp[2] / (W - 1), sy = vp[3] / (H - 1);
         const int cx = int((x - lv.x0) * 0.5f), cz = int((z - lv.z0) * 0.5f);
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
@@ -166,47 +167,60 @@ struct LiveDungeonMesh {
                 bounds.right=live_floor::spire_jump::Window::right-1.0f;
             const Lean lean=LeanNow();
             const float above=ey-cavityCut-float(lean.gx*(ex-lean.ax)+lean.gz*(ez-lean.az));
-            for (int j=0; j<H; ++j) {
+            const auto trace=[&](float i,float j) -> Coverage {
                 const float vy=(1-2.0f*j/(H-1)-p[9]-p[13])/p[5];
-                for (int i=0; i<W; ++i) {
-                    const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
-                    const float dy=vx*v[4]+vy*v[5]+v[6];
-                    if (dy>=-0.01f) {
-                        if (above>0) mask[j][i]=0;
-                        continue;
-                    }
-                    const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
-                    const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
-                    const float drop=live_floor::Entry(above,-1,lean.gx*dx+lean.gz*dz);
-                    if (drop>=2000) { mask[j][i]=0; continue; }
-                    const float wx=ex+drop*dx, wz=ez+drop*dz;
-                    if (bounds.Outside(wx,wz,dx,dz)) { mask[j][i]=0; continue; }
-                    if (site!=17 || cavityCut<=960) continue;
-                    float hitY=0;
-                    if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY))
-                    {
-                        visible=true;
-                        mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
-                    } else if (!hitY && live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz)) {
-                        // Floor feathering extends beyond the outside walls.
-                        // Cover sky there without suppressing relief tiles.
-                        mask[j][i]=0;
-                    } else if (hitY>focusY+1.5f && j>H/2) {
-                        // Fade only raised solids between the eye and the map focus.
-                        const float travel=ey-hitY;
-                        const float foreground=(x-ex-travel*dx)*v[2]+(z-ez-travel*dz)*v[10];
-                        const float fade=std::clamp((foreground-0.35f*g_dist)/3.f,0.f,1.f)
-                                        *std::clamp((hitY-focusY-1.5f)/2.f,0.f,1.f)
-                                        *std::clamp((float(j)/H-0.5f)*7.f,0.f,1.f)
-                                        *std::clamp((0.8f+v[6])*4.f,0.f,1.f);
-                        foregroundFade[j][i]=fade;
-                    }
+                const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
+                const float dy=vx*v[4]+vy*v[5]+v[6];
+                if (dy>=-0.01f) return {above>0 ? 0.f : 1.f,1};
+                const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
+                const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
+                const float drop=live_floor::Entry(above,-1,lean.gx*dx+lean.gz*dz);
+                if (drop>=2000) return {0,1};
+                const float wx=ex+drop*dx, wz=ez+drop*dz;
+                if (bounds.Outside(wx,wz,dx,dz)) return {0,1};
+                if (site!=17 || cavityCut<=960) return {1,1};
+                float hitY=0;
+                if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY))
+                    return {0,0}; // Sealed cavity, including relief tiles.
+                if (!hitY && live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz))
+                    return {0,1};
+                if (hitY>focusY+1.5f && j>H/2) {
+                    const float travel=ey-hitY;
+                    const float foreground=(x-ex-travel*dx)*v[2]+(z-ez-travel*dz)*v[10];
+                    const float fade=std::clamp((foreground-0.35f*g_dist)/3.f,0.f,1.f)
+                                    *std::clamp((hitY-focusY-1.5f)/2.f,0.f,1.f)
+                                    *std::clamp((j/H-0.5f)*7.f,0.f,1.f)
+                                    *std::clamp((0.8f+v[6])*4.f,0.f,1.f);
+                    return {1.f-0.97f*fade,std::max(0.f,1.f-8.f*fade)};
                 }
+                return {1,1};
+            };
+            // Refine only mixed neighbourhoods. Keep the first pass immutable
+            // so a filtered edge cannot spread across a row as it is drawn.
+            std::vector<Coverage> raw(W*H);
+            for (int j=0;j<H;++j) for (int i=0;i<W;++i) {
+                const auto c=trace(float(i),float(j));
+                raw[j*W+i]=c;
+                if (!c.scene && !c.relief) visible=true;
+            }
+            for (int j=0;j<H;++j) for (int i=0;i<W;++i) {
+                const auto c=raw[j*W+i];
+                bool edge=false;
+                for (int y0=std::max(0,j-1);y0<=std::min(H-1,j+1) && !edge;++y0)
+                    for (int x0=std::max(0,i-1);x0<=std::min(W-1,i+1);++x0)
+                        if (c.differs(raw[y0*W+x0])) { edge=true; break; }
+                coverage[j*W+i]=edge ? live_floor::EdgeCoverage(float(i),float(j),trace) : c;
             }
         }
         if (!visible) return;
+        for (int j=0;j<H;++j) for (int i=0;i<W;++i) {
+            auto& c=coverage[j*W+i];
+            c.relief*=1-c.scene*std::clamp(mask[j][i]*3.f,0.f,1.f);
+            c.scene*=std::clamp(mask[j][i]*1.7f,0.f,1.f);
+        }
+        auto relief=[&](float u,float t) { return live_floor::ReliefAt<W,H>(coverage.data(),u,t); };
         auto vertex = [&](int i, int j) {
-            const float fade = std::clamp(mask[j][i]*1.7f,0.0f,1.0f)*(1.f-0.97f*foregroundFade[j][i]);
+            const float fade = coverage[j*W+i].scene;
             constexpr uint32_t rgb = 0x00191310u;
             return halls::spin::Vtx{vp[0]+sx*i, vp[1]+sy*j, rgb | (uint32_t(255*(1-fade))<<24)};
         };
@@ -247,10 +261,9 @@ struct LiveDungeonMesh {
                         // view with oversized opaque blue squares.
                         const float strength = std::clamp((Depth(a)/g_dist-0.30f)*1.6f,0.0f,0.68f);
                         const float u=(q.x-vp[0])/sx, t=(q.y-vp[1])/sy;
-                        if (u < 0 || u >= W || t < 0 || t >= H || mask[int(t)][int(u)]>0.3f) continue;
-                        // An upper tile outside the footprint can still project
-                        // over the opening when the camera is tilted.
-                        if (mask[int(t)][int(u)]<0 || foregroundFade[int(t)][int(u)]>0) continue;
+                        if (u < 0 || u >= W || t < 0 || t >= H) continue;
+                        const float center=std::min(1.f,3.f*relief(u,t));
+                        if (center<=0) continue;
                         --budget;
                         const bool above = low > focusY;
                         auto tile = [&](P first, P second, P third, P last, uint32_t colour) {
@@ -258,11 +271,7 @@ struct LiveDungeonMesh {
                             if (!Project(first,pts[0]) || !Project(second,pts[1]) ||
                                 !Project(third,pts[2]) || !Project(last,pts[3])) return;
                             for (auto &pt : pts) {
-                                const int x0=std::clamp(int((pt.x-vp[0])/sx+0.5f),0,W-1);
-                                const int z0=std::clamp(int((pt.y-vp[1])/sy+0.5f),0,H-1);
-                                const float m=mask[z0][x0];
-                                const float opacity=m<0 || foregroundFade[z0][x0]>0 ? 0.0f :
-                                    strength*std::clamp(1-m*3,0.0f,1.0f);
+                                const float opacity=strength*center*relief((pt.x-vp[0])/sx,(pt.y-vp[1])/sy);
                                 pt.colour=(colour & 0xffffffu) | (uint32_t((colour>>24)*opacity)<<24);
                             }
                             if (out.Full()) out.Flush();
