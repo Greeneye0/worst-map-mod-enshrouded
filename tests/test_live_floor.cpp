@@ -13,6 +13,13 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    for (float focus : {4292.f,4300.f,4310.f}) {
+        const float rise=live_floor::HunterWallRise(focus,1855,845,-0.84f,851,0.12f,0);
+        assert(std::fabs(851+(focus-4262.4f)*(rise-0.12f)-859.25f)<0.01f);
+    }
+    assert(!live_floor::HunterWallRise(4300,1855,850,0.8f,851,0,0));
+    assert(!live_floor::HunterWallRise(4300,1855,850,-0.8f,860,0,0));
+    assert(!live_floor::HunterWallRise(4300,1880,850,-0.8f,851,0,0));
     // Pan a sharp silhouette across a vertex in 1/8-cell steps.
     for (float slope : {0.f,0.4f,1.f,-1.f}) {
         float last=0;

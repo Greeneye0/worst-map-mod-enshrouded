@@ -43,3 +43,18 @@ for px,pz,py,i in [(4322,1855,850,0),(4312,1869,851,0),(4161,1855,830,0),
     assert np.min(np.linalg.norm(cells[levels==i,:3]-[px,pz,py],axis=1)) < 3,(px,pz,py)
 assert x.min()>=4099 and x.max()<4349 and y.min()>783
 rebuild(H,{49:(cells,levels,pin,None)},Path('../../build/hunter'),H.nb)
+
+# Preserve existing trap indices and the parallel spike wiring table.
+import struct
+data = Path('../../data/traps.bin').read_bytes()
+magic,n = struct.unpack_from('<4sI',data)
+end = 8+24*n
+tag,ns = struct.unpack_from('<4sI',data,end)
+assert magic==b'TRP1' and tag==b'SRC1' and len(data)==end+8+12*ns+4*n
+records = set(struct.iter_unpack('<B3x3f8x',data[8:end]))
+buttons = sorted((x,y,z) for (_,nm),ps in spawn.items() if nm=='Prop_Logic_Button02_Indicator'
+                 for x,y,z in ps if 4260<x<4300 and 844<y<859 and 1840<z<1870)
+assert len(buttons)==2
+add = [struct.pack('<B3x5f',11,x,y,z,x,z) for x,y,z in np.asarray(buttons,dtype=np.float32).tolist() if (11,x,y,z) not in records]
+Path('../../build/hunter/traps.bin').write_bytes(struct.pack('<4sI',magic,n+len(add))+
+    data[8:end]+b''.join(add)+data[end:]+bytes([255])*4*len(add))

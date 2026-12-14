@@ -575,6 +575,22 @@ float SurveyTop(const Grid& grid,const Grid* upper,float x,float floor,float z,P
     return open>=4 && !n && landing>0 ? landing+1.4f : 0;
 }
 
+// Hunter's west door sits below a Y860 ceiling. The hall descends
+// toward it, so the fitted walking slope cuts through the high button.
+// Raise the far end only, keeping the near cut below the camera.
+inline float HunterWallRise(float x,float z,float y,float forwardX,float top,float gx,float gz) {
+    const float run=x-4262.4f;
+    if (run<=4 || run>=68 || y<842 || y>855) return 0;
+    const auto fade=[](float t) {
+        t=std::clamp(t,0.f,1.f);
+        return t*t*(3-2*t);
+    };
+    const float weight=fade((run-4)/8)*fade((68-run)/14)*fade((21-std::fabs(z-1854.5f))/10)
+                      *fade((-forwardX-0.08f)/0.35f);
+    const float wall=top-run*gx+(1854.5f-z)*gz;
+    return weight*std::clamp((859.25f-wall)/run,0.f,0.65f);
+}
+
 inline float ShaftWeight(float ax,float az,float vx,float vz) {
     return std::clamp((16-std::hypot(ax-3514,az-1960))/7,0.0f,1.0f)
           *std::clamp((-vz-std::fabs(vx))*3,0.0f,1.0f);

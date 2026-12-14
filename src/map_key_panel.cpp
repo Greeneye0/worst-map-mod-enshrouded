@@ -18851,9 +18851,10 @@ float g_leanMax = 0.5f;                   // (dev: live "leanmax <rise per metre
 float g_leanLift = 0.0f;                  // metres the cut stands over g_cutHeight
 float g_leanLiftMax = 6.0f;               // (dev: live "lift <m>", 0: none)
 struct Lean { float gx, gz; double ax, az; float lift; };
+float g_westRise = 0; // independent of the smoothed terrain fit
 Lean LeanNow() {
     AcquireSRWLockShared(&g_leanLock);
-    const Lean l{g_leanGX, g_leanGZ, g_leanAX, g_leanAZ, g_leanLift};
+    const Lean l{g_leanGX-g_westRise, g_leanGZ, g_leanAX, g_leanAZ, g_leanLift};
     ReleaseSRWLockShared(&g_leanLock);
     return l;
 }
@@ -21026,6 +21027,7 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
     if (float high = 0.0f; g_cutMode == 1 && room_cut::Active() && room_cut::HighNear(ax, az, std::max(80.0f, g_dist), high)) {
         const float k2 = std::min(1.0f, dt * 5.0f), lift = std::max(0.0f, high + 1.0f - h0 - g_cutHeight);
         AcquireSRWLockExclusive(&g_leanLock);
+        g_westRise=0;
         g_leanGX += (0.0f - g_leanGX) * k2, g_leanGZ += (0.0f - g_leanGZ) * k2, g_leanLift += (lift - g_leanLift) * k2;
         g_leanAX = ax, g_leanAZ = az;
         ReleaseSRWLockExclusive(&g_leanLock);
@@ -21042,6 +21044,7 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         const float target = storey->rows.CutTarget(h0, storey->rows.walkY ? float(storey->rows.walkHigh) : storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
         AcquireSRWLockExclusive(&g_leanLock);
+        g_westRise=0;
         // The flight above the lava rises toward the landing. Pass under
         // it while keeping the landing, without moving the camera down.
         using Window = live_floor::spire_jump::Window;
@@ -21160,6 +21163,7 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
     }
     const float k = std::min(1.0f, dt * 5.0f);
     AcquireSRWLockExclusive(&g_leanLock);
+    g_westRise=0;
     g_leanGX += (s_goalX - g_leanGX) * k, g_leanGZ += (s_goalZ - g_leanGZ) * k;
     g_leanLift += (s_liftGoal - g_leanLift) * k;
     if (std::fabs(s_liftGoal - g_leanLift) < 0.02f) g_leanLift = s_liftGoal;
@@ -22305,6 +22309,13 @@ void DrawInner(uint8_t* client, void* w) {
     if (adjustCut && g_cutAuto && !g_photo && !reveal) {
         const Lean lean=LeanNow();
         const float automaticTop=g_feetY+g_cutHeight+lean.lift-g_wallTrim-g_cutOffset;
+        if (cutSite==49 && selected->lo==807 && g_leanOn && !room_cut::Active()) {
+            const float rise=live_floor::HunterWallRise(float(lean.ax),float(lean.az),g_feetY,
+                                                        view[2],automaticTop,lean.gx,lean.gz);
+            AcquireSRWLockExclusive(&g_leanLock);
+            g_westRise=rise;
+            ReleaseSRWLockExclusive(&g_leanLock);
+        }
         g_wallTrim+=live_floor::spire_deck::CeilingTrim(cutSite,*selected,automaticTop,
                                                         lean.gx,lean.gz,lean.ax,lean.az);
     }

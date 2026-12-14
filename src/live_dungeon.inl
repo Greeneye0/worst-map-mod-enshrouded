@@ -168,10 +168,26 @@ struct LiveDungeonMesh {
                 bounds.right=live_floor::spire_jump::Window::right-1.0f;
             const Lean lean=LeanNow();
             const float above=ey-cavityCut-float(lean.gx*(ex-lean.ax)+lean.gz*(ez-lean.az));
+            // The lower Hunter hall ends at the west button wall. The open
+            // courtyard beyond it shares this sheet, so the sheet bounds
+            // alone reveal sky. Intersect the inclined cut before rejecting
+            // upward rays (the camera can be lower than the button).
+            const bool hunterHall=site==49 && lv.lo==807 && x>4274 && x<4318 &&
+                std::fabs(z-1854.5f)<12 && focusY>=842 && focusY<=855 &&
+                v[2]<-0.45f && g_dist<50 && ey<875;
             const auto trace=[&](float i,float j,int* preview=nullptr) -> Coverage {
                 const float vy=(1-2.0f*j/(H-1)-p[9]-p[13])/p[5];
                 const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
                 const float dy=vx*v[4]+vy*v[5]+v[6];
+                if (hunterHall && above>0) {
+                    const float rx=vx*v[0]+vy*v[1]+v[2], rz=vx*v[8]+vy*v[9]+v[10];
+                    const float t=live_floor::Entry(above,dy,lean.gx*rx+lean.gz*rz);
+                    // The doorway is recessed between two stepped buttresses.
+                    const float side=std::fabs(ez+t*rz-1854.5f);
+                    const float west=side<5.5f ? 4263.f : side<14.f ? 4277.f : 4286.f;
+                    if (t>=2000 || ex+t*rx<west || side>18.5f) return {0,1};
+                    return {1,1};
+                }
                 if (dy>=-0.01f) return {above>0 ? 0.f : 1.f,1};
                 const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
                 const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
