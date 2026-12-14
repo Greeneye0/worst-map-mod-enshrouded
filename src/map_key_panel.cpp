@@ -19763,8 +19763,23 @@ bool MesherViewOn() {
 void* MesherDetour(void* mesher, const int64_t* focus, void* params, void* d) {
     static int64_t s_mine[3], s_param[5]; // (the render thread's alone)
     if (focus && params && MesherViewOn()) {
-        if ((g_mesherFocus & 1) && MesherFocusCopy(focus, s_mine)) focus = s_mine;
+        const bool mapped = (g_mesherFocus & 1) && MesherFocusCopy(focus, s_mine);
+        if (mapped) focus = s_mine;
         if (MesherParamCopy(params, s_param) && (g_mesherFocus & 2)) params = s_param;
+        // Extend detail only on the map view. Keep a fixed radius while panning
+        // so the mesher doesn't rebuild the whole perimeter on each zoom tick.
+        if (mapped && g_remoteFocus.load()) {
+            if (params != s_param) std::memcpy(s_param,params,sizeof(s_param));
+            float radii[3];
+            std::memcpy(radii,s_param,sizeof(radii));
+            if (radii[0]>0 && radii[0]<=radii[1] && radii[1]<=radii[2] && radii[2]<1000) {
+                radii[0]=std::max(radii[0],80.f);
+                radii[1]=std::max(radii[1],208.f);
+                radii[2]=std::max(radii[2],256.f);
+                std::memcpy(s_param,radii,sizeof(radii));
+                params=s_param;
+            }
+        }
         bool any = false;
         for (int i = 0; i < 10; ++i) any |= g_mesherSet[i] >= 0.0f;
         if (any) {
@@ -22461,7 +22476,7 @@ void DrawInner(uint8_t* client, void* w) {
         // Once inside the cavity the landing is level with the camera
         // focus. A below-only mask would drop it at steep orbit angles.
         const bool inside = reveal > 0 && floorBelow && viewY <= floorBelow->hi;
-        mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
+        mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY, remote && !inside, selectedPart, selectedLevel,
                         backgroundFloors, inside ? nullptr : floorBelow, floorAbove, g_cutMode==1 ? viewY+CutOver() : 0.0f);
     }
     float sx = 0.0f, sy = 0.0f;

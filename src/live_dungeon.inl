@@ -77,7 +77,7 @@ struct LiveDungeonMesh {
     // Project the selected floor and nearby cells below. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
     void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
-                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below,
+                    bool remote, int part, int levelIndex, const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below,
                     const halls::DetailLevel* above, float cavityCut) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
@@ -89,6 +89,19 @@ struct LiveDungeonMesh {
         const float sx = vp[2] / (W - 1), sy = vp[3] / (H - 1);
         const int cx = int((x - lv.x0) * 0.5f), cz = int((z - lv.z0) * 0.5f);
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
+        // Outside the live terrain footprint, show the mapped surface of
+        // this storey at its real elevation. Share the fade with the sky mask.
+        const bool wide = remote && (lv.w>44 || lv.h>44);
+        // At overview scale the cut plane cannot follow the elevation changes
+        // across a whole hall. Blend the centre onto the same surface too.
+        const float zoom=std::clamp((g_dist-130.f)/150.f,0.f,1.f);
+        const float overview=zoom*zoom*(3-2*zoom);
+        const auto distanceFade = [&](float wx,float wz) {
+            if (!wide) return 0.f;
+            const float dx=wx-x,dz=wz-z;
+            const float t=std::clamp((dx*dx+dz*dz-44.f*44.f)/(74.f*74.f-44.f*44.f),0.f,1.f);
+            return overview+(1-overview)*t*t*(3-2*t);
+        };
         bool visible = false;
         live_floor::FrameBounds bounds;
         auto stamp = [&](P a) {
@@ -101,11 +114,13 @@ struct LiveDungeonMesh {
             if (u < -r || u > W + r || t < -r || t > H + r)
                 return;
             visible = true;
+            const float live=wide ? (1-distanceFade(a.x,a.z))/1.7f : 1.f;
+            if (live<=0) return;
             for (int row = std::max(0, int(t - r)); row <= std::min(H - 1, int(t + r)); ++row) {
                 const float dy = (row - t) / r;
                 for (int col = std::max(0, int(u - r)); col <= std::min(W - 1, int(u + r)); ++col) {
                     const float dx = (col - u) / r;
-                    mask[row][col] = std::max(mask[row][col], 1.0f - dx * dx - dy * dy);
+                    mask[row][col] = std::max(mask[row][col], std::min(live,1.0f - dx * dx - dy * dy));
                 }
             }
         };
@@ -355,6 +370,52 @@ struct LiveDungeonMesh {
                         }
                     }
                 }
+        }
+        if (wide) {
+            // Sample material colours once per visible tile. Retain just the
+            // current floor, even if several halls are opened in succession.
+            static const halls::DetailLevel* cached=nullptr;
+            static std::vector<uint32_t> colours;
+            if (cached!=&lv || colours.size()!=lv.span.size()/2) {
+                colours.assign(lv.span.size()/2,0);
+                cached=&lv;
+            }
+            std::shared_ptr<const halls::DetailSet> details;
+            std::shared_ptr<const halls::Detail> area;
+            const auto height=[&](int i,int j) {
+                if (i<0 || j<0 || i>=lv.w || j>=lv.h) return 65535;
+                return int(lv.span[2*(size_t(j)*lv.w+i)]);
+            };
+            live_floor::FrameCells(site,lv,x,z,reach,focusY,false,[&](float wx,float wy,float wz) {
+                const float fade=distanceFade(wx,wz);
+                if (fade<=0) return;
+                const int i=int((wx-lv.x0)/2),j=int((wz-lv.z0)/2);
+                const int y=height(i,j);
+                if (y==65535 || live_floor::Excluded(site,wx,float(y),wz)) return;
+                P a{wx,float(y),wz};
+                halls::spin::Vtx q{};
+                if (!Project(a,q) || Depth(a)<g_dist*.3f || q.x<vp[0]-32 || q.x>vp[0]+vp[2]+32 ||
+                    q.y<vp[1]-32 || q.y>vp[1]+vp[3]+32) return;
+                auto& c=colours[size_t(j)*lv.w+i];
+                if (!c) {
+                    if (!details) details=halls::DetailsFor(site,part,levelIndex);
+                    if (details && (!area || !area->Holds(wx,wz))) area=details->At(wx,wz);
+                    if (area) halls::DetailPixel(*area,wx,wz,2.f,c);
+                    if (!c) c=0xff625344u;
+                }
+                const auto tint=[&](uint32_t rgb) { return (rgb&0xffffffu)|(uint32_t(255*fade)<<24); };
+                P corners[]={{wx-1,a.y,wz-1},{wx+1,a.y,wz-1},{wx+1,a.y,wz+1},{wx-1,a.y,wz+1}};
+                Face(corners[0],corners[1],corners[2],corners[3],tint(c));
+                const int di[]={0,1,0,-1},dj[]={-1,0,1,0};
+                for (int k=0;k<4;++k) {
+                    const int adjacent=height(i+di[k],j+dj[k]);
+                    if (adjacent>=y && adjacent!=65535) continue;
+                    P l=corners[k],r=corners[(k+1)%4],b=l,e=r;
+                    b.y=e.y=adjacent==65535 ? a.y+2.f : std::max(a.y-5.f,float(adjacent));
+                    Face(l,r,e,b,tint(k%2 ? 0x403832u : 0x51463bu));
+                    if (adjacent==65535) Strip(b,e,.48f,tint(0x968573u));
+                }
+            });
         }
         out.Flush();
     }
