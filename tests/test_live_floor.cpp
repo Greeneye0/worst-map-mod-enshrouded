@@ -353,6 +353,16 @@ int main(int argc, char** argv) {
         level.span.resize(size_t(level.w)*level.h*2);
         f.read(reinterpret_cast<char*>(level.span.data()),level.span.size()*2);
         assert(f);
+        if (a[0]==49 && a[1]==0 && a[2]==2) {
+            level.lo=872; level.hi=890;
+            live_floor::RemoveSealed(level,49,0,2);
+            level.rows.Build(level);
+            float below=0;
+            assert(live_floor::HeightAt(level,4291,1856,below) && below==877);
+            assert(level.rows.walkY==885 && level.rows.FocusCell(885));
+            assert(!level.rows.FocusCell(877) && !level.rows.FocusCell(872));
+            assert(!level.rows.FocusCell(889));
+        }
         if (a[0]==49 && a[1]==0 && a[2]==0) {
             live_floor::RemoveSealed(level,49,0,0);
             level.rows.Build(level);
