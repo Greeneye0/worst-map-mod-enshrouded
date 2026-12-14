@@ -22518,6 +22518,10 @@ void DrawInner(uint8_t* client, void* w) {
             auto* pos=reinterpret_cast<const int64_t*>(state+M.pings+i*0xa0+0x10);
             const float x=shared_pins::FromFixed(pos[0]), y=shared_pins::FromFixed(pos[1]), z=shared_pins::FromFixed(pos[2]);
             if (!inRange(x,y,z) || !toScreen(x,y,z,sx,sy)) continue;
+            // Animate the radius only. The centre follows the world hit on every frame.
+            const float phase = float(GetTickCount64() % 1400) / 1400.f;
+            const float radius = 14.f + phase * 24.f;
+            DrawAssetRectAbs(w,kMapPulseRingPrimitive,sx-radius,sy-radius,2*radius,2*radius,0xff3cc8ffu,0.85f*(1-phase));
             DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-14,sy-14,28,28,0xff070808u,1.f);
             DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-12,sy-12,24,24,0xff3cc8ffu,1.f);
             DrawAssetRectAbs(w,kCirclePrimitive,sx-3,sy-3,6,6,0xff3cc8ffu,1.f);
@@ -24550,6 +24554,17 @@ bool PlaceNameHidden(uint8_t* mapState, uint8_t* pin) {
         return false;
     }
 }
+// The flat World widget still runs under the embedded camera. Its ping
+// list is separate from the permanent map pins. Draw those only in 3D.
+bool LivePingMarker(const uint8_t* m) {
+    if (!M.pingsOn || !m) return false;
+    auto* ui = static_cast<uint8_t*>(GetUiG());
+    auto* state = ui ? *reinterpret_cast<uint8_t**>(ui + 0xd0) : nullptr;
+    if (!state) return false;
+    const unsigned count = state[M.pingCount];
+    const auto offset = reinterpret_cast<uintptr_t>(m) - reinterpret_cast<uintptr_t>(state + M.pings);
+    return count <= 16 && offset < count * 0xa0 && offset % 0xa0 == 0;
+}
 uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     UMM_COUNT(HcPin);
     if (!g_origDrawPin) return 0;
@@ -24558,6 +24573,8 @@ uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     bool nudged = false;
     {
         greeneye::Lease lease;
+        if (lease && g_worldMapModded && g_liveWorldMap && pin &&
+            LivePingMarker(*reinterpret_cast<const uint8_t* const*>(pin + 8))) return 0;
         nudged = lease && g_worldMapModded && mapState && pin && NudgePin(static_cast<uint8_t*>(mapState), pin, moved);
         if (lease && g_worldMapModded && mapState && pin) {
             // A place's name (a pin that is only a text label: towns, lakes, squares) is not drawn on the World Map:
