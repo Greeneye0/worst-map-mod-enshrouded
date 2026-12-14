@@ -203,6 +203,33 @@ int main(int argc, char** argv) {
     assert(bounds.Outside(3530,1956,0.2f,1));
     assert(!bounds.Outside(3530,1956,-1,0));
     assert(!bounds.Outside(3528,1956,1,0));
+    // Floor 4, two stone buttresses and the landing between them.
+    for (float x : {3493.5f,3506.5f}) {
+        float hit=0;
+        assert(!deck::HiddenRay(x,996.88f,1934,0,-0.8f,&hit,993) && !hit);
+    }
+    float balconyY=0;
+    assert(!deck::HiddenRay(3500,996.88f,1935,0,0,&balconyY,993) && balconyY==993);
+    namespace plan=live_floor::gallery_plan;
+    assert(plan::Applies(17,2,2) && !plan::Applies(17,2,1) && !plan::Applies(16,2,2));
+    int walk=0,raised=0;
+    for (int x=3480;x<3536;++x) for (int z=1928;z<1984;++z) {
+        const int y=plan::Floor(x,z);
+        if (y) assert(x>=3509 && x<3529 && z>=1946 && z<1965);
+        walk+=y==1009;
+        raised+=y==1010;
+    }
+    assert(walk==184 && raised==33);
+    struct Tile {
+        int x0=3480,z0=1928,w=112,h=112;
+        std::vector<uint8_t> flags=std::vector<uint8_t>(112*112,0);
+    } tile;
+    live_floor::gallery_plan::Filter(tile);
+    assert(std::count(tile.flags.begin(),tile.flags.end(),0)==4*(walk+raised));
+    assert(tile.flags[2*(1954-1928)*112+2*(3496-3480)]==2);
+    assert(tile.flags[2*(1945-1928)*112+2*(3518-3480)]==3);
+    assert(!plan::Floor(3496,1954) && !plan::Floor(3507,1964));
+    assert(plan::Floor(3522,1963)==1009 && plan::Floor(3510,1949)==1010);
     assert(deck::LeavesTower(3525,1030,1950,1,0));
     assert(!deck::LeavesTower(3525,1030,1950,0,0));
     // The lava-side wall is shared with a sealed room. Its vertical

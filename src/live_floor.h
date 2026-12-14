@@ -260,7 +260,14 @@ inline bool LeavesTower(float x,float y,float z,float dx,float dz) {
     const float bx=x+(y-960)*dx, bz=z+(y-960)*dz;
     return bx<3480 || bx>=3536 || bz<1928 || bz>=1984;
 }
-inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=nullptr) {
+// The cut can start inside an exterior buttress. Its back face is
+// culled by the renderer, so the solid voxel alone cannot prove that
+// this pixel shows the tower. Keep the core and air over real balconies.
+inline bool InteriorColumn(int x,int z) {
+    return x>=3489 && x<3527 && z>=1938 && z<1977;
+}
+inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=nullptr,
+                      float interiorFloor=0) {
     // Direction is (dx,-1,dz). Traverse voxel boundaries in metres down.
     // A shallow view can enter the tower through a side of the grid.
     float enter=std::max(0.0f,y-1056);
@@ -278,16 +285,32 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=null
     const int sx=dx>=0 ? 1 : -1, sz=dz>=0 ? 1 : -1;
     const float stepX=1/std::max(0.00001f,std::fabs(dx)), stepZ=1/std::max(0.00001f,std::fabs(dz));
     float tx=(sx>0 ? ix+1-x : x-ix)*stepX, tz=(sz>0 ? iz+1-z : z-iz)*stepZ, ty=y-iy;
+    bool outside=interiorFloor>=973 && interiorFloor<1047 && !InteriorColumn(ix,iz);
     float crossed=0;
     for (int n=0;n<208 && iy>=960;++n) {
         if (ix<3480 || ix>=3536 || iz<1928 || iz>=1984 || iy>=1056) return false;
         const int at=(ix-3480)*56+iz-1928;
-        if (iy<992) {
-            const uint64_t bit=1ULL<<(iy-960);
-            if (columns[2][at]&bit) { if (hitY) *hitY=y-crossed; return (columns[2][at]&(bit<<32))!=0; }
-        } else {
-            const uint64_t bit=1ULL<<(iy-992);
-            if (columns[0][at]&bit) { if (hitY) *hitY=y-crossed; return (columns[1][at]&bit)!=0; }
+        const bool lower=iy<992;
+        const uint64_t bit=1ULL<<(iy-(lower ? 960 : 992));
+        const bool solid=(columns[lower ? 2 : 0][at]&bit)!=0;
+        if (outside) {
+            if (iy<interiorFloor-16) return false;
+            if (InteriorColumn(ix,iz)) outside=false;
+            else if (!solid) {
+                // A ledge may project past the main wall. Look for a
+                // supporting slab within the visible lower-floor band.
+                const int bottom=std::max(960,int(interiorFloor)-17);
+                for (int h=iy-1;h>=bottom;--h) {
+                    if ((columns[h<992 ? 2 : 0][at]>>(h<992 ? h-960 : h-992))&1) {
+                        outside=false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!outside && solid) {
+            if (hitY) *hitY=y-crossed;
+            return lower ? (columns[2][at]&(bit<<32))!=0 : (columns[1][at]&bit)!=0;
         }
         const float next=std::min(ty,std::min(tx,tz));
         crossed=next;
@@ -414,6 +437,38 @@ int CavityPreview(int site,const std::vector<const Grid*>& levels,float focus,
         }
     }
     return best;
+}
+
+// The Springlands switch gallery's 2D bake also picked up the Y1013
+// roof and the disconnected Y1009 cavity. Use the surveyed support and
+// headroom at the two actual walking heights, keeping the 3D grid intact.
+namespace gallery_plan {
+inline bool Applies(int site,int part,int fileLevel) {
+    return site==17 && part==2 && fileLevel==2;
+}
+inline int Floor(int x,int z) {
+    if (x<3480 || x>=3536 || z<1928 || z>=1984) return 0;
+    const auto bits=spire_deck::columns[0][(x-3480)*56+z-1928];
+    for (int y : {1009,1010})
+        if (((bits>>(y-993))&7)==1 && !Excluded(17,float(x),float(y),float(z))) return y;
+    return 0;
+}
+template<class Detail> void Filter(Detail& d) {
+    for (int j=0;j<d.h;++j) for (int i=0;i<d.w;++i) {
+        auto& flag=d.flags[size_t(j)*d.w+i];
+        if (flag==2) continue;
+        const int x=d.x0+i/2,z=d.z0+j/2;
+        if (Floor(x,z)) continue;
+        // Only retain actual wall columns bordering the playable room.
+        bool wall=false;
+        if (x>=3480 && x<3536 && z>=1928 && z<1984 &&
+            (spire_deck::columns[0][(x-3480)*56+z-1928] & (1ULL<<(1011-992)))) {
+            for (int dx=-1;dx<=1 && !wall;++dx)
+                for (int dz=-1;dz<=1 && !wall;++dz) wall=Floor(x+dx,z+dz)!=0;
+        }
+        flag=wall ? 3 : 2;
+    }
+}
 }
 
 // The east edge of the jump shaft borders the tower exterior. Trace

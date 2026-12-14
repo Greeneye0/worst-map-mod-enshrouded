@@ -1748,10 +1748,20 @@ bool NearAFloor(int d, float x, float y, float z) {
     return !grids;
 }
 // A level's own cells' box (false without one)
-bool LevelBox(int d, int floor, int level, float& x0, float& z0, float& x1, float& z1) {
+bool LevelBox(int d, int floor, int level, float& x0, float& z0, float& x1, float& z1, bool& compact) {
     const auto* v = DetailLevels(d, floor);
     if (!v || level < 0 || level >= static_cast<int>(v->size()) || (*v)[static_cast<size_t>(level)].w <= 0) return false;
     const DetailLevel& lv = (*v)[static_cast<size_t>(level)];
+    compact=live_floor::gallery_plan::Applies(d,floor,lv.fileLevel);
+    if (compact) {
+        x0=z0=1e9f; x1=z1=-1e9f;
+        for (int z=lv.z0;z<lv.z0+2*lv.h;++z) for (int x=lv.x0;x<lv.x0+2*lv.w;++x) {
+            if (!live_floor::gallery_plan::Floor(x,z)) continue;
+            x0=std::min(x0,float(x)); x1=std::max(x1,float(x+1));
+            z0=std::min(z0,float(z)); z1=std::max(z1,float(z+1));
+        }
+        return x0<x1;
+    }
     x0 = static_cast<float>(lv.x0), z0 = static_cast<float>(lv.z0);
     x1 = x0 + static_cast<float>(lv.w) * 2.0f, z1 = z0 + static_cast<float>(lv.h) * 2.0f;
     return true;
@@ -1761,6 +1771,12 @@ bool LevelFloorY(int d, int floor, int level, float x, float z, float& y) {
     const auto* v = DetailLevels(d, floor);
     if (!v || level < 0 || level >= static_cast<int>(v->size()) || (*v)[static_cast<size_t>(level)].w <= 0) return false;
     const DetailLevel& lv = (*v)[static_cast<size_t>(level)];
+    if (live_floor::gallery_plan::Applies(d,floor,lv.fileLevel)) {
+        const int ground=live_floor::gallery_plan::Floor(int(std::floor(x)),int(std::floor(z)));
+        if (!ground) return false;
+        y=float(ground);
+        return true;
+    }
     const int cx = static_cast<int>(std::floor((x - static_cast<float>(lv.x0)) * 0.5f)), cz = static_cast<int>(std::floor((z - static_cast<float>(lv.z0)) * 0.5f));
     for (int r = 0; r <= 2; ++r) {
         for (int dz = -r; dz <= r; ++dz) {
@@ -2160,8 +2176,15 @@ bool MapExtent(float& w, float& h) {
 bool MapLevelView(float& x, float& z, float& w, float& h) {
     if (!MapActive() || LevelTotal(g_mapDungeon, g_mapFloor) < 2) return false;
     float x0 = 0.0f, z0 = 0.0f, x1 = 0.0f, z1 = 0.0f;
-    if (!LevelBox(g_mapDungeon, g_mapFloor, g_mapLevel, x0, z0, x1, z1)) return false;
+    bool compact=false;
+    if (!LevelBox(g_mapDungeon, g_mapFloor, g_mapLevel, x0, z0, x1, z1, compact)) return false;
     x = (x0 + x1) * 0.5f, z = (z0 + z1) * 0.5f;
+    if (compact) {
+        // One metre for the scanned walls and one for padding per side.
+        w=x1-x0+4;
+        h=z1-z0+4;
+        return true;
+    }
     w = std::max(48.0f, x1 - x0 + 16.0f), h = std::max(48.0f, z1 - z0 + 16.0f);
     // A floor can be most of a Hollow Hall since floors that do not lie over each other share one (floors.py _sheets,
     // 2026-11-29: 12 floors became 3, the first a kilometre long). Fitted whole it is a thread: at most 320 m of it,
@@ -2445,7 +2468,7 @@ struct DetailHead {
     uint32_t raw;
 };
 static_assert(sizeof(DetailHead) == 28, "detail file header");
-std::shared_ptr<const Detail> LoadDetail(const std::string& path) {
+std::shared_ptr<const Detail> LoadDetail(const std::string& path,bool gallery) {
     FILE* f = nullptr;
     if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return nullptr;
     DetailHead head{};
@@ -2477,6 +2500,7 @@ std::shared_ptr<const Detail> LoadDetail(const std::string& path) {
     d->mat.assign(raw.begin() + 3 * n, raw.begin() + 4 * n);
     d->height.resize(n);
     std::memcpy(d->height.data(), raw.data() + 4 * n, n * 2);
+    if (gallery) live_floor::gallery_plan::Filter(*d);
     return d;
 }
 
@@ -2491,6 +2515,7 @@ struct DetailSet {
         bool tried = false;
         bool Holds(float x, float z) const { return x >= x0 && z >= z0 && x < x0 + w * 0.5f && z < z0 + h * 0.5f; }
     };
+    bool gallery=false;
     std::vector<std::unique_ptr<Area>> areas;
     float minX = 1e9f, minZ = 1e9f, maxX = -1e9f, maxZ = -1e9f;
     int AreaAt(float x, float z) const {
@@ -2504,7 +2529,7 @@ struct DetailSet {
         std::lock_guard<std::mutex> guard(a.lock);
         if (!a.tried) {
             a.tried = true;
-            a.data = LoadDetail(a.path);
+            a.data = LoadDetail(a.path,gallery);
             if (!a.data && g_log) g_log("Hollow Halls: full-detail area %s unreadable", a.path.c_str());
         }
         return a.data;
@@ -2522,6 +2547,7 @@ std::shared_ptr<const DetailSet> DetailsFor(int dungeon, int floor, int level) {
     auto set = std::make_shared<DetailSet>();
     const auto* levels = DetailLevels(dungeon, floor);
     const int fileLevel = levels && level < static_cast<int>(levels->size()) ? (*levels)[level].fileLevel : level;
+    set->gallery=live_floor::gallery_plan::Applies(dungeon,floor,fileLevel);
     for (int a = 0; a < 256; ++a) {
         char rel[64];
         std::snprintf(rel, sizeof(rel), "detail\\d%d_f%d_l%d_a%d.bin", dungeon, floor, fileLevel, a);

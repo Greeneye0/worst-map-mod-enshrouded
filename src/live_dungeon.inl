@@ -181,13 +181,14 @@ struct LiveDungeonMesh {
                 if (bounds.Outside(wx,wz,dx,dz)) return {0,1};
                 if (site!=17 || cavityCut<=960) return {1,1};
                 float hitY=0;
-                if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY)) {
+                if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY,lv.lo)) {
                     if (preview)
                         *preview=live_floor::CavityPreview(site,others,focusY,
                             ex+(ey-hitY)*dx,hitY,ez+(ey-hitY)*dz,dx,dz);
                     return {0,0}; // Suppress live geometry and ordinary previews here.
                 }
-                if (!hitY && live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz))
+                if (!hitY && ((lv.lo>=973 && lv.lo<1047) ||
+                              live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz)))
                     return {0,1};
                 if (hitY>focusY+1.5f && j>H/2) {
                     const float travel=ey-hitY;
