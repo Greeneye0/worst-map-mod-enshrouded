@@ -1,5 +1,6 @@
 #include "../src/live_floor.h"
 #include <cassert>
+#include <map>
 #include <fstream>
 #include <vector>
 #include <cstdio>
@@ -385,7 +386,9 @@ int main(int argc, char** argv) {
     f.read(reinterpret_cast<char*>(header), sizeof header);
     assert(f && header[0]==0x31524c46);
     Grid lower{}, stairs{}, padRoom{};
-    std::vector<Grid> springlands(3);
+    std::map<std::pair<int,int>,std::vector<Grid>> groups;
+    levelFile.clear();
+    levelFile.seekg(0);
     unsigned checked=0, high=0;
     for (unsigned n=0; n<header[1]; ++n) {
         int a[7]{};
@@ -434,9 +437,13 @@ int main(int argc, char** argv) {
                 assert(x<=4338 && z<=1920);
             }
         }
-        if (a[0]==0 && a[1]==0 && unsigned(a[2])<3) {
-            level.fileLevel=a[2];
-            springlands[a[2]]=level;
+        assert(levelFile>>site>>part>>file>>lo>>hi);
+        assert(site==a[0] && part==a[1] && file==a[2]);
+        if (!live_floor::StructuralLayer(site,part,file,lo,hi)) {
+            Grid copy=level;
+            copy.lo=lo; copy.hi=hi; copy.fileLevel=file;
+            live_floor::RemoveSealed(copy,site,part,file);
+            groups[{site,part}].push_back(std::move(copy));
         }
         if (a[0]==17 && a[1]==1 && a[2]==1) {
             level.lo=977; level.hi=983;
@@ -525,9 +532,29 @@ int main(int argc, char** argv) {
     assert(!live_floor::LowerLight(padRoom,3516,1968,1023,y));
     assert(!live_floor::LowerLight(padRoom,3490,1900,1009,y));
     // Springlands keeps its entrance and beacon route on the middle sheet.
-    live_floor::OrderSpringlandsHall(1,0,springlands);
-    assert(springlands[0].fileLevel==0);
-    live_floor::OrderSpringlandsHall(0,0,springlands);
+    for (auto& [key,levels] : groups) {
+        const auto count=levels.size();
+        live_floor::OrderLevels(levels);
+        assert(levels.size()==count);
+        for (size_t i=0;i<count;++i)
+            for (size_t j=i+1;j<count;++j) {
+                assert(levels[i].fileLevel!=levels[j].fileLevel);
+                assert(levels[i].lo<levels[j].hi);
+            }
+        if (argc>2) {
+            std::printf("%d,%d",key.first,key.second);
+            for (auto& lv:levels) std::printf(",%d",lv.fileLevel);
+            std::puts("");
+        }
+    }
+    // A winding route on site 2 is below level 2 but above level 3,
+    // which is itself above level 2. Fall back to the entrance route.
+    assert(groups.at({2,0})[0].fileLevel==0);
+    assert(groups.at({1,0})[0].fileLevel==1);
+    assert(groups.at({1,0})[1].fileLevel==2);
+    assert(groups.at({49,0})[0].fileLevel==0);
+    for (int band=0;band<4;++band) assert(groups.at({134,band}).size()==1);
+    const auto& springlands=groups.at({0,0});
     assert(springlands[0].fileLevel==1 && springlands[1].fileLevel==0 && springlands[2].fileLevel==2);
     // Floor 2 trail from floor 3, a deep shaft, and blocked candidates.
     Grid landing{3494,1960,1,1,{973,973},973,977};

@@ -209,7 +209,7 @@ def evidence():
     return cKDTree(np.asarray(points)[:, [0, 2, 1]])
 
 
-def terrain():
+def terrain(materials=False):
     import vox
     import scanlib
     types = pickle.load(open('types.pkl', 'rb'))
@@ -236,6 +236,8 @@ def terrain():
     def volume(lo, hi):
         # Unavailable tiles stay open. No missing data can seal a component.
         solid = np.zeros(tuple(hi-lo), bool)
+        if materials:
+            rubble = np.zeros_like(solid)
         for tx in range(lo[0]//128, (hi[0]-1)//128+1):
             for tz in range(lo[1]//128, (hi[1]-1)//128+1):
                 r = tile(tx,tz)
@@ -246,8 +248,18 @@ def terrain():
                 bits = np.ascontiguousarray(r['mask'][keep]).view(np.uint8).reshape(-1,8)
                 i,b = np.nonzero(np.unpackbits(bits, axis=1, bitorder='little'))
                 xyz = pos[keep][i]-lo
-                solid[xyz[:,0]+(b&3), xyz[:,1]+(b>>4), xyz[:,2]+((b>>2)&3)] = True
-        return solid
+                cells = (xyz[:,0]+(b&3), xyz[:,1]+(b>>4), xyz[:,2]+((b>>2)&3))
+                solid[cells] = True
+                if materials:
+                    # A mixed metre can contain a narrow removable plug.
+                    # Only relax for connectivity, never for floor support.
+                    mask = rubble_ids[r['mat'][keep][i]]
+                    rubble[tuple(v[mask] for v in cells)] = True
+        return (solid, rubble) if materials else solid
+    if materials:
+        names = pickle.loads(Path('material_names.pkl').read_bytes())
+        rubble_ids = np.array(['rubble' in names.get(i, '').lower() for i in range(256)])
+    volume.tile = tile
     return volume
 
 
@@ -287,7 +299,7 @@ def slices(xyz):
 
 
 def audit(sites=None):
-    volume, tree = terrain(), evidence()
+    volume, tree = terrain(materials=True), evidence()
     totals = np.zeros(3, dtype=int)
     seen = set()
     approved = []
@@ -299,10 +311,11 @@ def audit(sites=None):
             c = cells[groups.ravel()==group]
             lo = c.min(0)//4*4-12
             hi = c.max(0)//4*4+16
-            solid = volume(lo, hi)
+            solid, rubble = volume(lo, hi)
             ids = tree.query_ball_point((lo+hi)/2, max(hi-lo)/2+2, p=np.inf)
             pts = np.floor(tree.data[ids]).astype(int)-lo
-            labels,state = classify(solid,pts[((pts>=0)&(pts<hi-lo)).all(axis=1)])
+            # Never approve a sealed cavity based on removable material.
+            labels,state = classify(solid & ~rubble,pts[((pts>=0)&(pts<hi-lo)).all(axis=1)])
             hits = labels[tuple((c-lo).T)]
             totals += np.bincount(state[hits], minlength=3)
             for k in np.unique(hits[state[hits]==2]):

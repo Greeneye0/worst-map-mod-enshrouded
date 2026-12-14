@@ -4,29 +4,65 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <utility>
 
 namespace live_floor {
-// The Springlands hall's entrance route crosses both other sheets.
-// Compare shared columns because its descent spans almost the entire height
-// of the hall. Only swap the two lower sheets with a clear majority.
+// A route starting halfway up a dungeon can span several other levels.
+// Compare only columns with separate vertical spans. Crossings and a few
+// isolated samples shouldn't decide the order of two whole floors.
 template<class Grid>
-void OrderSpringlandsHall(int site,int part,std::vector<Grid>& levels) {
-    if (site!=0 || part!=0 || levels.size()!=3) return;
-    const auto& route=levels[0];
-    const auto& lower=levels[1];
-    if (route.fileLevel!=0 || lower.fileLevel!=1) return;
-    const int dx=lower.x0-route.x0, dz=lower.z0-route.z0;
-    if (dx%2 || dz%2) return;
+bool ClearlyBelow(const Grid& a,const Grid& b) {
+    if (a.hi<=b.lo) return true;
+    if (b.hi<=a.lo || a.span.empty() || b.span.empty()) return false;
+    const int dx=a.x0-b.x0, dz=a.z0-b.z0;
+    if (dx%2 || dz%2) return false;
     int below=0, above=0;
-    for (int j=std::max(0,-dz/2); j<std::min(lower.h,route.h-dz/2); ++j)
-        for (int i=std::max(0,-dx/2); i<std::min(lower.w,route.w-dx/2); ++i) {
-            const auto a=lower.span[2*(size_t(j)*lower.w+i)];
-            const auto b=route.span[2*(size_t(j+dz/2)*route.w+i+dx/2)];
-            if (a==65535 || b==65535) continue;
-            below+=a<b;
-            above+=a>b;
+    for (int j=std::max(0,-dz/2); j<std::min(a.h,b.h-dz/2); ++j)
+        for (int i=std::max(0,-dx/2); i<std::min(a.w,b.w-dx/2); ++i) {
+            const auto* u=&a.span[2*(size_t(j)*a.w+i)];
+            const auto* v=&b.span[2*(size_t(j+dz/2)*b.w+i+dx/2)];
+            if (u[0]==65535 || v[0]==65535) continue;
+            below+=u[1]<v[0];
+            above+=v[1]<u[0];
         }
-    if (below>2*above) std::swap(levels[0],levels[1]);
+    return below>=16 && below>2*above;
+}
+
+template<class Grid>
+void OrderLevels(std::vector<Grid>& levels) {
+    // Pairwise evidence can cycle in winding halls. If that happens,
+    // restart with only absolute height constraints and stable route ties.
+    std::vector<size_t> order;
+    order.reserve(levels.size());
+    for (bool compareColumns : {true,false}) {
+        order.clear();
+        std::vector<bool> used(levels.size());
+        while (order.size()<levels.size()) {
+            size_t i=0;
+            for (; i<levels.size(); ++i) {
+                if (used[i]) continue;
+                bool blocked=false;
+                for (size_t j=0; j<levels.size(); ++j) {
+                    if (used[j] || j==i) continue;
+                    if (compareColumns ? ClearlyBelow(levels[j],levels[i]) : levels[j].hi<=levels[i].lo) {
+                        blocked=true;
+                        break;
+                    }
+                }
+                if (!blocked) break;
+            }
+            if (i==levels.size()) break;
+            order.push_back(i);
+            used[i]=true;
+        }
+        if (order.size()==levels.size()) {
+            std::vector<Grid> sorted;
+            sorted.reserve(order.size());
+            for (auto i:order) sorted.push_back(std::move(levels[i]));
+            levels.swap(sorted);
+            return;
+        }
+    }
 }
 // Extra entrance-section scans below the first puzzle landing. Match
 // reviewed source grids, never displayed numbers. Other spires have

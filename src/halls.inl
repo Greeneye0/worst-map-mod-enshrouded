@@ -1662,17 +1662,7 @@ const std::vector<DetailLevel>* DetailLevels(int d, int floor) {
             levels.erase(std::remove_if(levels.begin(),levels.end(),[=](const DetailLevel& lv) {
                 return live_floor::StructuralLayer(site,part,lv.fileLevel,lv.lo,lv.hi);
             }),levels.end());
-            // Take the earliest route stop with no remaining storey wholly
-            // below it. Overlapping ranges are not a sortable comparator.
-            for (auto first = levels.begin(); first != levels.end(); ++first) {
-                float lowestCeiling = first->hi;
-                for (auto it = first + 1; it != levels.end(); ++it)
-                    lowestCeiling = std::min(lowestCeiling, it->hi);
-                auto next = std::find_if(first, levels.end(),
-                    [lowestCeiling](const DetailLevel& lv) { return lv.lo < lowestCeiling; });
-                if (next != first) std::rotate(first, next, next + 1);
-            }
-            live_floor::OrderSpringlandsHall(site,part,levels);
+            live_floor::OrderLevels(levels);
         }
     }
     if (d < 0) return nullptr;
