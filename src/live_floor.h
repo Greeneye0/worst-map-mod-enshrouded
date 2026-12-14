@@ -6,6 +6,40 @@
 #include <vector>
 
 namespace live_floor {
+// Windows may report a notch through both WM_INPUT and WM_MOUSEWHEEL.
+// Use one source for the gesture, even across render frame boundaries.
+struct WheelSource {
+    uint64_t last=0;
+    bool raw=false;
+    int Read(bool fromRaw,int delta,uint64_t now) {
+        if (!delta) return 0;
+        if (!last || now-last>150) raw=fromRaw;
+        if (fromRaw!=raw) return 0;
+        last=now;
+        return delta;
+    }
+};
+
+// Give each storey time to come into view. Keep at most one extra
+// step from a fast spin, and cancel it when the direction reverses.
+struct FloorWheel {
+    int carry=0;
+    uint64_t next=0;
+    int Step(int delta,uint64_t now) {
+        if (delta && carry && (delta<0)!=(carry<0)) carry=0;
+        carry=std::clamp(carry+delta,-240,240);
+        if (now<next) {
+            carry=std::clamp(carry,-120,120);
+            return 0;
+        }
+        if (std::abs(carry)<120) return 0;
+        const int dir=carry>0 ? 1 : -1;
+        carry-=dir*120;
+        next=now+200;
+        return dir;
+    }
+};
+
 // The exclusive upper bound includes the last metre of stairs. Avoid
 // cutting across a short flight as the focus moves between its ends.
 inline bool CompactBand(float lo, float hi) {
@@ -45,7 +79,10 @@ struct Window {
     }
     // Ease into the live room near the opening. Use the focus, never
     // the orbiting eye, so turning in place cannot change the cut.
-    static float Reveal(float x, float z, float distance) {
+    static float Reveal(float x, float z, float distance, bool explicitFloor=false) {
+        // Looking down through a shaft must not pull a manually selected
+        // upper landing back to the pool, eight metres below.
+        if (explicitFloor) return 0;
         const auto fade = [](float t) {
             t = std::clamp(t,0.0f,1.0f);
             return 1.0f - t*t*(3.0f-2.0f*t);

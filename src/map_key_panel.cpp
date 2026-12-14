@@ -487,7 +487,12 @@ volatile bool g_dungeonFromPin = false, g_escToOverworld = false;
 volatile bool g_spinMouse = false, g_spinEsc = false, g_spinUp = false;
 volatile bool g_spinTurning = false; // a right-drag turns the view: the pointer hidden and held where the drag began
 volatile LONG g_spinWheel = 0;
-volatile LONG g_floorWheelRaw = 0, g_floorWheelWindow = 0;
+volatile LONG g_floorWheel = 0;
+void CaptureMapWheel(volatile LONG& target,bool raw,int delta) {
+    static thread_local live_floor::WheelSource source;
+    const int accepted=source.Read(raw,delta,GetTickCount64());
+    if (accepted) InterlockedExchangeAdd(&target,accepted);
+}
 volatile bool g_floorWheelEnabled = false;
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
 // The live view's mouse (dev prototype): while it is up the game's raw mouse input is taken (the game would turn its
@@ -1621,23 +1626,23 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
         if (g_floorWheelEnabled && !g_mapKeyWheelCapture && !g_settingsOpen && !g_findDialogOpen &&
             GetTickCount64()-g_mapKeyLastFrameTick<250 && (GetAsyncKeyState(VK_CONTROL)&0x8000)) {
             // The game reads raw input, while some mice also send a window message.
-            // Consume both and count only one stream per frame.
+            // Consume both and count only one stream per gesture.
             if (msg->message==WM_MOUSEWHEEL) {
-                InterlockedExchangeAdd(&g_floorWheelWindow,GET_WHEEL_DELTA_WPARAM(msg->wParam));
+                CaptureMapWheel(g_floorWheel,false,GET_WHEEL_DELTA_WPARAM(msg->wParam));
                 msg->message=WM_NULL;
             } else if (msg->message==WM_INPUT) {
                 RAWINPUT ri{};
                 UINT size=sizeof(ri);
                 if (GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam),RID_INPUT,&ri,&size,sizeof(RAWINPUTHEADER))!=UINT(-1) &&
                     ri.header.dwType==RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags&RI_MOUSE_WHEEL)) {
-                    InterlockedExchangeAdd(&g_floorWheelRaw,static_cast<SHORT>(ri.data.mouse.usButtonData));
+                    CaptureMapWheel(g_floorWheel,true,static_cast<SHORT>(ri.data.mouse.usButtonData));
                     msg->message=WM_NULL;
                 }
             }
         }
         if (g_spinMouse && GetTickCount64() - g_mapKeyLastFrameTick < 250) {
             if (msg->message == WM_MOUSEWHEEL) {
-                InterlockedExchangeAdd(&g_spinWheel, GET_WHEEL_DELTA_WPARAM(msg->wParam));
+                CaptureMapWheel(g_spinWheel,false,GET_WHEEL_DELTA_WPARAM(msg->wParam));
                 msg->message = WM_NULL;
             } else if (msg->message == WM_LBUTTONDOWN || msg->message == WM_LBUTTONDBLCLK || msg->message == WM_RBUTTONDOWN ||
                        msg->message == WM_RBUTTONDBLCLK || msg->message == WM_MBUTTONDOWN) {
@@ -1650,7 +1655,7 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
                     ri.header.dwType == RIM_TYPEMOUSE) {
                     constexpr USHORT kDown = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_WHEEL;
                     if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
-                        InterlockedExchangeAdd(&g_spinWheel, static_cast<SHORT>(ri.data.mouse.usButtonData));
+                        CaptureMapWheel(g_spinWheel,true,static_cast<SHORT>(ri.data.mouse.usButtonData));
                     if (ri.data.mouse.usButtonFlags & kDown) msg->message = WM_NULL;
                 }
             }
@@ -12101,10 +12106,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (!g_liveWorldMap && upDown && !s_upWas) halls::StepFloor(+1);
         if (UiDrawPassNow()) {
             static LONG carry=0;
-            const LONG raw=InterlockedExchange(&g_floorWheelRaw,0);
-            const LONG window=InterlockedExchange(&g_floorWheelWindow,0);
+            const LONG wheel=InterlockedExchange(&g_floorWheel,0);
             if (g_floorWheelEnabled && focused && halls::MapActive() && !g_findDialogOpen && !g_settingsOpen) {
-                carry+=raw ? raw : window;
+                carry+=wheel;
                 while (carry>=WHEEL_DELTA) { halls::StepFloor(1); carry-=WHEEL_DELTA; }
                 while (carry<=-WHEEL_DELTA) { halls::StepFloor(-1); carry+=WHEEL_DELTA; }
                 if (!KeyIsDown(VK_CONTROL)) carry=0;
@@ -20109,6 +20113,7 @@ float g_curX = -1.0f, g_curY = -1.0f;           // the view's own pointer (root 
 bool g_curLeft = false, g_curRight = false;     // its buttons, as this frame saw them
 bool g_curDragged = false;                      // the left button's drag has moved the view
 live_floor::Click g_click;
+live_floor::FloorWheel g_wheelSteps;
 float g_downX = 0.0f, g_downY = 0.0f;
 uint64_t g_lastClickTick = 0;
 // The click menu: open, where on screen, and the spot of the world it is for
@@ -20126,6 +20131,7 @@ void ResetMouse() {
     g_curX = g_curY = -1.0f;
     g_curLeft = g_curRight = g_curDragged = g_glide = false;
     g_click = {};
+    g_wheelSteps = {};
     g_lastClickTick = 0;
     g_floorStepReq = 0;
     g_menu = false;
@@ -21550,13 +21556,14 @@ void Mouse(const float* viewport, float mh, float mv) {
     }
     if (wheel != 0) g_menu = false;
     // (with the floor key held, Ctrl as set: a notch up is a floor up, a notch down a floor down, and no zoom)
-    static long s_floorWheel = 0;
-    if (wheel != 0 && BindingDown(g_keys.liveFloorWheel)) {
-        s_floorWheel += wheel;
-        for (; s_floorWheel >= 120; s_floorWheel -= 120) ++g_floorStepReq;
-        for (; s_floorWheel <= -120; s_floorWheel += 120) --g_floorStepReq;
-    } else if (wheel != 0) {
-        s_floorWheel = 0;
+    const bool changeFloor=inp::GameHasFocus() && (!g_liveWorldMap || g_spinMouse) &&
+                           BindingDown(g_keys.liveFloorWheel);
+    if (changeFloor) {
+        g_floorStepReq+=g_wheelSteps.Step(wheel,GetTickCount64());
+    } else {
+        g_wheelSteps={};
+    }
+    if (wheel != 0 && !changeFloor) {
         g_distGoal = std::max(12.0f, std::min(g_distMax, g_distGoal * std::exp(-static_cast<float>(wheel) / 120.0f * 0.18f))), g_distChosen = true;
     }
     g_dist += (g_distGoal - g_dist) * live_floor::Blend(dt, 9.0f);
@@ -22118,7 +22125,7 @@ void DrawInner(uint8_t* client, void* w) {
         if (selected && floorBelow && g_cutMode == 1 && g_cutAuto && !g_plan &&
             live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
             live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
-            reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist);
+            reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist,g_manualFloor>=0);
         if (selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo && !reveal &&
             live_floor::CompactBand(selected->lo,selected->hi))
             roomTop=live_floor::RoomTop(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10]);

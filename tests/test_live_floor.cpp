@@ -12,6 +12,22 @@ struct Grid {
 };
 
 int main(int argc, char** argv) {
+    for (bool rawFirst : {false,true}) {
+        live_floor::WheelSource source;
+        live_floor::FloorWheel wheel;
+        int floor=8;
+        floor+=wheel.Step(source.Read(rawFirst,120,1000),1000);
+        floor+=wheel.Step(source.Read(!rawFirst,120,1001),1016);
+        assert(floor==9 && wheel.Step(0,1250)==0);
+        floor+=wheel.Step(source.Read(!rawFirst,-120,1300),1300);
+        floor+=wheel.Step(source.Read(rawFirst,-120,1301),1316);
+        assert(floor==8 && wheel.Step(0,1550)==0);
+        assert(wheel.Step(60,1600)==0 && wheel.Step(60,1610)==1);
+        assert(wheel.Step(120,1640)==0 && wheel.Step(-120,1670)==0);
+        assert(wheel.Step(0,1820)==-1);
+        assert(wheel.Step(240,2100)==1 && wheel.Step(0,2170)==0);
+        assert(wheel.Step(0,2300)==1 && wheel.Step(0,2600)==0);
+    }
     namespace deck = live_floor::spire_deck;
     for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
         for (float facing : {-1.f,1.f}) {
@@ -305,6 +321,9 @@ int main(int argc, char** argv) {
     assert(!jump::Window::Active(17,filtered.lo,filtered.hi,1029));
     assert(!jump::Window::Active(16,filtered.lo,filtered.hi,1034));
     assert(jump::Window::Reveal(3519,1955,12)==1);
+    assert(jump::Window::Reveal(3520,1960,18)>0.8f);
+    assert(jump::Window::Reveal(3520,1960,18,true)==0);
+    assert(jump::Window::Reveal(3519,1955,12,true)==0);
     assert(jump::Window::Reveal(3519,1955,40)==0);
     assert(jump::Window::Reveal(3505,1954,12)==0);
     assert(jump::Window::Reveal(3519,1955,26)==0.5f);
