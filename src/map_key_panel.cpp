@@ -11677,6 +11677,24 @@ void AlignLiveMenu(uint8_t* mapState,float x,float z,float sx,float sy) {
     const auto* center=reinterpret_cast<float*>(view+0x1c8);
     CenterMapViewOnWorldPos(mapState,x+(center[0]-sx)/zoom,z+(sy-center[1])/zoom);
 }
+// The native waypoint diamond bypasses DrawPin. Keep the hidden flat
+// projection off the viewport while the live camera owns the map.
+// A marker menu needs that projection for its own anchor.
+void HideFlatWaypoint(uint8_t* mapState) {
+    if (!g_liveWorldMap || !mapState || mapState[0xf8] ||
+        *reinterpret_cast<void**>(mapState+0x542e8) || !M.waypoint) return;
+    auto* view=*reinterpret_cast<uint8_t**>(mapState+8);
+    auto* g=static_cast<uint8_t*>(GetUiG());
+    auto* state=g ? *reinterpret_cast<uint8_t**>(g+0xd0) : nullptr;
+    if (!state || !view) return;
+    const auto* pos=reinterpret_cast<const int64_t*>(state+kWaypointSlotOffset+0x10);
+    if (!pos[0] && !pos[2]) return;
+    const float zoom=*reinterpret_cast<float*>(view+0x10);
+    auto& anchor=*reinterpret_cast<float*>(view+0x1d0);
+    const float projected=*reinterpret_cast<float*>(view+0x1c8)+*reinterpret_cast<float*>(view+0x188)
+                         +shared_pins::FromFixed(pos[0])*zoom-anchor;
+    if (projected>=-80 && projected<=g_overlayRootRect[2]+80) anchor+=projected+160;
+}
 void OpenSpinGroundMenuInner(uint8_t* mapState, const SpinGround& g) {
     AlignLiveMenu(mapState,g.x,g.z,g.sx,g.sy);
     uint8_t* slot = mapState + 0x38;
@@ -12482,6 +12500,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
 #ifdef UMM_DEV_BRIDGE
             if (g_liveWorldMap && UiDrawPass(root.raw))
                 live_view::DrawEmbedded(client,root.raw,mx,my,haveCursor,rootRect);
+            if (g_liveWorldMap) HideFlatWaypoint(mapState);
 #endif
             if (!g_liveWorldMap) halls::DrawMapPlan(root.raw, rootRect, mapState); // in a Hollow Hall: its floor plan over the empty corner
         }
@@ -21643,19 +21662,19 @@ void Mouse(const float* viewport, float mh, float mv) {
 }
 // Your waypoint (the UI state's slot, kWaypointSlotOffset: 32.32 fixed point at +0x10 / +0x18 / +0x20, x and z both 0
 // when none is set)
-bool Waypoint(float& x, float& y, float& z) {
+const uint8_t* Waypoint(float& x, float& y, float& z) {
     auto* g = static_cast<uint8_t*>(GetUiG());
     __try {
         uint8_t* ui = g ? *reinterpret_cast<uint8_t**>(g + 0xd0) : nullptr;
-        if (!ui || !*reinterpret_cast<void**>(ui)) return false;
+        if (!ui || !*reinterpret_cast<void**>(ui)) return nullptr;
         const uint8_t* wp = ui + kWaypointSlotOffset;
         const int64_t rx = *reinterpret_cast<const int64_t*>(wp + 0x10), ry = *reinterpret_cast<const int64_t*>(wp + 0x18), rz = *reinterpret_cast<const int64_t*>(wp + 0x20);
-        if (rx == 0 && rz == 0) return false;
+        if (rx == 0 && rz == 0) return nullptr;
         x = static_cast<float>(static_cast<double>(rx) / 4294967296.0), y = static_cast<float>(static_cast<double>(ry) / 4294967296.0);
         z = static_cast<float>(static_cast<double>(rz) / 4294967296.0);
-        return true;
+        return wp;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        return nullptr;
     }
 }
 // The game's own waypoint (kCmdWaypoint: position at +8, +0x10, +0x18 as 32.32 fixed point, set / clear at +0x20) and ping
@@ -22403,7 +22422,7 @@ void DrawInner(uint8_t* client, void* w) {
         Mouse(viewport, mh, mv);
     }
     // the pin nearest the pointer (its name is drawn at the end)
-    const uint8_t* hoverCustom = nullptr;
+    const uint8_t* hoverMarker = nullptr;
     float hoverD = 26.0f * 26.0f, hoverX = 0.0f, hoverY = 0.0f, hoverW[3] = {};
     bool hoverPin = false;
     char hoverName[128] = "";
@@ -22414,7 +22433,7 @@ void DrawInner(uint8_t* client, void* w) {
         const float radius=custom ? 17.f : 11.f;
         if (g_liveWorldMap && d>radius*radius) return;
         if (d >= hoverD || !name || !name[0] || g_curRight) return;
-        hoverCustom=custom;
+        hoverMarker=custom;
         hoverD = d, hoverX = hx, hoverY = hy;
         hoverPin = true, hoverW[0] = wx, hoverW[1] = wy, hoverW[2] = wz;
         std::snprintf(hoverName, sizeof(hoverName), "%s", name);
@@ -22829,10 +22848,14 @@ void DrawInner(uint8_t* client, void* w) {
     if (d < 0) g_legendKinds = 0;
     // your waypoint, where it stands (the game's own, from the UI state: Waypoint())
     float wpx = 0.0f, wpy = 0.0f, wpz = 0.0f;
-    const bool haveWp = Waypoint(wpx, wpy, wpz);
+    const auto* waypoint = Waypoint(wpx, wpy, wpz);
+    const bool haveWp = waypoint != nullptr;
     if (haveWp) {
         if (wpy < 1.0f) wpy = py;
-        if (inRange(wpx, wpy, wpz) && toScreen(wpx, wpy + 1.0f, wpz, sx, sy)) {
+        if (inRange(wpx, wpy, wpz) && toScreen(wpx, wpy, wpz, sx, sy)) {
+            // Use the selected waypoint slot, not the empty-ground cursor slot.
+            if (g_liveWorldMap && !g_uiOver)
+                hover(sx,sy,umm_lang::T(umm_lang::Str::ClearWaypoint),wpx,wpy,wpz,waypoint);
             if (const void* icon = GetIconRefForType(client, 0xeb250f27u)) DrawIconRectAbs(w, icon, sx - 20.0f, sy - 20.0f, 40.0f, 40.0f, 0xffffffffu, 1.0f);
             else DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 14.0f, sy - 14.0f, 28.0f, 28.0f, 0xff3cc8f8u, 1.0f);
         }
@@ -22922,9 +22945,9 @@ void DrawInner(uint8_t* client, void* w) {
                     g_glideX = std::max(-kPanMax, std::min(kPanMax, spotX - px));
                     g_glideZ = std::max(-kPanMax, std::min(kPanMax, spotZ - pz));
                 }
-            } else if (g_liveWorldMap && hoverCustom) {
+            } else if (g_liveWorldMap && hoverMarker) {
                 AlignLiveMenu(g_lastMapState,hoverW[0],hoverW[2],hoverX,hoverY);
-                g_clickPin=hoverCustom;
+                g_clickPin=hoverMarker;
                 g_clickPinAt[0]=hoverX;
                 g_clickPinAt[1]=hoverY;
                 OpenPinMenu(g_lastMapState);
@@ -24668,6 +24691,7 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) return; // the locator on top
     if (lease && g_worldMapModded && m) NoteCursorIcon(static_cast<uint8_t*>(mapState), m, drawParams);
     if (lease && g_worldMapModded && m && halls::MapActive() && !halls::spin::g_on && IsCustomPinMarker(m)) {
+        if (g_liveWorldMap) return; // DrawInner projects custom pins and handles their menus.
         DrawPinOverDungeonPicture(mapState, m, drawParams);
         return;
     }
