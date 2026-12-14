@@ -11665,7 +11665,20 @@ bool SpinGroundSpot(double* xyz) {
 // a waypoint-type slot the game keeps ready) given that position (x, y, z as 32.32 at +0x48 / +0x50 / +0x58), made the
 // selected pin (+0x542e8), the menu anchored at the spot on screen (+0xe0). The custom pin editor copies the slot's
 // position as it is, so the new pin gets the ground's height.
+// The World menu reprojects the selected marker on its own flat canvas
+// every frame. Align that hidden canvas to the 3D hit before opening
+// the dialog. The world position saved to the marker stays untouched.
+void AlignLiveMenu(uint8_t* mapState,float x,float z,float sx,float sy) {
+    if (!g_liveWorldMap || !mapState) return;
+    auto* view=*reinterpret_cast<uint8_t**>(mapState+8);
+    if (!view) return;
+    const float zoom=*reinterpret_cast<float*>(view+0x10);
+    if (zoom<=0.01f) return;
+    const auto* center=reinterpret_cast<float*>(view+0x1c8);
+    CenterMapViewOnWorldPos(mapState,x+(center[0]-sx)/zoom,z+(sy-center[1])/zoom);
+}
 void OpenSpinGroundMenuInner(uint8_t* mapState, const SpinGround& g) {
+    AlignLiveMenu(mapState,g.x,g.z,g.sx,g.sy);
     uint8_t* slot = mapState + 0x38;
     *reinterpret_cast<int64_t*>(slot + 0x10) = static_cast<int64_t>(static_cast<double>(g.x) * 4294967296.0);
     *reinterpret_cast<int64_t*>(slot + 0x18) = static_cast<int64_t>(static_cast<double>(g.y) * 4294967296.0);
@@ -12433,15 +12446,18 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 auto base=*reinterpret_cast<uint8_t**>(dl+0x35280);
                 auto cursor=*reinterpret_cast<uint64_t*>(dl+0x352c0);
                 auto rgb=[&](int i){return *reinterpret_cast<uint32_t*>(base+i*24+8)&0xffffffu;};
-                if (base && cursor>=44*24 && rgb(0)==0xffffff && rgb(4)==0x909090 &&
-                    rgb(8)==0x2b2b2b && rgb(24)==0x2b2b2b && rgb(28)==0 && rgb(39)==0 && rgb(40)==0)
-                {
+                // With a native marker dialog the controls follow the fill
+                // directly. Never erase those vertices as edge gradients.
+                const bool backdrop=base && cursor>=44*24 && rgb(0)==0xffffff && rgb(4)==0x909090 &&
+                                    rgb(8)==0x2b2b2b && rgb(24)==0x2b2b2b;
+                const bool gradients=backdrop && rgb(28)==0 && rgb(39)==0 && rgb(40)==0;
+                if (backdrop && (gradients || (g_liveWorldMap && mapState[0xf8]))) {
                     // After the four gradients comes one continuous run of
                     // world-stat glyphs, then the People & Places panel.
                     // Glyphs run down then across, unlike a regular UI quad.
                     // Stop at the panel regardless of language or digit count.
                     const float bottom=rootRect[1]+rootH;
-                    for (uint64_t off=44*24;off+96<=cursor;off+=96) {
+                    for (uint64_t off=44*24;gradients && off+96<=cursor;off+=96) {
                         auto q=reinterpret_cast<float*>(base+off);
                         const float x=q[0]-rootRect[0], y=bottom-q[1];
                         if (!(x>=0 && x<rootW*0.5f && y>20 && y<380 &&
@@ -12451,7 +12467,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         q[12]=q[18]=q[0];
                     }
                     // Keep the solid fill underneath the native hints only.
-                    if (g_liveWorldMap) for (int i=0;i<40;++i) {
+                    if (g_liveWorldMap) for (int i=0;i<(gradients ? 40 : 28);++i) {
                         if (i==24 || i==25) *reinterpret_cast<float*>(base+i*24+4)=rootRect[1]+rootRect[3]-150;
                         if (i<24 || i>=28) *reinterpret_cast<uint32_t*>(base+i*24+8)=0;
                     }
@@ -12892,7 +12908,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 if (h3) ClearMapViewClickLatch(mapState);
                 if ((clicked && h3) || (g_spinEsc && halls::spin::g_on)) {
 #ifdef UMM_DEV_BRIDGE
-                    if (g_liveWorldMap) { live_view::StopEmbedded(); RememberDungeonView(2); }
+                    if (g_liveWorldMap) { live_view::StopEmbedded(); RememberDungeonView(2); g_worldMapOpenCenterFrames=2; }
                     else
 #endif
                     if (halls::spin::g_on) { halls::spin::Leave(); RememberDungeonView(2); }
@@ -13045,7 +13061,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 }
                 const bool menuUp = mapState[0xf8] == 3 || mapState[0xf8] == 4 || *reinterpret_cast<const uint64_t*>(mapState + 0x542e8) != 0;
                 const bool pinHover = GetTickCount64() - g_spinPinHoverTick < 200;
-                if (g_liveWorldMap && inView) ClearMapViewClickLatch(mapState);
+                if (g_liveWorldMap && inView && !menuUp) ClearMapViewClickLatch(mapState);
                 g_spinMouse = !menuUp && (inView || (halls::spin::g_on && s_drag) || (g_liveWorldMap && g_spinTurning));
                 g_spinUp = halls::spin::g_on && !menuUp;
                 if (halls::spin::g_on && !menuUp && !pinHover) ClearMapViewClickLatch(mapState);
@@ -13132,7 +13148,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         constexpr float kItemRowH0 = 20.0f;
         if (KeySearching()) KeySearchPlaces(client, mapState);
         UpdateKeySearchMatch();
-        const float panelX = rootRect[0] + rootW - kPanelW - 24.0f;
+        // Keep the native pin editor and its buttons clear of the filter
+        // panel and its click latch, without changing the saved layout.
+        const bool pinDialog=g_liveWorldMap && (mapState[0xf8]==3 || mapState[0xf8]==4 ||
+                              *reinterpret_cast<const uint8_t**>(mapState+0x542e8));
+        const float panelX = rootRect[0] + rootW + (pinDialog ? 24.0f : -kPanelW - 24.0f);
         const float panelY = rootRect[1] + 104.0f;
         // A quest card's area reaching over the Map Key moved the rows' icons and ON / OFF under the map: they vanished
         // while a quest pin near it was hovered (2026-11-16)
@@ -18359,10 +18379,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                     if (!pingIcon) pingIcon = GetIconRefForType(client, 0x26d18a06u);
                     for (uint8_t p = 0; p < pingCount; ++p) {
                         uint8_t* pm = d0 + M.pings + static_cast<size_t>(p) * 0xA0;
-                        float ox = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x14)) +
-                                   static_cast<float>(*reinterpret_cast<uint16_t*>(pm + 0x10)) / 65536.0f;
-                        float oz = static_cast<float>(*reinterpret_cast<int32_t*>(pm + 0x24)) +
-                                   static_cast<float>(*reinterpret_cast<uint16_t*>(pm + 0x20)) / 65536.0f;
+                        const float ox=shared_pins::FromFixed(*reinterpret_cast<const int64_t*>(pm+0x10));
+                        const float oz=shared_pins::FromFixed(*reinterpret_cast<const int64_t*>(pm+0x20));
                         float dxM = ox - playerX;
                         float dzM = oz - playerZ;
                         MmRotate(dxM, dzM);
@@ -22364,13 +22382,18 @@ void DrawInner(uint8_t* client, void* w) {
         Mouse(viewport, mh, mv);
     }
     // the pin nearest the pointer (its name is drawn at the end)
+    const uint8_t* hoverCustom = nullptr;
     float hoverD = 26.0f * 26.0f, hoverX = 0.0f, hoverY = 0.0f, hoverW[3] = {};
     bool hoverPin = false;
     char hoverName[128] = "";
-    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz) {
+    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz, const uint8_t* custom=nullptr) {
         if (live_floor::Excluded(d,wx,wy,wz)) return;
         const float d = (hx - g_curX) * (hx - g_curX) + (hy - g_curY) * (hy - g_curY);
+        // An icon's invisible halo must not steal a ground click.
+        const float radius=custom ? 17.f : 11.f;
+        if (g_liveWorldMap && d>radius*radius) return;
         if (d >= hoverD || !name || !name[0] || g_curRight) return;
+        hoverCustom=custom;
         hoverD = d, hoverX = hx, hoverY = hy;
         hoverPin = true, hoverW[0] = wx, hoverW[1] = wy, hoverW[2] = wz;
         std::snprintf(hoverName, sizeof(hoverName), "%s", name);
@@ -22454,13 +22477,29 @@ void DrawInner(uint8_t* client, void* w) {
             const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
             if (y < 1.0f && selected) continue;
             if (y < 1.0f) y = py;
-            if (!inRange(x, y, z) || dungeonBeacon(x, z)) continue;
+            const bool custom=std::find(std::begin(kCustomPinHashes),std::end(kCustomPinHashes),type)!=std::end(kCustomPinHashes);
+            if (!inRange(x, y, z) || (!custom && dungeonBeacon(x, z))) continue;
             const void* icon = GetIconRefForType(client, type);
             if (!icon || !toScreen(x, y + 0.8f, z, sx, sy)) continue;
             const float size = 34.0f, half = size * 0.5f;
             DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, 0.55f);
             DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, 0xffffffffu, 1.0f);
+            if (custom) hover(sx,sy,umm_lang::T(umm_lang::Str::CustomPin),x,y,z,m);
             ++drawn;
+        }
+    }
+    // Active multiplayer pings live separately from the map's permanent
+    // markers. Project their full position using this frame's 3D camera.
+    if (M.pingsOn) if (auto* ui=static_cast<uint8_t*>(GetUiG())) {
+        auto* state=*reinterpret_cast<uint8_t**>(ui+0xd0);
+        const int count=state ? state[M.pingCount] : 0;
+        for (int i=0;i<count && count<=16;++i) {
+            auto* pos=reinterpret_cast<const int64_t*>(state+M.pings+i*0xa0+0x10);
+            const float x=shared_pins::FromFixed(pos[0]), y=shared_pins::FromFixed(pos[1]), z=shared_pins::FromFixed(pos[2]);
+            if (!inRange(x,y,z) || !toScreen(x,y,z,sx,sy)) continue;
+            DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-14,sy-14,28,28,0xff070808u,1.f);
+            DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-12,sy-12,24,24,0xff3cc8ffu,1.f);
+            DrawAssetRectAbs(w,kCirclePrimitive,sx-3,sy-3,6,6,0xff3cc8ffu,1.f);
         }
     }
     if (selected) {
@@ -22635,7 +22674,7 @@ void DrawInner(uint8_t* client, void* w) {
                 float k0 = live_floor::Entry(camY-planeY(camX,camZ), dirY, lean.gx*dirX+lean.gz*dirZ);
                 if (d==17 && selected && g_cutAuto && !g_plan && g_cutMode==1 &&
                     k0<2000 && live_floor::spire_deck::HiddenRay(camX+dirX*k0,camY+dirY*k0,
-                                                                camZ+dirZ*k0,dirX/-dirY,dirZ/-dirY))
+                                                                camZ+dirZ*k0,dirX/-dirY,dirZ/-dirY,nullptr,selected->lo))
                     haveSpot=false;
                 const float k1 = k0 + 60.0f / len;
                 const float a[3] = {camX + dirX * k0, camY + dirY * k0, camZ + dirZ * k0}, b[3] = {camX + dirX * k1, camY + dirY * k1, camZ + dirZ * k1};
@@ -22782,7 +22821,7 @@ void DrawInner(uint8_t* client, void* w) {
         const float mw = std::max(std::max(umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SetWaypoint)), umm_lang::TextWidth(umm_lang::T(umm_lang::Str::ClearWaypoint))),
                                   umm_lang::TextWidth(umm_lang::T(umm_lang::Str::SendPing))) * 1.3f + 36.0f;
         constexpr float kRow = 32.0f;
-        const int rows = g_menu ? (haveWp ? 3 : 2) : 0;
+        const int rows = g_menu && !g_liveWorldMap ? (haveWp ? 3 : 2) : 0;
         int over = -1;
         if (g_menu && g_curX >= g_menuX && g_curX < g_menuX + mw && g_curY >= g_menuY && g_curY < g_menuY + rows * kRow)
             over = static_cast<int>((g_curY - g_menuY) / kRow);
@@ -22858,7 +22897,14 @@ void DrawInner(uint8_t* client, void* w) {
                     g_glideX = std::max(-kPanMax, std::min(kPanMax, spotX - px));
                     g_glideZ = std::max(-kPanMax, std::min(kPanMax, spotZ - pz));
                 }
-            } else if (hoverPin || haveSpot) {
+            } else if (g_liveWorldMap && hoverCustom) {
+                AlignLiveMenu(g_lastMapState,hoverW[0],hoverW[2],hoverX,hoverY);
+                g_clickPin=hoverCustom;
+                g_clickPinAt[0]=hoverX;
+                g_clickPinAt[1]=hoverY;
+                OpenPinMenu(g_lastMapState);
+                g_clickPin=nullptr;
+            } else if (hoverPin || (haveSpot && (!g_liveWorldMap || (!spotWall && (measured || fromMap))))) {
                 g_menu = true;
                 g_menuX = std::min(g_curX + 22.0f, viewport[0] + viewport[2] - mw - 8.0f), g_menuY = std::min(g_curY + 22.0f, viewport[1] + viewport[3] - 3.0f * kRow - (g_liveWorldMap ? 202.0f : 8.0f));
                 if (hoverPin) g_menuW[0] = hoverW[0], g_menuW[1] = hoverW[1], g_menuW[2] = hoverW[2];
@@ -22866,7 +22912,19 @@ void DrawInner(uint8_t* client, void* w) {
                 g_lastClickTick = tick;
             }
         }
-        if (g_menu) {
+        if (g_menu && g_liveWorldMap) {
+            // Freeze the actual hit across the double-click interval. The
+            // native menu owns ping, waypoint and the complete pin editor.
+            if (g_curDragged || g_curRight || !g_lastMapState || g_lastMapState[0xf8]) g_menu=false;
+            else if (toScreen(g_menuW[0],g_menuW[1],g_menuW[2],sx,sy)) {
+                DrawAssetRectAbs(w,kCircleOutlinePrimitive,sx-13,sy-13,26,26,0xff3cc8f8u,1.f);
+                if (!g_curLeft && GetTickCount64()-g_lastClickTick>=400) {
+                    g_spinGround={true,g_menuW[0],g_menuW[1],g_menuW[2],sx,sy,GetTickCount64()};
+                    g_spinGroundMenu=true;
+                    g_menu=false;
+                }
+            } else g_menu=false;
+        } else if (g_menu) {
             // (the spot the menu is for, marked while it is open)
             if (toScreen(g_menuW[0], g_menuW[1] + 0.5f, g_menuW[2], sx, sy)) DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - 13.0f, sy - 13.0f, 26.0f, 26.0f, 0xff3cc8f8u, 1.0f);
             const umm_lang::Str text[3] = {umm_lang::Str::SetWaypoint, haveWp ? umm_lang::Str::ClearWaypoint : umm_lang::Str::SendPing, umm_lang::Str::SendPing};
@@ -23098,7 +23156,7 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     if ((buttons&1) && !(g_liveButtons&1)) InterlockedIncrement(&g_liveLeftDowns);
     if (!mouse && g_curLeft) g_curDragged=true;
     InterlockedExchange(&g_liveButtons,buttons);
-    if (keys) Keys();
+    if (keys && (!g_lastMapState || !g_lastMapState[0xf8])) Keys();
     // Use the native World toggle once. Keep rendering until the game
     // changes screens so no intermediate flat map is visible.
 #ifdef UMM_DEV_BRIDGE
@@ -24764,6 +24822,24 @@ void LogPlateNear(uint8_t* entry, const float* rect4) {
 #ifdef UMM_DEV_BRIDGE
 // (the HD world map capture's dev ops, out of the long chain below: the compiler's nesting limit)
 bool CaptureOp(const char* value) {
+    // Exercise the native menu without moving the cursor or sending a command.
+    if (g_liveWorldMap && std::strncmp(value,"spotmenu ",9)==0) {
+        float x,y,z;
+        if (sscanf_s(value+9,"%f %f %f",&x,&y,&z)==3 && std::isfinite(x) && std::isfinite(y) &&
+            std::isfinite(z) && std::max({std::fabs(x),std::fabs(y),std::fabs(z)})<100000) {
+            live_view::g_menuW[0]=x;
+            live_view::g_menuW[1]=y;
+            live_view::g_menuW[2]=z;
+            live_view::g_lastClickTick=GetTickCount64();
+            live_view::g_menu=true;
+        }
+        return true;
+    }
+    if (g_liveWorldMap && std::strcmp(value,"spotclose")==0 && g_lastMapState &&
+        *reinterpret_cast<uint8_t**>(g_lastMapState+0x542e8)==g_lastMapState+0x38 && g_lastMapState[0xf8]==3) {
+        ClearMapViewClickLatch(g_lastMapState);
+        return true;
+    }
     if (std::strncmp(value, "clean ", 6) == 0) live_view::g_clean = std::atoi(value + 6) != 0;
     else if (std::strcmp(value, "capinfo") == 0) live_view::g_capInfo = 1;
     else if (std::strncmp(value, "photo ", 6) == 0) live_view::g_photo = std::atoi(value + 6) != 0; // dev: "photo 1": the view stays on behind the open map

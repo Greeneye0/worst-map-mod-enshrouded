@@ -286,6 +286,7 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=null
     const float stepX=1/std::max(0.00001f,std::fabs(dx)), stepZ=1/std::max(0.00001f,std::fabs(dz));
     float tx=(sx>0 ? ix+1-x : x-ix)*stepX, tz=(sz>0 ? iz+1-z : z-iz)*stepZ, ty=y-iy;
     bool outside=interiorFloor>=973 && interiorFloor<1047 && !InteriorColumn(ix,iz);
+    bool sideFromRoom=false;
     float crossed=0;
     for (int n=0;n<208 && iy>=960;++n) {
         if (ix<3480 || ix>=3536 || iz<1928 || iz>=1984 || iy>=1056) return false;
@@ -310,9 +311,16 @@ inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=null
         }
         if (!outside && solid) {
             if (hitY) *hitY=y-crossed;
+            // The shell flag belongs to a voxel, including its top.
+            // Keep inward-facing perimeter stone when the ray actually
+            // crosses from interior air into its side, never a slab top.
+            if (sideFromRoom && (ix<=3490 || ix>=3525 || iz<=1938 || iz>=1975))
+                return false;
             return lower ? (columns[2][at]&(bit<<32))!=0 : (columns[1][at]&bit)!=0;
         }
         const float next=std::min(ty,std::min(tx,tz));
+        sideFromRoom=interiorFloor>=973 && interiorFloor<1047 && !solid &&
+                     InteriorColumn(ix,iz) && next<ty && iy>=interiorFloor;
         crossed=next;
         if (tx<=next) ix+=sx,tx+=stepX;
         if (tz<=next) iz+=sz,tz+=stepZ;

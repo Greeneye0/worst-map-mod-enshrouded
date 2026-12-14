@@ -208,6 +208,13 @@ int main(int argc, char** argv) {
         float hit=0;
         assert(!deck::HiddenRay(x,996.88f,1934,0,-0.8f,&hit,993) && !hit);
     }
+    // Floor 5: a sealed room shares the outer wall. Its stone face
+    // is visible from inside, but looking down into it stays masked.
+    float wallY=0;
+    assert(!deck::HiddenRay(3503.5f,1007,1940.5f,0,-1,&wallY,1001));
+    assert(wallY==1005.5f);
+    assert(deck::HiddenRay(3503.5f,1007,1938.5f,0,0,nullptr,1001));
+    assert(deck::HiddenRay(3517.5f,1003,1943.5f,0,0,nullptr,1001));
     float balconyY=0;
     assert(!deck::HiddenRay(3500,996.88f,1935,0,0,&balconyY,993) && balconyY==993);
     namespace plan=live_floor::gallery_plan;
