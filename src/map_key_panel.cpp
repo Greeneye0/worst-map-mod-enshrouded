@@ -15161,12 +15161,11 @@ constexpr MinimapZoomSpec kMinimapZoomLevels[] = {
     {4.00f,  60.0f, "4.0x"},
 };
 constexpr int kMinimapZoomCount = static_cast<int>(sizeof(kMinimapZoomLevels) / sizeof(kMinimapZoomLevels[0]));
-// In an Ancient Spire (some 70 m across) the minimap has its own scale: its widest is the overworld's closest, and it
-// zooms in further (requested 2026-11-09). Kept apart from the overworld's zoom, saved as SpireZoomIdx.
-constexpr float kSpireZoomRadii[] = {60.0f, 45.0f, 32.0f, 22.0f, 15.0f};
-constexpr int kSpireZoomCount = static_cast<int>(sizeof(kSpireZoomRadii) / sizeof(kSpireZoomRadii[0]));
-int g_minimapSpireZoomIdx = 1;
-bool g_minimapInSpire = false; // last frame's (the minimap's zoom is read before this frame's check)
+// Dungeon plans use a separate zoom. Keep the existing SpireZoomIdx INI key.
+constexpr float kDungeonZoomRadii[] = {40.f, 32.f, 25.f, 20.f, 16.f, 12.f, 9.f};
+constexpr int kDungeonZoomCount = int(std::size(kDungeonZoomRadii));
+int g_minimapDungeonZoomIdx = 1;
+bool g_minimapInDungeon = false;
 
 bool g_minimapConfigLoaded = false;
 bool g_minimapCustomPos = false;
@@ -15175,9 +15174,9 @@ float g_minimapPosY = 0.0f;
 float g_minimapSize = 236.0f;
 constexpr float kMinimapMaxSize = 900.0f;
 int g_minimapZoomIdx = 2; // Default 1.0x (275m radius)
-int& MinimapZoom() { return g_minimapInSpire ? g_minimapSpireZoomIdx : g_minimapZoomIdx; }
-int MinimapZoomCount() { return g_minimapInSpire ? kSpireZoomCount : kMinimapZoomCount; }
-float MinimapRadius() { return g_minimapInSpire ? kSpireZoomRadii[g_minimapSpireZoomIdx] : kMinimapZoomLevels[g_minimapZoomIdx].radiusMeters; }
+int& MinimapZoom() { return g_minimapInDungeon ? g_minimapDungeonZoomIdx : g_minimapZoomIdx; }
+int MinimapZoomCount() { return g_minimapInDungeon ? kDungeonZoomCount : kMinimapZoomCount; }
+float MinimapRadius() { return g_minimapInDungeon ? kDungeonZoomRadii[g_minimapDungeonZoomIdx] : kMinimapZoomLevels[g_minimapZoomIdx].radiusMeters; }
 
 bool g_minimapDraggingMove = false;
 bool g_minimapDraggingResize = false;
@@ -15518,7 +15517,7 @@ void LoadMinimapConfig() {
     }
     g_minimapSize = std::max(150.0f, std::min(kMinimapMaxSize, static_cast<float>(sizePx)));
     g_minimapZoomIdx = std::max(0, std::min(kMinimapZoomCount - 1, zoomIdx));
-    g_minimapSpireZoomIdx = std::max(0, std::min(kSpireZoomCount - 1, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "SpireZoomIdx", 1, cfg.c_str()))));
+    g_minimapDungeonZoomIdx = std::max(0, std::min(kDungeonZoomCount - 1, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "SpireZoomIdx", 1, cfg.c_str()))));
     g_otherPlayersEnabled = (otherPlayers != 0);
     g_townPortalsEnabled = (townPortals != 0);
     g_goldChestEnabled = GetPrivateProfileIntA("MinimapV2", "GoldChests", 1, cfg.c_str()) != 0;
@@ -15702,7 +15701,7 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "Size", buf, cfg.c_str());
     std::snprintf(buf, sizeof(buf), "%d", g_minimapZoomIdx);
     async_io::IniWrite("MinimapV2", "ZoomIdx", buf, cfg.c_str());
-    std::snprintf(buf, sizeof(buf), "%d", g_minimapSpireZoomIdx);
+    std::snprintf(buf, sizeof(buf), "%d", g_minimapDungeonZoomIdx);
     async_io::IniWrite("MinimapV2", "SpireZoomIdx", buf, cfg.c_str());
     std::snprintf(buf, sizeof(buf), "%d", g_otherPlayersEnabled ? 1 : 0);
     async_io::IniWrite("MinimapV2", "OtherPlayers", buf, cfg.c_str());
@@ -17450,6 +17449,15 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     constexpr float kTopReserve = 80.0f;
     const float mmSettingsY = std::max(rootY + kTopReserve, std::min(rootY + rootH - SettingsCardH() - kHotbarReserve, frameY));
 
+    const bool barOnly = !g_minimapVisible && infoBar && !g_minimapKeyHidden;
+    // Match input, click conversion and rendering to this frame's map.
+    // The fast travel arrival floor still displays overworld terrain.
+    float hallY = 0.0f;
+    const bool mmInDungeon = !barOnly && g_dungeonMaps && halls::Update(client, playerX, playerZ, g_lootSection, hallY);
+    const int mmSpire = mmInDungeon && halls::InSpire(playerX, hallY, playerZ) ? halls::VaultAt(playerX, hallY, playerZ) : -1;
+    const bool mmSpireHere = mmSpire >= 0 && halls::FloorAt(mmSpire, hallY) == SpireArrivalFloor(client, mmSpire);
+    g_minimapInDungeon = mmInDungeon && !mmSpireHere;
+
     // Hotkeys: '[' (zoom out) and ']' (zoom in), or Numpad '-' / '+'
     if (appFocused && !g_findDialogOpen && PlayKeysFree(client)) { // (not while typing: "[" and "]" in the chat zoomed the minimap)
         bool zoomOutKey = BindingDown(g_keys.miniZoomOut);
@@ -17548,9 +17556,6 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
 
     const bool hoverSettingsCard = cursorVisible && g_minimapSettingsOpen &&
                                    inRect(mmSettingsX, mmSettingsY, mmSettingsW, SettingsCardH());
-
-    // Show Minimap off with the info bar on keeps the bar alone (time, weather, cog), where the minimap's bottom was.
-    const bool barOnly = !g_minimapVisible && infoBar && !g_minimapKeyHidden;
 
     // If the user turned "Show Minimap" OFF while the Minimap's Settings card is open,
     // hide the minimap immediately while keeping the Settings card open until closed!
@@ -17746,16 +17751,10 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         if (turnMap) turnWindow.Begin(mmCanvas.raw, tx, ty, tw, th);
         UMM_LAP(PerfMmTerrain);
         // In a Hollow Hall the dungeon's floor plan and your footprints, by level (halls.inl); elsewhere the terrain
-        float hallY = 0.0f;
-        bool mmInVault = false; // in an Ancient Vault or Spire: its fast travel point isn't drawn (a one-way pad there)
+        bool mmInVault = false;
         char floorText[64]{};
-        // (in an Ancient Spire the overworld, as the World Map opens there: the user, 2026-11-14)
-        const bool mmInDungeon = g_dungeonMaps && halls::Update(client, playerX, playerZ, g_lootSection, hallY);
-        const int mmSpire = mmInDungeon && halls::InSpire(playerX, hallY, playerZ) ? halls::VaultAt(playerX, hallY, playerZ) : -1;
-        const bool mmSpireHere = mmSpire >= 0 && halls::FloorAt(mmSpire, hallY) == SpireArrivalFloor(client, mmSpire);
         if (mmSpireHere) mmInVault = true; // (its one-way fast travel pad still not drawn)
-        if (mmInDungeon && !mmSpireHere) {
-            g_minimapInSpire = false;
+        if (g_minimapInDungeon) {
             mmInVault = halls::VaultAt(playerX, hallY, playerZ) >= 0;
             UMM_LAP(PerfMmTerrain);
             halls::Draw(mmCanvas.raw, tx, ty, tw, th, vcx, vcy, playerX, hallY, playerZ, pxPerMeterX, pxPerMeterY);
@@ -17764,7 +17763,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             int floor = 0, floors = 0;
             if (halls::MinimapFloor(playerX, hallY, playerZ, floor, floors))
                 std::snprintf(floorText, sizeof(floorText), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), floor + 1, floors);
-        } else if ((g_minimapInSpire = false), g_minimapShowTerrain) {
+        } else if (g_minimapShowTerrain) {
             DrawMinimapTerrain(client, mmCanvas.raw, tx, ty, tw, th, vcx, vcy, playerX, playerZ, pxPerMeterX, pxPerMeterY);
         }
         if (!halls::InCorner(playerX, playerZ) && (mmSpireHere || halls::VaultAt(playerX, hallY, playerZ) < 0))
@@ -24874,7 +24873,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
     } else if (std::strcmp(action, "zoomset") == 0) {
         g_bridgeZoomSet = static_cast<float>(std::atof(value)); // dev: the World Map's zoom set next frame
     } else if (std::strcmp(action, "minizoom") == 0) {
-        g_minimapZoomIdx = std::max(0, std::min(kMinimapZoomCount - 1, std::atoi(value))); // dev: the minimap's zoom step (listing shots)
+        MinimapZoom() = std::clamp(std::atoi(value), 0, MinimapZoomCount() - 1); // dev: the minimap's zoom step (listing shots)
     } else if (std::strcmp(action, "zoomfit") == 0) {
         g_bridgeZoomFit = static_cast<float>(std::atof(value)); // dev: the World Map zoomed to fit that many metres
     } else if (std::strcmp(action, "meshtest") == 0) {
