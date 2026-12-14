@@ -87,7 +87,9 @@ struct LiveDungeonMesh {
         const int cx = int((x - lv.x0) * 0.5f), cz = int((z - lv.z0) * 0.5f);
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
         bool visible = false;
+        live_floor::FrameBounds bounds;
         auto stamp = [&](P a) {
+            bounds.Include(a.x,a.z);
             halls::spin::Vtx q{};
             if (!Project(a, q))
                 return;
@@ -136,9 +138,14 @@ struct LiveDungeonMesh {
         // The normal edge feather extends six metres around each floor
         // sample. Cut the roof footprint after feathering so nearby
         // rooms cannot paint the roof back over the relief.
-        if (site==17 && cavityCut>960 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
+        if (cavityCut>0 && std::fabs(p[0])>0.01f && std::fabs(p[5])>0.01f) {
             const auto eye = [&](int i) { return -(v[i]*v[12]+v[i+1]*v[13]+v[i+2]*v[14]); };
             const float ex=eye(0), ey=eye(4), ez=eye(8);
+            // The lava room ends at the inside of the climbing wall.
+            // The walk grid rounds outwards and the lower floor extends
+            // farther east, leaving a sky gap through the sliced buttress.
+            if (live_floor::spire_jump::OnFloor(site,lv.lo,lv.hi))
+                bounds.right=live_floor::spire_jump::Window::right-1.0f;
             const Lean lean=LeanNow();
             const float above=ey-cavityCut-float(lean.gx*(ex-lean.ax)+lean.gz*(ez-lean.az));
             for (int j=0; j<H; ++j) {
@@ -146,16 +153,26 @@ struct LiveDungeonMesh {
                 for (int i=0; i<W; ++i) {
                     const float vx=(2.0f*i/(W-1)-1-p[8]-p[12])/p[0];
                     const float dy=vx*v[4]+vy*v[5]+v[6];
-                    if (dy>=-0.01f) continue;
+                    if (dy>=-0.01f) {
+                        if (above>0) mask[j][i]=0;
+                        continue;
+                    }
                     const float dx=(vx*v[0]+vy*v[1]+v[2])/(-dy);
                     const float dz=(vx*v[8]+vy*v[9]+v[10])/(-dy);
                     const float drop=live_floor::Entry(above,-1,lean.gx*dx+lean.gz*dz);
-                    if (drop>=2000) continue;
+                    if (drop>=2000) { mask[j][i]=0; continue; }
+                    const float wx=ex+drop*dx, wz=ez+drop*dz;
+                    if (bounds.Outside(wx,wz,dx,dz)) { mask[j][i]=0; continue; }
+                    if (site!=17 || cavityCut<=960) continue;
                     float hitY=0;
-                    if (live_floor::spire_deck::HiddenRay(ex+drop*dx,ey-drop,ez+drop*dz,dx,dz,&hitY))
+                    if (live_floor::spire_deck::HiddenRay(wx,ey-drop,wz,dx,dz,&hitY))
                     {
                         visible=true;
                         mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
+                    } else if (!hitY && live_floor::spire_deck::LeavesTower(ex,ey,ez,dx,dz)) {
+                        // Floor feathering extends beyond the outside walls.
+                        // Cover sky there without suppressing relief tiles.
+                        mask[j][i]=0;
                     } else if (hitY>focusY+1.5f && j>H/2) {
                         // Fade only raised solids between the eye and the map focus.
                         const float travel=ey-hitY;

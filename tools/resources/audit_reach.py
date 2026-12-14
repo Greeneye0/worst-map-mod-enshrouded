@@ -126,6 +126,10 @@ def bake_spire_solids():
     # A tall room still owns its side of the wall above the normal cut.
     # Follow its air up to the first solid, never through the next slab.
     room = walk.copy()
+    # Floor 8's lava pool is open room, even between the jump pillars.
+    # Seed air at the landing height without creating walkable cells.
+    pool = np.s_[3513-lo[0]:3527-lo[0],1946-lo[1]:1961-lo[1],1023-lo[2]]
+    room[pool] |= ~solid[pool] & ~void[pool]
     for h in range(1,room.shape[2]):
         room[:,:,h] |= room[:,:,h-1] & ~solid[:,:,h] & ~void[:,:,h]
     protected = ndimage.maximum_filter(room,size=(3,3,1))

@@ -12415,7 +12415,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         hall_pan::Update(mapState, rootRect); // the game's pan clamp: the hall's box on a dungeon map
         {
             MapPinsKey planKey(root.raw, kMapPlanKey); // (under the pins, which go to kMapPinsKey below)
-            if (g_liveWorldMap && g_pinsKey.drawList && UiDrawPass(root.raw)) {
+            if (halls::MapActive() && g_pinsKey.drawList && UiDrawPass(root.raw)) {
                 // The native menu starts with two full-screen backdrops,
                 // the grey nine-slice, its fill and four edge gradients.
                 // Only touch this frame's vertices when the layout matches.
@@ -12423,11 +12423,25 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 auto base=*reinterpret_cast<uint8_t**>(dl+0x35280);
                 auto cursor=*reinterpret_cast<uint64_t*>(dl+0x352c0);
                 auto rgb=[&](int i){return *reinterpret_cast<uint32_t*>(base+i*24+8)&0xffffffu;};
-                if (base && cursor>=40*24 && rgb(0)==0xffffff && rgb(4)==0x909090 &&
-                    rgb(8)==0x2b2b2b && rgb(24)==0x2b2b2b && rgb(28)==0 && rgb(39)==0)
+                if (base && cursor>=44*24 && rgb(0)==0xffffff && rgb(4)==0x909090 &&
+                    rgb(8)==0x2b2b2b && rgb(24)==0x2b2b2b && rgb(28)==0 && rgb(39)==0 && rgb(40)==0)
                 {
+                    // After the four gradients comes one continuous run of
+                    // world-stat glyphs, then the People & Places panel.
+                    // Glyphs run down then across, unlike a regular UI quad.
+                    // Stop at the panel regardless of language or digit count.
+                    const float bottom=rootRect[1]+rootH;
+                    for (uint64_t off=44*24;off+96<=cursor;off+=96) {
+                        auto q=reinterpret_cast<float*>(base+off);
+                        const float x=q[0]-rootRect[0], y=bottom-q[1];
+                        if (!(x>=0 && x<rootW*0.5f && y>20 && y<380 &&
+                              q[6]==q[0] && q[13]==q[1] && q[12]>q[0] && q[7]>q[1])) break;
+                        // Collapse only this glyph. Font colour can be supplied
+                        // by the text material independently of vertex alpha.
+                        q[12]=q[18]=q[0];
+                    }
                     // Keep the solid fill underneath the native hints only.
-                    for (int i=0;i<40;++i) {
+                    if (g_liveWorldMap) for (int i=0;i<40;++i) {
                         if (i==24 || i==25) *reinterpret_cast<float*>(base+i*24+4)=rootRect[1]+rootRect[3]-150;
                         if (i<24 || i>=28) *reinterpret_cast<uint32_t*>(base+i*24+8)=0;
                     }
@@ -22653,8 +22667,7 @@ void DrawInner(uint8_t* client, void* w) {
     // switches; the beacons in view).
     if (d >= 0) {
         const float bottom = viewport[1] + viewport[3];
-        // Keep the legend clear of the native world statistics on the left.
-        const float x = viewport[0] + (g_liveWorldMap ? 208.0f : 24.0f);
+        const float x = viewport[0] + 24.0f;
         halls::DrawVaultLegend(w, x, bottom - (g_liveWorldMap ? 166.0f : 40.0f), g_legendKinds, legendBeacons, legendPads, legendExits);
     }
     if (d < 0) g_legendKinds = 0;

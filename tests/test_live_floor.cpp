@@ -93,6 +93,24 @@ int main(int argc, char** argv) {
     assert(!deck::HiddenRay(3515.5f,1003,1972.5f,0,0));
     assert(!deck::HiddenRay(3505.5f,997,1958.5f,0,0));
     assert(!deck::HiddenRay(3515.5f,1026,1949.5f,0,0));
+    live_floor::FrameBounds bounds;
+    bounds.Include(3512,1946);
+    bounds.Include(3528,1961);
+    assert(bounds.Outside(3530,1956,0.2f,1));
+    assert(!bounds.Outside(3530,1956,-1,0));
+    assert(!bounds.Outside(3528,1956,1,0));
+    assert(deck::LeavesTower(3525,1030,1950,1,0));
+    assert(!deck::LeavesTower(3525,1030,1950,0,0));
+    // The lava-side wall is shared with a sealed room. Its vertical
+    // face must survive the mask even where there is no walking grid.
+    for (float x : {3520.5f,3521.5f,3523.5f,3525.5f,3526.5f}) {
+        for (float dz : {0.5f,1.f,2.f}) {
+            hitY=0;
+            assert(!deck::HiddenRay(x,1028,1960-3*dz,0,dz,&hitY));
+            assert(hitY>=1023 && hitY<=1025);
+        }
+        assert(deck::HiddenRay(x,1026,1965.5f,0,0));
+    }
     assert(!live_floor::Excluded(17,3517,981,1943));
     for (const auto& a : deck::decks) {
         for (int z=0;z<a.h;++z) for (int x=0;x<a.w;++x) {

@@ -101,6 +101,21 @@ inline bool PadHit(float dx, float dy, float dz) {
     return std::fabs(dy)<=0.55f && dx*dx+dz*dz<=0.75f*0.75f;
 }
 
+// A ray starting beyond every framed wall and pointing away cannot
+// reach the dungeon, even if it starts inside a thick outer shell.
+struct FrameBounds {
+    float left=1e9f,right=-1e9f,back=1e9f,front=-1e9f;
+    void Include(float x,float z) {
+        left=std::min(left,x); right=std::max(right,x);
+        back=std::min(back,z); front=std::max(front,z);
+    }
+    bool Outside(float x,float z,float dx,float dz) const {
+        constexpr float margin=1.0f; // half a walk cell
+        return left<=right && ((x<left-margin && dx<=0) || (x>right+margin && dx>=0) ||
+                              (z<back-margin && dz<=0) || (z>front+margin && dz>=0));
+    }
+};
+
 template<class Grid, class Stamp>
 void FrameCells(int site, const Grid& grid, float x, float z, int reach,
                 float focusY, bool below, Stamp stamp) {
@@ -139,6 +154,12 @@ inline constexpr Deck decks[] = {
 inline constexpr uint64_t columns[3][56*56] = {
 #include "live_spire_solids.inc"
 };
+// Only classify a miss as sky if it leaves the sides of the audited
+// volume. A ray reaching its bottom may still see a lower storey.
+inline bool LeavesTower(float x,float y,float z,float dx,float dz) {
+    const float bx=x+(y-960)*dx, bz=z+(y-960)*dz;
+    return bx<3480 || bx>=3536 || bz<1928 || bz>=1984;
+}
 inline bool HiddenRay(float x,float y,float z,float dx,float dz,float* hitY=nullptr) {
     // Direction is (dx,-1,dz). Traverse voxel boundaries in metres down.
     // A shallow view can enter the tower through a side of the grid.
