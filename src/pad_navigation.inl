@@ -63,6 +63,7 @@ void ApplyPadView(uint8_t* state,const PadView& v) {
     if (v.live) {
 #ifdef UMM_DEV_BRIDGE
         if (live_view::OpenFromMap(halls::LevelsBelow(v.site,v.part)+v.level)) {
+            halls::g_mapOverworld=false;
             g_exitOrigin=v;
             g_returnLive=GetTickCount64()+3000;
         }

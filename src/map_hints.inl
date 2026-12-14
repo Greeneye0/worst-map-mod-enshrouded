@@ -90,6 +90,10 @@ inp::Binding MapHintBinding(int kind) {
     case 9: b = g_keys.padBack; break;
     case 10: b = EmbervaleTravelBinding(); break;
     case 11: b = g_keys.dungeonToggle; break;
+    case 12: b = g_keys.liveFocus; break;
+    case 13: b = g_keys.liveInside; break;
+    case 14: b = inp::MakeBinding("Mouse1"); break;
+    case 15: b = inp::MakeBinding("Mouse2"); break;
     }
     return b;
 }
@@ -105,6 +109,16 @@ int MapHintKinds(int out[10]) {
         add(7);
         add(8);
         add(9);
+        return n;
+    }
+    if (g_liveWorldMap) {
+        add(14);
+        add(15);
+        add(12);
+        add(13);
+        add(11);
+        add(5);
+        add(2);
         return n;
     }
     add(0);
@@ -177,7 +191,10 @@ void DrawCombinedMapHints(MapHintSpan* span, void* options) {
         uint8_t* e = entries + i * kMapHintSize;
         std::memcpy(e, model, kMapHintSize);
         const int kind = MapHintKind(i);
-        UiText text = MakeUiText(kind == 11 ? umm_lang::T(halls::g_mapOverworld ? umm_lang::Str::DungeonMap : umm_lang::Str::OverworldMap)
+        UiText text = MakeUiText(kind == 14 ? "Drag to move" : kind == 15 ? "Drag to turn"
+                                 : kind == 12 ? umm_lang::T(umm_lang::Str::LiveFocus)
+                                 : kind == 13 ? umm_lang::T(umm_lang::Str::LiveSeeInside)
+                                 : kind == 11 ? umm_lang::T(halls::g_mapOverworld ? umm_lang::Str::DungeonMap : umm_lang::Str::OverworldMap)
                                  : kind == 10 ? umm_lang::T(umm_lang::Str::HintTeleport)
                                  : kind >= 7 ? MapKeyNavLabel(kind - 7) : umm_lang::T(labels[kind]));
         std::memcpy(e + 0x20, &text, sizeof(text));

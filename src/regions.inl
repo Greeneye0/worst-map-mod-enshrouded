@@ -204,7 +204,7 @@ bool DungeonPinHidden(float x, float y, float z);
 bool MarkerInOtherHall(const uint8_t* m) {
     // The dungeon's spin view draws its own pins where they stand in 3D: the game's, at their flat-map spots, drifted
     // across it (2026-11-25)
-    if (halls::spin::g_on) return true;
+    if (g_liveWorldMap || halls::spin::g_on) return true;
     const uint32_t uid = *reinterpret_cast<const uint32_t*>(m);
     if ((uid & 0xFFFF0000u) == kChestMarkerUidPrefix) {
         const size_t chest = (uid & 0xFFFFu) - 1u;
