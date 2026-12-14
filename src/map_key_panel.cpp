@@ -19949,7 +19949,7 @@ struct CursorLight { float x,y,z; };
 void FillLights(bool on, float fx, float feetY, float fz, const halls::DetailLevel* below = nullptr,
                 const CursorLight* cursor = nullptr);
 void LightReach(uint8_t* uiClient, bool raise);
-void Features(uint8_t* uiClient, bool on);
+void Features(uint8_t* uiClient, bool on, bool closeDungeon=false);
 void SizeBias(bool on);
 void Leave() {
     g_leaving.store(true);
@@ -20842,7 +20842,7 @@ uint32_t* FeatureWord(uint8_t* client) {
         return nullptr;
     }
 }
-void Features(uint8_t* uiClient, bool on) {
+void Features(uint8_t* uiClient, bool on, bool closeDungeon) {
     if (!on) g_viewState.store(nullptr);
     if (!on && !g_featTaken) return;
     uint32_t* word = FeatureWord(GameClientOf(uiClient));
@@ -20853,7 +20853,9 @@ void Features(uint8_t* uiClient, bool on) {
     }
     __try {
         g_featSeen = *word;
-        const uint32_t want = on ? g_featClear : 0;
+        // The native visibility pass rejects fragments of the cut room
+        // (notably wall trim and stacked props) at close orbit distances.
+        const uint32_t want = on ? (g_featClear | (closeDungeon ? 1u : 0u)) : 0;
         if (const uint32_t back = g_featTaken & ~want) *word |= back, g_featTaken &= ~back;
         if (const uint32_t take = want & *word) *word &= ~take, g_featTaken |= take;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -22111,7 +22113,7 @@ void DrawInner(uint8_t* client, void* w) {
     g_fillInDungeon = halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0;
     DayLight(client);
     SizeBias(true);
-    Features(client, true);
+    Features(client, true, selected && g_cutMode==1 && !g_plan && !g_photo && g_dist<=32);
     LightReach(client, true);
     if (g_clean) FillLights(true, fx, viewY, fz, g_cutMode == 1 ? floorBelow : nullptr);
     if (g_capInfo > 0 && g_log) {
@@ -22903,6 +22905,7 @@ void Draw(uint8_t* client) {
         return;
     }
     if (!client || client[0x1cd8] != 1) {
+        if (client) Features(client,false);
         g_directMapReady=0;
         g_liveInputActive=false;
         g_directMap=false;

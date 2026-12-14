@@ -156,12 +156,14 @@ struct LiveDungeonMesh {
                     {
                         visible=true;
                         mask[j][i]=-1; // Keep this cavity empty, including relief tiles.
-                    } else if (hitY>focusY+0.8f && j>H/2) {
+                    } else if (hitY>focusY+1.5f && j>H/2) {
                         // Fade only raised solids between the eye and the map focus.
                         const float travel=ey-hitY;
                         const float foreground=(x-ex-travel*dx)*v[2]+(z-ez-travel*dz)*v[10];
-                        const float fade=std::clamp((foreground-2.f)/3.f,0.f,1.f)
-                                        *std::clamp((float(j)/H-0.5f)*7.f,0.f,1.f);
+                        const float fade=std::clamp((foreground-0.35f*g_dist)/3.f,0.f,1.f)
+                                        *std::clamp((hitY-focusY-1.5f)/2.f,0.f,1.f)
+                                        *std::clamp((float(j)/H-0.5f)*7.f,0.f,1.f)
+                                        *std::clamp((0.8f+v[6])*4.f,0.f,1.f);
                         foregroundFade[j][i]=fade;
                     }
                 }
