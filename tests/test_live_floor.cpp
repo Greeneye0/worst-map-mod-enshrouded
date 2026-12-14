@@ -370,6 +370,12 @@ int main(int argc, char** argv) {
             assert(level.rows.walkY==885 && level.rows.FocusCell(885));
             assert(!level.rows.FocusCell(877) && !level.rows.FocusCell(872));
             assert(!level.rows.FocusCell(889));
+            const float gap=level.rows.walkY-below;
+            assert(live_floor::OccupiedWeight(true,0,0,gap)==1);
+            assert(live_floor::OccupiedWeight(true,6,-6,gap)==1);
+            assert(live_floor::OccupiedWeight(true,15,0,gap)==0.5f);
+            assert(live_floor::OccupiedWeight(true,18,0,gap)==0);
+            assert(live_floor::OccupiedWeight(false,0,0,gap)==0);
         }
         if (a[0]==49 && a[1]==0 && a[2]==0) {
             live_floor::RemoveSealed(level,49,0,0);

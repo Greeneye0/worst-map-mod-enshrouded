@@ -1003,6 +1003,14 @@ bool HeightAt(const Grid& grid, float x, float z, float& y) {
     return false;
 }
 
+// A single numbered floor can include stacked passages. Near the player
+// the occupied passage takes precedence over a preferred walking height.
+// Blend back to map navigation outside the normal 12 m follow radius.
+inline float OccupiedWeight(bool localFloor,float panX,float panZ,float goal) {
+    if (!localFloor || std::fabs(goal)<2.f) return 0;
+    return std::clamp((18.f-std::hypot(panX,panZ))/6.f,0.f,1.f);
+}
+
 inline float Blend(float dt, float rate) {
     return 1.0f - std::exp(-rate * std::clamp(dt, 0.0f, 0.1f));
 }

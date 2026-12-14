@@ -22074,6 +22074,7 @@ void DrawInner(uint8_t* client, void* w) {
     const halls::DetailLevel* floorAbove = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
+    float occupiedBelow = 0;
     float reveal = 0, poolCut = 0, preview = 0, lip = live_floor::spire_jump::Window::lip;
     {
         const int dHere = d;
@@ -22315,6 +22316,12 @@ void DrawInner(uint8_t* client, void* w) {
             if (selected && !g_plan && (remote || shown!=mine || g_panX || g_panZ))
                 goal = live_floor::HunterLandingFocus(dHere,*selected,px+(g_glide?g_glideX:g_panX),
                                                       pz+(g_glide?g_glideZ:g_panZ),py+goal)-py;
+            if (selected && !g_plan) {
+                const float weight=live_floor::OccupiedWeight(!remote && shown==mine,
+                    g_glide?g_glideX:g_panX,g_glide?g_glideZ:g_panZ,goal);
+                if (goal>0) occupiedBelow=weight;
+                goal*=1.f-weight;
+            }
             g_panYGoal = goal;
         } else {
             g_manualFloor = -1, g_floorShift = 0, g_floorShown = -1, g_floorCount = 0, g_panYGoal = 0.0f, g_floorStepReq = 0;
@@ -22447,6 +22454,10 @@ void DrawInner(uint8_t* client, void* w) {
     if (adjustCut && g_cutAuto && !g_photo && !reveal) {
         const Lean lean=LeanNow();
         const float automaticTop=g_feetY+g_cutHeight+lean.lift-g_wallTrim-g_cutOffset;
+        // LeanFit may still lift the cut over the gallery even after
+        // focus moves downstairs. Leave headroom and preserve manual trim.
+        if (occupiedBelow>0 && !room_cut::Active())
+            g_wallTrim+=occupiedBelow*std::max(0.f,automaticTop-g_feetY-3.5f);
         if (cutSite==49 && selected->lo==807 && g_leanOn && !room_cut::Active()) {
             const float rise=live_floor::HunterWallRise(float(lean.ax),float(lean.az),g_feetY,
                                                         view[2],automaticTop,lean.gx,lean.gz);
