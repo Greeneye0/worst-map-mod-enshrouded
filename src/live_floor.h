@@ -283,17 +283,62 @@ inline float WallLimit(int site,float base) {
     if (base==977) return 986.75f;
     if (base==993) return 999.95f;
     if (base==997 || base==1001) return 1007.95f;
-    if (base==1023) return 1029.95f;
     return 0;
 }
 
-// Only open the upper landing when facing the Springlands lava shaft.
+// Return the nearest real walk surface in the local grid. A remote
+// room on the next storey must not determine the height of this one.
+template<class Grid>
+float NearbyLanding(const Grid* upper,float x,float z,float floor,float radius) {
+    if (!upper || upper->w<=0) return 0;
+    float best=radius*radius, landing=0;
+    const int cx=int((x-upper->x0)/2), cz=int((z-upper->z0)/2), r=int(radius/2)+1;
+    for (int j=std::max(0,cz-r);j<std::min(upper->h,cz+r+1);++j)
+        for (int i=std::max(0,cx-r);i<std::min(upper->w,cx+r+1);++i) {
+            const auto y=upper->span[2*(size_t(j)*upper->w+i)];
+            if (y==65535 || y<=floor+1) continue;
+            const float dx=upper->x0+2*i+1-x, dz=upper->z0+2*j+1-z;
+            if (dx*dx+dz*dz<best) best=dx*dx+dz*dz, landing=float(y);
+        }
+    return landing;
+}
+
+// Trace vertically from walkable cells. Discard a lone low prop but
+// respect a roof supported by multiple samples. A clear shaft can show
+// the lip of a nearby upper floor, even when the focus is over a gap.
+template<class Grid,class Probe>
+float SurveyTop(const Grid& grid,const Grid* upper,float x,float floor,float z,Probe probe) {
+    float hits[9];
+    int n=0, open=0;
+    const float landing=NearbyLanding(upper,x,z,floor,12);
+    for (int dz : {-4,0,4}) for (int dx : {-4,0,4}) {
+        const int i=int(std::floor((x+dx-grid.x0)/2)), j=int(std::floor((z+dz-grid.z0)/2));
+        if (i<0 || j<0 || i>=grid.w || j>=grid.h) continue;
+        const auto y=grid.span[2*(size_t(j)*grid.w+i)];
+        if (y==65535 || std::fabs(y-floor)>3) continue;
+        const float top=probe(grid.x0+2*i+1.f,y+1.25f,grid.z0+2*j+1.f);
+        if (top>y+1.8f) hits[n++]=top;
+        else if (top==0) ++open;
+    }
+    if (n>=2) {
+        std::sort(hits,hits+n);
+        return hits[n>=4 ? 1 : 0]-0.35f;
+    }
+    return open>=4 && !n && landing>0 ? landing+1.4f : 0;
+}
+
 inline float ShaftWeight(float ax,float az,float vx,float vz) {
     return std::clamp((16-std::hypot(ax-3514,az-1960))/7,0.0f,1.0f)
           *std::clamp((-vz-std::fabs(vx))*3,0.0f,1.0f);
 }
 inline float LandingPreview(float vy) {
     return std::clamp((0.86f+vy)/0.26f,0.0f,1.0f);
+}
+// At shallow angles looking toward the climbing grid, expose the
+// landing behind it. Keep the normal slice overhead and on reverse views.
+inline float PoolPreview(float x,float z,float vx,float vy,float vz) {
+    const float facing=std::clamp((vx+vz-0.35f)*2.f,0.f,1.f);
+    return spire_jump::Window::CutWeight(x,z)*LandingPreview(vy)*facing;
 }
 inline float LandingLift(int site,int base,float ax,float az,float vx,float vy,float vz,float distance) {
     if (site!=17 || (base!=997 && base!=1001)) return 0;

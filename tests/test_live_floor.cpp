@@ -28,6 +28,22 @@ int main(int argc, char** argv) {
         assert(wheel.Step(240,2100)==1 && wheel.Step(0,2170)==0);
         assert(wheel.Step(0,2300)==1 && wheel.Step(0,2600)==0);
     }
+    Grid room{0,0,6,6,std::vector<uint16_t>(72,100)};
+    Grid balcony{0,0,6,6,std::vector<uint16_t>(72,108)};
+    const auto survey=[&](float ceiling) {
+        return live_floor::SurveyTop(room,&balcony,5,100,5,[&](float,float,float){return ceiling;});
+    };
+    assert(survey(104)==103.65f && survey(111)==110.65f);
+    assert(survey(-1)==0 && survey(0)==109.4f);
+    balcony.span.assign(72,112);
+    assert(survey(0)==113.4f);
+    balcony.span.assign(72,65535);
+    assert(survey(0)==0);
+    assert(live_floor::SurveyTop(room,&balcony,5,100,5,[](float x,float,float z){
+        return x==5 && z==5 ? 103.f : 109.f;
+    })==108.65f);
+    assert(live_floor::PoolPreview(3519,1953,.73f,-.52f,.44f)==1);
+    assert(live_floor::PoolPreview(3519,1953,.01f,-1,0)==0);
     namespace deck = live_floor::spire_deck;
     for (float tilt : {0.35f,0.52f,0.85f,1.55f}) {
         for (float facing : {-1.f,1.f}) {
@@ -316,6 +332,7 @@ int main(int argc, char** argv) {
     live_floor::RemoveSealed(filtered,17,3,1);
     assert(!live_floor::Excluded(17,3519,1031,1953));
     assert(filtered.lo==1031 && filtered.hi==1033);
+    assert(live_floor::NearbyLanding(&filtered,3519,1953,1023,16)==1031);
     assert(jump::Window::Active(17,filtered.lo,filtered.hi,1033.6f));
     assert(!jump::Window::Active(17,lower.lo,lower.hi,1026));
     assert(!jump::Window::Active(17,filtered.lo,filtered.hi,1029));

@@ -77,7 +77,8 @@ struct LiveDungeonMesh {
     // Project the selected floor and nearby cells below. A soft border leaves the outer
     // walls and doorways visible, without the terrain and roofs beyond them.
     void FrameFloor(int site, const halls::DetailLevel &lv, float x, float z, float focusY,
-                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below, float cavityCut) {
+                    const std::vector<const halls::DetailLevel*> &others, const halls::DetailLevel* below,
+                    const halls::DetailLevel* above, float cavityCut) {
         if (!ui_mesh::Ready() || lv.w <= 0)
             return;
         constexpr int W = 160, H = 100;
@@ -127,6 +128,15 @@ struct LiveDungeonMesh {
                 }
         });
         live_floor::FrameWalls(site,lv,cavityCut,mark);
+        // Carry the frame up to any exposed landing, including the
+        // edge of the climb outside the selected floor's walking grid.
+        if (above && cavityCut>0 && above->w>0 && above->lo<=cavityCut+2) {
+            live_floor::FrameCells(site,*above,x,z,std::min(reach,12),focusY,false,
+                [&](float wx,float wy,float wz) {
+                    if (wy>focusY+1 && wy-0.8f<cavityCut+LeanAt(wx,wz))
+                        stamp({wx,wy,wz});
+                });
+        }
         // The climb ends inside the floor grid, at the lip of the shaft.
         if (site==17 && (lv.lo==997 || lv.lo==1001) && cavityCut>0) {
             for (int i=3510;i<=3519;i+=2) {

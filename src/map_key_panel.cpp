@@ -20980,7 +20980,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut, float lip) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -21014,7 +21014,7 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         g_leanGX = 0;
         g_leanGZ = Window::rise * poolCut;
         g_leanAX = ax, g_leanAZ = poolCut > 0 ? Window::lipZ : az;
-        g_leanLift = lift + poolCut * (Window::lip - h0 - g_cutHeight + trim - lift);
+        g_leanLift = lift + poolCut * (lip - h0 - g_cutHeight + trim - lift);
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -21887,9 +21887,10 @@ void DrawInner(uint8_t* client, void* w) {
     const halls::DetailLevel* selected = nullptr;
     float roomTop = 0;
     const halls::DetailLevel* floorBelow = nullptr;
+    const halls::DetailLevel* floorAbove = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
-    float reveal = 0, poolCut = 0;
+    float reveal = 0, poolCut = 0, preview = 0, lip = live_floor::spire_jump::Window::lip;
     {
         const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
         room_cut::g_wantedNow = false;
@@ -22078,6 +22079,7 @@ void DrawInner(uint8_t* client, void* w) {
                     if (n == shown) continue;
                     const auto* other = storey(n);
                     if (other && n < shown) floorBelow = other;
+                    if (other && n > shown && !floorAbove) floorAbove = other;
                     backgroundFloors.push_back(other);
                 }
             }
@@ -22136,13 +22138,50 @@ void DrawInner(uint8_t* client, void* w) {
             if (!reveal && !g_photo && g_leanOn)
                 poolCut = Window::CutWeight(px+g_panX,pz+g_panZ);
         }
-        if (selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo && !reveal &&
-            live_floor::CompactBand(selected->lo,selected->hi))
-            roomTop=live_floor::RoomTop(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10]);
-        // Keep the eye clear of the level cut at close zoom and shallow tilt.
-        const float lift=roomTop>0 ? std::max(
+        if (selected && g_cutMode==1 && g_cutAuto && g_leanOn && !g_plan && !g_photo && !reveal) {
+            const float x=px+g_panX,z=pz+g_panZ,base=py+g_panYGoal;
+            const bool compact=live_floor::CompactBand(selected->lo,selected->hi);
+            if (compact)
+                roomTop=live_floor::RoomTop(dHere,selected->lo,x,z,view[2],view[6],view[10]);
+            // Sample the local ceiling even on flat storeys. Reuse the
+            // survey between frames and invalidate on movement or floor change.
+            static const halls::DetailLevel* last=nullptr;
+            static float lx=0,ly=0,lz=0,measured=0;
+            static uint64_t next=0;
+            const auto now=GetTickCount64();
+            if (last!=selected || now>=next || std::fabs(ly-base)>1 || std::hypot(x-lx,z-lz)>3) {
+                last=selected; lx=x; ly=base; lz=z; next=now+200;
+                const auto state=g_pickState;
+                float saved[3]; std::copy_n(g_pickAt,3,saved);
+                auto* game=GameClientOf(client);
+                measured=live_floor::SurveyTop(*selected,floorAbove,x,base,z,[&](float sx,float sy,float sz) {
+                    const float a[3]={sx,sy,sz}, b[3]={sx,sy+std::min(g_dist,24.f),sz};
+                    float hit[3];
+                    if (!game) return -1.f;
+                    if (LiveRay(game,a,b,hit)) return hit[1];
+                    return g_terrainRay && g_pickState==4 ? 0.f : -1.f;
+                });
+                g_pickState=state;
+                std::copy_n(saved,3,g_pickAt);
+            }
+            // A surveyed room with known low roof ribs keeps its specific
+            // cut. Elsewhere leave enough distance between the eye and cut.
+            if (!roomTop && measured>base && !(dHere==17 && selected->lo==1009))
+                roomTop=std::min(measured,base-g_dist*view[6]-1.25f);
+            if (live_floor::spire_jump::OnFloor(dHere,selected->lo,selected->hi)) {
+                const float landing=live_floor::NearbyLanding(floorAbove,x,z,base,16);
+                if (landing>base) {
+                    lip=landing+1.4f;
+                    preview=live_floor::PoolPreview(x,z,view[2],view[6],view[10]);
+                    if (!roomTop) roomTop=landing-1.05f;
+                }
+            }
+        }
+        const float top=roomTop+preview*(lip-roomTop);
+        const float lift=top>0 ? std::max({
+            preview*std::max(0.f,lip-py-g_panYGoal)*0.26f,
             live_floor::LandingLift(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10],g_dist),
-            roomTop+1.25f-(py+g_panYGoal-g_dist*view[6])) : 0;
+            top+1.25f-(py+g_panYGoal-g_dist*view[6])}) : 0;
         g_landingLift += (lift-g_landingLift)*live_floor::Blend(elapsed,12.0f);
         if (std::fabs(lift-g_landingLift)<0.02f) g_landingLift=lift;
         const float cameraGoal = g_panYGoal + reveal*(live_floor::spire_jump::height-py-g_panYGoal);
@@ -22172,8 +22211,8 @@ void DrawInner(uint8_t* client, void* w) {
     if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    poolCut *= std::clamp((g_feetY-1028)/3,0.f,1.f);
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut);
+    poolCut = std::max(preview,poolCut*std::clamp((g_feetY-1028)/3,0.f,1.f));
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut, lip);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
@@ -22184,7 +22223,9 @@ void DrawInner(uint8_t* client, void* w) {
     if (roomTop>0 && adjustCut && g_leanOn) {
         const float eyeY=-(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]);
         const float top=std::min(roomTop,eyeY-1.1f);
-        g_wallTrim+=(1-poolCut)*std::min(0.f,g_feetY+g_cutHeight+LeanNow().lift-top-autoTrim);
+        const float plane=g_feetY+g_cutHeight+LeanNow().lift-autoTrim;
+        const float target=top+poolCut*(lip-top);
+        g_wallTrim+=std::min(0.f,plane-target);
     }
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
@@ -22228,7 +22269,7 @@ void DrawInner(uint8_t* client, void* w) {
         // focus. A below-only mask would drop it at steep orbit angles.
         const bool inside = reveal > 0 && floorBelow && viewY <= floorBelow->hi;
         mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
-                        backgroundFloors, inside ? nullptr : floorBelow, g_cutMode==1 ? viewY+CutOver() : 0.0f);
+                        backgroundFloors, inside ? nullptr : floorBelow, floorAbove, g_cutMode==1 ? viewY+CutOver() : 0.0f);
     }
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
