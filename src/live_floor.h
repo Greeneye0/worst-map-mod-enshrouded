@@ -90,8 +90,13 @@ struct Window {
         const float dx = x-std::clamp(x,left,right), dz = z-std::clamp(z,back,front);
         return fade((distance-20)/12) * fade((std::sqrt(dx*dx+dz*dz)-2)/5);
     }
-    static bool Inside(float x,float z) {
-        return x>=left && x<right && z>=back && z<front;
+    // Z 1960 starts the upper landing at Y 1031. At Z 1946
+    // stay below the underside of the stairs at Y 1029.
+    static constexpr float lip=1032.4f, lipZ=1960.f, rise=0.32f;
+    static float CutWeight(float x,float z) {
+        const float dx=x-std::clamp(x,left,right), dz=z-std::clamp(z,back,front+4);
+        const float t=std::clamp(std::sqrt(dx*dx+dz*dz)/8,0.f,1.f);
+        return 1-t*t*(3-2*t);
     }
 };
 struct Platform { float x,z; };

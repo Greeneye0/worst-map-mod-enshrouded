@@ -327,9 +327,21 @@ int main(int argc, char** argv) {
     assert(jump::Window::Reveal(3519,1955,40)==0);
     assert(jump::Window::Reveal(3505,1954,12)==0);
     assert(jump::Window::Reveal(3519,1955,26)==0.5f);
-    assert(jump::Window::Inside(3519,1953));
-    assert(!jump::Window::Inside(3508,1939));
-    assert(!jump::Window::Inside(3522,1966));
+    using Window = jump::Window;
+    assert(Window::CutWeight(3519,1953)==1 && Window::CutWeight(3520,1960)==1);
+    assert(Window::CutWeight(3500,1953)==0);
+    // First solid voxel below the cut in the surveyed tower.
+    const auto surface = [](float x,float z) {
+        float y=0;
+        const float cut=Window::lip+Window::rise*(z-Window::lipZ);
+        assert(!deck::HiddenRay(x,cut,z,0,0,&y));
+        return y;
+    };
+    assert(surface(3520.5f,1942.5f)==1023); // teleporter
+    assert(surface(3520.5f,1948.5f)==1020); // lava
+    assert(surface(3522.5f,1962.5f)==1031); // upper landing
+    for (auto pad : jump::platforms)
+        assert(surface(pad.x+1,pad.z+1.5f)==1023);
     const auto cell = [&](int x,int z) {
         return 2*((z-stairs.z0)/2*stairs.w+(x-stairs.x0)/2);
     };

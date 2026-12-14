@@ -20980,7 +20980,7 @@ void SizeBias(bool on) {
 // (halls.bin) round it. Cells count when within 5 m of the plane as it stands (so the storey over or under does not
 // pull at it), nearer ones more; four rounds from level. Worked out some 7 times a second, eased in between.
 bool LiveRay(uint8_t* gameClient, const float* a, const float* b, float* met);
-void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim) {
+void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, const halls::DetailLevel* storey, float trim, float poolCut) {
     static float s_liftGoal = 0.0f;
     static uint64_t s_last = 0;
     const uint64_t nowTick = GetTickCount64();
@@ -21008,8 +21008,13 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         const float target = storey->rows.CutTarget(h0, storey->hi - 1.0f, clearance);
         const float lift = std::clamp(target - h0 - g_cutHeight + trim, 0.0f, g_leanLiftMax);
         AcquireSRWLockExclusive(&g_leanLock);
-        g_leanGX = g_leanGZ = 0;
-        g_leanAX = ax, g_leanAZ = az, g_leanLift = lift;
+        // The flight above the lava rises toward the landing. Pass under
+        // it while keeping the landing, without moving the camera down.
+        using Window = live_floor::spire_jump::Window;
+        g_leanGX = 0;
+        g_leanGZ = Window::rise * poolCut;
+        g_leanAX = ax, g_leanAZ = poolCut > 0 ? Window::lipZ : az;
+        g_leanLift = lift + poolCut * (Window::lip - h0 - g_cutHeight + trim - lift);
         ReleaseSRWLockExclusive(&g_leanLock);
         s_tick = 0;
         return;
@@ -21884,7 +21889,7 @@ void DrawInner(uint8_t* client, void* w) {
     const halls::DetailLevel* floorBelow = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
     int selectedPart = 0, selectedLevel = 0;
-    float reveal = 0;
+    float reveal = 0, poolCut = 0;
     {
         const int dHere = halls::g_dungeonCount ? halls::DungeonAt(px, py, pz) : -1;
         room_cut::g_wantedNow = false;
@@ -22125,7 +22130,12 @@ void DrawInner(uint8_t* client, void* w) {
         if (selected && floorBelow && g_cutMode == 1 && g_cutAuto && !g_plan &&
             live_floor::spire_jump::Window::Active(dHere,selected->lo,selected->hi,py+g_panYGoal) &&
             live_floor::spire_jump::OnFloor(dHere,floorBelow->lo,floorBelow->hi))
-            reveal = live_floor::spire_jump::Window::Reveal(px+g_panX,pz+g_panZ,g_dist,g_manualFloor>=0);
+        {
+            using Window = live_floor::spire_jump::Window;
+            reveal = Window::Reveal(px+g_panX,pz+g_panZ,g_dist,g_manualFloor>=0);
+            if (!reveal && !g_photo && g_leanOn)
+                poolCut = Window::CutWeight(px+g_panX,pz+g_panZ);
+        }
         if (selected && g_cutMode==1 && g_cutAuto && !g_plan && !g_photo && !reveal &&
             live_floor::CompactBand(selected->lo,selected->hi))
             roomTop=live_floor::RoomTop(dHere,selected->lo,px+g_panX,pz+g_panZ,view[2],view[6],view[10]);
@@ -22162,7 +22172,8 @@ void DrawInner(uint8_t* client, void* w) {
     if (!adjustCut || cutSite != g_dbgFloor[0] || cutFloor != g_floorShown) g_cutOffset = 0;
     cutSite = g_dbgFloor[0], cutFloor = g_floorShown;
     g_feetY = py + g_panY;
-    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim);
+    poolCut *= std::clamp((g_feetY-1028)/3,0.f,1.f);
+    LeanFit(px + g_panX, g_feetY, pz + g_panZ, halls::g_dungeonCount && halls::DungeonAt(px, py, pz) >= 0, GameClientOf(client), reveal > 0 ? floorBelow : selected, trim, poolCut);
     // Apply after fitting so the automatic clearance cannot undo the adjustment.
     // Both the clip plane and picking use this trim. Preserve manual offsets.
     const float autoTrim = adjustCut && g_cutAuto
@@ -22173,7 +22184,7 @@ void DrawInner(uint8_t* client, void* w) {
     if (roomTop>0 && adjustCut && g_leanOn) {
         const float eyeY=-(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]);
         const float top=std::min(roomTop,eyeY-1.1f);
-        g_wallTrim=std::min(autoTrim,g_feetY+g_cutHeight+LeanNow().lift-top)-g_cutOffset;
+        g_wallTrim+=(1-poolCut)*std::min(0.f,g_feetY+g_cutHeight+LeanNow().lift-top-autoTrim);
     }
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
@@ -22219,12 +22230,6 @@ void DrawInner(uint8_t* client, void* w) {
         mesh.FrameFloor(d, inside ? *floorBelow : *selected, fx, fz, viewY,
                         backgroundFloors, inside ? nullptr : floorBelow, g_cutMode==1 ? viewY+CutOver() : 0.0f);
     }
-    const float windowTop = viewY + CutOver();
-    const bool spireWindow = selected && floorBelow && g_cutAuto && !g_plan && g_cutMode==1 &&
-        live_floor::spire_jump::Window::Active(d,selected->lo,selected->hi,windowTop) &&
-        live_floor::spire_jump::OnFloor(d,floorBelow->lo,floorBelow->hi) &&
-        ui_mesh::Ready() && -(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]) > windowTop+0.1f;
-    if (spireWindow) mesh.SpireWindow(windowTop);
     float sx = 0.0f, sy = 0.0f;
     // In a dungeon the game lights nothing from up here: the rooms are closed, the picture is exposed for the daylight
     // outside, and a light can only reach the room it stands in ("we need to do something about the lighting", "the
@@ -22376,7 +22381,7 @@ void DrawInner(uint8_t* client, void* w) {
                 if (!live_floor::LowerStep(d,viewY,foot.x,foot.y,foot.z,*selected,backgroundFloors,
                     [&](const auto& level) { return halls::LevelScore(level,foot.x,step.y,foot.z); })) return false;
                 --probes;
-                return mesh.SurfaceVisible(foot,viewY,GameClientOf(client),spireWindow);
+                return mesh.SurfaceVisible(foot,viewY,GameClientOf(client));
             });
         }
         mesh.Passages(d,*selected);
@@ -22534,16 +22539,7 @@ void DrawInner(uint8_t* client, void* w) {
                     return top + static_cast<float>(lean.gx*(x-lean.ax) + lean.gz*(z-lean.az));
                 };
                 float k0 = live_floor::Entry(camY-planeY(camX,camZ), dirY, lean.gx*dirX+lean.gz*dirZ);
-                // Match the projected opening. Only probe the real lower room
-                // when the ray stays inside the opening past the ceiling.
-                bool throughWindow = false;
-                if (spireWindow && live_floor::spire_jump::Window::Inside(camX+dirX*k0,camZ+dirZ*k0)) {
-                    const float below = (1027.0f-camY)/dirY;
-                    if (live_floor::spire_jump::Window::Inside(camX+dirX*below,camZ+dirZ*below))
-                        k0=below, throughWindow=true;
-                    else haveSpot=false;
-                }
-                if (!throughWindow && d==17 && selected && g_cutAuto && !g_plan && g_cutMode==1 &&
+                if (d==17 && selected && g_cutAuto && !g_plan && g_cutMode==1 &&
                     k0<2000 && live_floor::spire_deck::HiddenRay(camX+dirX*k0,camY+dirY*k0,
                                                                 camZ+dirZ*k0,dirX/-dirY,dirZ/-dirY))
                     haveSpot=false;
@@ -22554,11 +22550,6 @@ void DrawInner(uint8_t* client, void* w) {
                 if (measured) {
                     spotX = met[0], spotY = met[1], spotZ = met[2];
                     spotWall = g_cutMode == 1 && met[1] >= planeY(spotX,spotZ) - 0.1f;
-                    if (throughWindow && !live_floor::spire_jump::Landing(d,spotX,spotY,spotZ) &&
-                        !(spotZ < 1946 && spotZ >= 1938 && spotX >= 3513 && spotX < 3527 && std::fabs(spotY-1023)<0.5f))
-                        haveSpot=false;
-                } else if (throughWindow) {
-                    haveSpot=false;
                 } else if (haveSpot && selected && k0 < 2000.0f) {
                     // Project against this floor's half-metre detail cells when
                     // live terrain is unavailable. Never authorize travel on

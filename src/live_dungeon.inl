@@ -271,138 +271,6 @@ struct LiveDungeonMesh {
         out.Flush();
     }
     // Small screen-space arrow. Direction of travel is vertical even overhead.
-    // The live terrain still contains the ceiling even after its cells are
-    // removed from the walking grid. Project the surveyed lower room through
-    // a portal, clipping each face against the four planes through the eye.
-    void SpireWindow(float cut) {
-        using W = live_floor::spire_jump::Window;
-        if (!ui_mesh::Ready()) return;
-        const P eye{-(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]),
-                    -(v[4]*v[12]+v[5]*v[13]+v[6]*v[14]),
-                    -(v[8]*v[12]+v[9]*v[13]+v[10]*v[14])};
-        if (eye.y <= cut+0.1f) return;
-        auto face = [&](P a,P b,P c,P d,uint32_t colour) {
-            P poly[12]={a,b,c,d}, tmp[12];
-            int n=4;
-            for (int edge=0;edge<4;++edge) {
-                const auto side = [&](P pt) {
-                    const float t=(eye.y-cut)/(eye.y-pt.y);
-                    const float x=eye.x+(pt.x-eye.x)*t, z=eye.z+(pt.z-eye.z)*t;
-                    const float dist=edge==0 ? x-W::left : edge==1 ? W::right-x :
-                                     edge==2 ? z-W::back : W::front-z;
-                    return dist*(eye.y-pt.y);
-                };
-                int m=0;
-                for (int i=0;i<n;++i) {
-                    P u=poly[i], r=poly[(i+1)%n];
-                    const float du=side(u), dr=side(r);
-                    if (du>=0) tmp[m++]=u;
-                    if ((du>=0)!=(dr>=0)) {
-                        const float f=du/(du-dr);
-                        tmp[m++]={u.x+(r.x-u.x)*f,u.y+(r.y-u.y)*f,u.z+(r.z-u.z)*f};
-                    }
-                }
-                if (m<3) return;
-                std::copy_n(tmp,m,poly);
-                n=m;
-            }
-            for (int i=1;i+1<n;i+=2)
-                Face(poly[0],poly[i],poly[i+1],poly[std::min(n-1,i+2)],colour);
-        };
-        auto flat = [&](float x,float z,float y,float w,float h,uint32_t col) {
-            face({x,y,z},{x+w,y,z},{x+w,y,z+h},{x,y,z+h},col);
-        };
-        // Masonry on the far sides of the opening, then the pool and
-        // raised blocks from far to near. Colours are packed ABGR.
-        auto wall = [&](float x,float z,float dx,float dz,float low,float high,uint32_t col) {
-            face({x,low,z},{x+dx,low,z+dz},{x+dx,high,z+dz},{x,high,z},col);
-        };
-        const float bottom=1020;
-        const float side=eye.x<3520 ? W::right : W::left;
-        auto masonry = [&](float x,float z,bool alongX,int length,float top) {
-            auto panel = [&](float start,float width,float y,float h,uint32_t col) {
-                wall(x+(alongX?start:0),z+(alongX?0:start),alongX?width:0,alongX?0:width,
-                     y,std::min(top,y+h),col);
-            };
-            panel(0,float(length),bottom,top-bottom,0xff252931u);
-            for (int j=0;bottom+j*0.75f<top;++j) {
-                const float y=bottom+j*0.75f;
-                for (int i=-(j&1);i<length;i+=2) {
-                    const int start=std::max(0,i), width=std::min(i+2,length)-start;
-                    const int light=std::clamp(46+(alongX?9:0)+((i+3)*17+j*29)%10+j*2,40,100);
-                    const unsigned glow=unsigned(std::max(0,6-j));
-                    const uint32_t col=0xff000000u+light*0x010101u+0x000306u+glow*0x0109u;
-                    panel(start+0.02f,width-0.04f,y,0.71f,col);
-                    panel(start+0.02f,width-0.04f,y,0.045f,col+0x101010u);
-                }
-            }
-            for (int i=0;i<length;i+=5) {
-                panel(float(i),0.56f,bottom,top-bottom,0xff33383du);
-                panel(i+0.06f,0.38f,bottom,top-bottom,0xff636b72u);
-                panel(i+0.1f,0.06f,bottom,top-bottom,0xff889198u);
-                for (float y=bottom+1;y<top;y+=3)
-                    panel(float(i),0.56f,y,0.15f,0xff535d69u);
-            }
-        };
-        masonry(side,W::back,false,23,cut);
-        if (eye.z>=1947) masonry(W::left,W::back,true,15,cut);
-        else {
-            // The aperture ends halfway across the pool. Leave its far
-            // edge open to the real scene and the exit beyond the ledge.
-            masonry(3520,1961,true,7,1031);
-            wall(3513,1960,7,0,bottom,1023,0xff383b41u);
-        }
-        // The lava extends beyond the aperture into the open part of the room.
-        static constexpr uint32_t lava[]={0xff111534u,0xff121944u,0xff141c5eu,0xff101982u,
-                                         0xff0d25b4u,0xff1036e3u,0xff145bffu,0xff2294ffu};
-        for (int j=0;j<56;++j)
-            for (int i=0;i<60;++i) {
-                const float x=3512+i*0.25f,z=1946+j*0.25f;
-                const unsigned h=(unsigned(i)*73856093u)^(unsigned(j)*19349663u);
-                const float wave=std::sin(i*0.41f+std::sin(j*0.61f)*2)+std::cos(j*0.37f+i*0.16f);
-                const int k=std::clamp(int(5.8f-std::fabs(wave)*3.6f)+int((h>>6)%4)-2,0,7);
-                flat(x,z,bottom,0.25f,0.25f,lava[k]);
-            }
-        if (eye.z<1947) {
-            wall(3513,1957,7,0,bottom,1021,0xff303745u);
-            wall(3520,1957,0,3,bottom,1021,0xff393e44u);
-            flat(3513,1957,1021,7,3,0xff44484au);
-            for (int i=0;i<7;++i) for (int j=0;j<3;++j)
-                flat(3513.02f+i,1957.02f+j,1021,0.96f,0.96f,0xff54595cu);
-        }
-        auto block = [&](float x,float z,int w,int h) {
-            const float ex=eye.x<x+w*0.5f ? x : x+w, ez=eye.z<z+h*0.5f ? z : z+h;
-            masonry(x,ez,true,w,1023);
-            masonry(ex,z,false,h,1023);
-            flat(x,z,1023,float(w),float(h),w==2 ? 0xff9fadb9u : 0xff363c43u);
-            const float inset=w==2 ? 0.14f : 0.02f;
-            for (int i=0;i<w;++i) for (int j=0;j<h;++j) {
-                const float l=i==0 ? inset : 0.015f, t=j==0 ? inset : 0.015f;
-                flat(x+i+l,z+j+t,1023,1-l-(i==w-1 ? inset : 0.015f),1-t-(j==h-1 ? inset : 0.015f),
-                     0xff424649u+0x010101u*((i*19+j*31+i*j*7)%14 + (w==2 ? 8 : std::min({i,j,w-1-i,h-1-j})*4)));
-            }
-            if (w>2) {
-                // Arrival pad at the north end of the pool.
-                for (int i=0;i<32;++i) {
-                    auto rim=[&](int k,float r) {
-                        return P{3520+r*std::cos(k*0.19634954f),1023,1942+r*std::sin(k*0.19634954f)};
-                    };
-                    face(rim(i,1.45f),rim(i+1,1.45f),rim(i+1,1.22f),rim(i,1.22f),0xff516478u);
-                    face(rim(i,1.22f),rim(i+1,1.22f),rim(i+1,0.85f),rim(i,0.85f),0xff32363du);
-                    face(rim(i,0.85f),rim(i+1,0.85f),rim(i+1,0),rim(i,0),0xff554359u);
-                    if (i%8==0) face(rim(i-1,1.45f),rim(i,2.8f),rim(i+1,1.45f),rim(i,1.25f),0xff586c81u);
-                }
-            }
-        };
-        struct Block { float x,z,depth; int w,h; };
-        Block blocks[4]={{3512,1938,0,15,8}};
-        int n=1;
-        for (auto pad : live_floor::spire_jump::platforms) blocks[n++]={pad.x,pad.z,0,2,3};
-        for (auto& b : blocks) b.depth=Depth({b.x+b.w*0.5f,1023,b.z+b.h*0.5f});
-        std::sort(blocks,blocks+4,[](const Block& a,const Block& b){return a.depth>b.depth;});
-        for (auto b : blocks) block(b.x,b.z,b.w,b.h);
-        out.Flush();
-    }
     void Arrow(float x, float y, float dx, float dy, uint32_t colour) {
         const float len = std::max(0.001f, std::hypot(dx, dy));
         dx /= len;
@@ -413,7 +281,7 @@ struct LiveDungeonMesh {
     }
     // Trace from the rendered cut, not through the roof that was clipped
     // away. The first solid must be at the projected marker's surface.
-    bool SurfaceVisible(P target,float focus,uint8_t* client,bool window=false) const {
+    bool SurfaceVisible(P target,float focus,uint8_t* client) const {
         if (!client) return false;
         const Lean lean = LeanNow();
         const float cx = -(v[0]*v[12]+v[1]*v[13]+v[2]*v[14]);
@@ -424,11 +292,6 @@ struct LiveDungeonMesh {
         if (dy>=-0.5f) return false;
         float start=live_floor::Entry(above,dy,lean.gx*dx+lean.gz*dz);
         if (start>=1.0f) return false;
-        if (window && live_floor::spire_jump::Window::Inside(cx+dx*start,cz+dz*start)) {
-            const float below=(1027.0f-cy)/dy;
-            if (below>=1 || !live_floor::spire_jump::Window::Inside(cx+dx*below,cz+dz*below)) return false;
-            start=std::max(start,below);
-        }
         const float end=1.0f-0.8f/dy;
         const float a[3]={cx+dx*start,cy+dy*start,cz+dz*start};
         const float b[3]={cx+dx*end,cy+dy*end,cz+dz*end};
