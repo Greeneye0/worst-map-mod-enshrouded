@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.71
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.72
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -435,8 +435,20 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.72
+- Fixed the ornate minimap border stretching the map out of alignment with the player arrow and pins. Terrain, roads and markers now use the same scale.
+- Fixed pings drawing outside the minimap frame. No HD Map add-on update is needed.
+
 1.3.71
-- Ctrl + click a row or category to isolate it, even when locked. Repeat to restore your filters.
+- Choose Show Hint on a quest or lore pin for a clue. Show More Hint marks the target when its location is known. Double-tap G nearby to highlight it. Missed quests stay hidden.
+- Manage Flame Altars from the map with server permission. Reactivate during the countdown. Upgraded altars and bases with four or more storage chests get an extra warning.
+- Try the experimental 3D dungeon map. Rotate the view, switch floors or fly as a wisp. Dungeon maps also show more traps and switches.
+- Level Areas now have smoother borders and matching colors.
+- Improved dungeon floor ordering and chest targeting.
+- Fixed pins drifting out of sync with the HD map while panning with Roads enabled.
+- Fixed a base photo capture failure at high resolutions. The mod now fits the whole base into a smaller image when needed.
+- The HD map shows small patches of safe ground above the Shroud more clearly. You can keep HD Map 1.1.0.
+- Ctrl + click a row or category to isolate it, hiding even locked markers outside the selection. Repeat to restore your filters.
 - Right-click a marker row to find the nearest match. Repeat within 14 seconds to cycle through matches.
 - In Map Key search, Enter opens Find, Ctrl + Enter jumps to the nearest result, and right-click recalls recent searches.
 - Hover over Map Key controls for shortcut hints and marked chests for estimated refill times.

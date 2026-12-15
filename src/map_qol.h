@@ -6,6 +6,15 @@
 #include <vector>
 
 namespace map_qol {
+struct MinimapScale { float x, y; };
+
+inline MinimapScale ViewScale(float width, float height, float radius, bool dungeon, bool rotating) {
+    // Terrain, HD tiles and roads all use a single zoom. The shorter ornate
+    // viewport clips the world vertically. Only static dungeon plans fit both axes.
+    const float zoom = (width * 0.5f) / radius;
+    return {zoom, dungeon && !rotating ? (height * 0.5f) / radius : zoom};
+}
+
 // Both the input and drawing passes can see the button first.
 struct MapPress {
     bool held = false, onMap = false;

@@ -16955,7 +16955,7 @@ void DrawMinimapTerrain(uint8_t* client, void* widgetRaw,
                         float vx, float vy, float vw, float vh,
                         float vcx, float vcy,
                         float playerX, float playerZ,
-                        float pxPerMeterX, float pxPerMeterY) {
+                        float zoom) {
     // Primary path: invoke the game's native World Map tile, shroud, deadly-shroud & fog renderer (0x140d67fc0)
     // inside a UI clip rect (0x1411a8270) so the minimap terrain + shroud + fog matches the World Map 1:1!
     // IMPORTANT: 0x140d67fc0 must run on ALL 4 UI passes (not just pass 3 when drawList != nullptr) so its
@@ -16978,11 +16978,9 @@ void DrawMinimapTerrain(uint8_t* client, void* widgetRaw,
             if (!diagnostic && g_log) g_log("Terrain context: ctx=%p anchor=%p root=%p draw=%p", uiCtx, anchorNode, layerRootNode, drawList);
             if (uiCtx && anchorNode && layerRootNode && anchorNode != layerRootNode) {
                 constexpr float kWorldSize = 10240.0f;
-                const float zoom = pxPerMeterX;
-                const float fullW = kWorldSize * pxPerMeterX;
-                const float fullH = kWorldSize * pxPerMeterY;
-                const float originX = vcx - playerX * pxPerMeterX;
-                const float originY = vcy - (kWorldSize - playerZ) * pxPerMeterY;
+                const float extent = kWorldSize * zoom;
+                const float originX = vcx - playerX * zoom;
+                const float originY = vcy - (kWorldSize - playerZ) * zoom;
 
                 // 0x140d67fc0 reads the layer root node's +0x114 rect (via 0x141197d80) as the viewport culling rect
                 // (xmm14) and the passed widget node's +0x114 rect as the full 10240x10240 canvas rect ([rbp+0x60]).
@@ -16992,7 +16990,7 @@ void DrawMinimapTerrain(uint8_t* client, void* widgetRaw,
                 std::memcpy(savedAnchorRect, anchorNode + 0x114, sizeof(savedAnchorRect));
 
                 float vpRect[4] = {vx, vy, vw, vh};
-                float scRect[4] = {originX, originY, fullW, fullH};
+                float scRect[4] = {originX, originY, extent, extent};
                 std::memcpy(layerRootNode + 0x114, vpRect, sizeof(vpRect));
                 std::memcpy(anchorNode + 0x114, scRect, sizeof(scRect));
 
@@ -17436,8 +17434,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     const float radiusMeters = MinimapRadius();
     // Settings > Minimap Rotation > Facing Up: the map turns round you (one scale both ways, so it doesn't stretch)
     const bool turnMap = g_minimapHeadingUp;
-    const float pxPerMeterX = (vw * 0.5f) / radiusMeters;
-    const float pxPerMeterY = turnMap ? pxPerMeterX : (vh * 0.5f) / radiusMeters;
+    const auto [pxPerMeterX, pxPerMeterY] = map_qol::ViewScale(vw, vh, radiusMeters, g_minimapInDungeon, turnMap);
     float camDirX = 0.0f, camDirZ = 1.0f;
     float faceDirX = 0.0f, faceDirZ = 1.0f;
     GetHudPlayerFacingDirs(client, playerX, playerZ, camDirX, camDirZ, faceDirX, faceDirZ);
@@ -17671,7 +17668,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             if (halls::MinimapFloor(playerX, hallY, playerZ, floor, floors))
                 std::snprintf(floorText, sizeof(floorText), "%s %d / %d", umm_lang::T(umm_lang::Str::Floor), floor + 1, floors);
         } else if (g_minimapShowTerrain) {
-            DrawMinimapTerrain(client, mmCanvas.raw, tx, ty, tw, th, vcx, vcy, playerX, playerZ, pxPerMeterX, pxPerMeterY);
+            DrawMinimapTerrain(client, mmCanvas.raw, tx, ty, tw, th, vcx, vcy, playerX, playerZ, pxPerMeterX);
         }
         if (!halls::InCorner(playerX, playerZ) && (mmSpireHere || halls::VaultAt(playerX, hallY, playerZ) < 0))
             roads::DrawOnMinimap(mmCanvas.raw, tx, ty, tw, th, vcx, vcy, playerX, playerZ, pxPerMeterX); // Roads, Surface Water
@@ -18265,7 +18262,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             MmRotate(dx,dz);
             const float x=vcx+dx*pxPerMeterX,y=vcy-dz*pxPerMeterY;
             const float r=8*btnScale;
-            if (std::fabs(x-vcx)+3*r<radiusMeters*pxPerMeterX && std::fabs(y-vcy)+3*r<radiusMeters*pxPerMeterY)
+            if (std::fabs(x-vcx)+3*r<vw*0.5f && std::fabs(y-vcy)+3*r<vh*0.5f)
                 map_pings::Ring(anchor.raw,x,y,p.Color(),r);
         }
 

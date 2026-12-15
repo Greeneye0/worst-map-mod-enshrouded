@@ -2,7 +2,36 @@
 #include <cassert>
 using namespace map_qol;
 
+static void TestMinimapProjection() {
+    for (int size = 150; size <= 900; ++size) {
+        const float unit = std::min(size, 370) / 300.f;
+        for (bool thin : {false, true}) {
+            const float w = thin ? size - 6.f : size - 72.f * unit;
+            const float h = thin ? size - 6.f : size - 86.4f * unit;
+            for (float radius : {600.f, 400.f, 275.f, 185.f, 135.f, 90.f, 60.f}) {
+                for (bool rotating : {false, true}) {
+                    const auto scale = ViewScale(w, h, radius, false, rotating);
+                    assert(scale.x == w * 0.5f / radius && scale.y == scale.x);
+                    for (float z : {1024.f, 5120.f, 9216.f}) {
+                        // HD tiles project from the world edge, pins from the player.
+                        const float origin = h * 0.5f - (10240.f - z) * scale.x;
+                        for (float dz : {-radius * 0.75f, 0.f, radius * 0.75f}) {
+                            const float tile = origin + (10240.f - z - dz) * scale.x;
+                            const float pin = h * 0.5f - dz * scale.y;
+                            assert(std::abs(tile - pin) < 0.02f);
+                        }
+                    }
+                }
+            }
+            assert(ViewScale(w, h, 40.f, true, false).y == h * 0.5f / 40.f);
+            assert(ViewScale(w, h, 40.f, true, true).y == w * 0.5f / 40.f);
+        }
+    }
+    std::puts("PASS: minimap terrain and pins aligned across frame sizes, borders and zooms");
+}
+
 int main() {
+    TestMinimapProjection();
     MapPress press;
     assert(press.Update(true, false));
     assert(press.Update(true, true));   // crossed Settings

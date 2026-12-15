@@ -1,0 +1,2 @@
+- Fixed the ornate minimap border stretching the map out of alignment with the player arrow and pins. Terrain, roads and markers now use the same scale.
+- Fixed pings drawing outside the minimap frame. No HD Map add-on update is needed.
