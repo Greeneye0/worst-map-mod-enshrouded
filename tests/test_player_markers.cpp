@@ -5,6 +5,29 @@
 #include <iterator>
 
 int main() {
+    using namespace minimap_players;
+    MapVertex quad[]={{0,0,0x80415eff,0,0,1},{40,0,0x80415eff,1,0,1},
+                      {40,40,0x80415eff,1,1,1},{0,40,0x80415eff,0,1,1}};
+    TintArrows(quad,3,kJoinPalette[3]);
+    assert(quad[0].color==0x80415eff);
+    TintArrows(quad,4,kJoinPalette[3]);
+    for (const auto& v:quad) assert(v.color==0x8050c83cu);
+    localId=4;
+    assert(playerColor==3);
+    preferred[1]=3;
+    ResolveColors(1);
+    assert(ColorFor(1)==kJoinPalette[2] && ColorFor(4)!=ColorFor(1));
+    ResolveColors(4);
+    assert(ColorFor(3)==kJoinPalette[2] && ColorFor(4)!=ColorFor(3));
+    ResolveColors(0);
+    assert(ColorFor(4)==kJoinPalette[2] && playerColor==3);
+    localId=0;
+    ResolveColors(0);
+    localId=4;
+    playerColor=7;
+    assert(ColorFor(4)==kJoinPalette[6] && ColorFor(2)==kJoinPalette[1]);
+    playerColor=0;
+    assert(ColorFor(4)==kJoinPalette[3]);
     minimap_players::Roster roster;
     uint32_t ids[64], colors[64];
     // A player's colour depends only on their id, so every screen agrees on it.

@@ -1,10 +1,19 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.72
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.73
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
 creature's spawn points, lore notes and bosses, a Map Key & Filters panel, Find on the map, fog and pin modes, looted chests,
 a minimap on your HUD, and G G to make what's nearby glow through walls.
 
+
+OPTIONAL KILN CONTROLS
+----------------------
+In Kiln, import the Kiln bundle and enable both entries for The Worst Map Mod (Greeneye and Kiln)
+in the client profile. The Greeneye runtime component must be installed in Kiln.
+After entering a world, use Kiln > Keys for map shortcuts and Kiln > Settings >
+The Worst Map Mod for map options. Map Enabled pauses or resumes the mod.
+Disable both entries in the launcher to skip loading them on the next start.
+The normal Greeneye download works on its own and does not require Kiln.
 
 INSTALL
 -------
@@ -72,6 +81,8 @@ On the right of the world map.
   Ctrl + click (or Ctrl+Alt+1 to Ctrl+Alt+5) to save your current filters and map settings into it, right click to rename
   it. Alt+1 to Alt+5 apply them from the map; on a controller LT + Left/Right steps through
   them. They start as Chests, Mining, Exploring, Bosses and Plants.
+  In [Keys], SavePresetClick changes the preset modifier independently of ChestClick (mark a pin)
+  and RegionOnlyClick (isolate a filter). All three default to Ctrl. TWMM handles these shortcuts even with Kiln installed.
   On a controller see CONTROLLERS.
 - CUSTOM PINS: click a pin icon to show or hide your own map pins of that kind.
 - Tab or the - button at the top folds the whole panel away. The cog opens SETTINGS.
@@ -222,6 +233,14 @@ The cog on the Map Key (and the one under the minimap) opens SETTINGS:
   minimap, even where the fog is cleared; REVEAL ALL shows it in full color.
 Alt+Shift+M (or LB + D-pad Down on a controller; OpenSettings under [Keys]) opens SETTINGS while
 you play, even with the minimap and its info bar off.
+Shift + middle-click on the map to ping the cursor location. Plain middle-click copies coordinates.
+Pan away from a ping and a gold pointer at the map edge shows its direction. Hover for distance or click to dismiss it.
+With the map closed, hold Shift + middle mouse to aim. Release the middle button or
+left-click to ping. White means terrain, cyan means an object, gold locks onto a nearby creature, and gray
+means no target. Your ping follows the creature on your screen until it dies, leaves
+range or the ping expires. Other players receive the original position. Rebind in
+Kiln Keys or set AimPing=None under [Keys] to turn it off.
+
 Alt+Shift+H (or LB + D-pad Right; ToggleMinimap under [Keys]) hides the minimap and its info bar
 while you play, for screenshots, and brings them back. It isn't saved: the next start shows them.
 Below FOG and PINS the settings are grouped under WORLD MAP, MINIMAP, LOOK and FILTERS; click a
@@ -233,13 +252,19 @@ ignore the keyboard.
 - Show Minimap, Minimap Terrain, Minimap Icon (sun/moon or weather).
 - Minimap Opacity, under Show Minimap: how see-through the minimap and its info bar are, 20% to
   100% (100% at first). While you hold Shift+Alt to use the minimap it is drawn solid.
+- World map scale and Minimap scale each add a distance scale at the bottom of that map.
+  Both start off. The bar adjusts to zoom and is independent of quest and waypoint distances.
+- Show distances adds distances to off-screen quest and waypoint icons. It starts off.
+  Size ranges from 50% to 150% (default 80%). Text and background opacity each range from
+  0% to 100% (defaults 100% and 40%). Set background opacity to 0% for text only.
+  Setting text opacity to 0% hides both the text and its background. Icons stay visible.
 - Minimap Rotation: NORTH UP, FACING UP (the minimap turns with your character; the N
   shows where north is), or CAMERA UP (it turns with the camera, so what's ahead on screen is up).
 - Player Arrow: CHARACTER (as before) or CAMERA: your arrow on the minimap and the dungeon maps
   points the way the camera looks instead of the way your character faces. With NORTH UP the
   map stays still and only the arrow turns with the camera.
 - Off the minimap: your waypoint and the quest you track in the Journal show on the minimap's
-  edge with horizontal distances in m or km, until they come into range (with FACING UP, the N rides the edge too).
+  edge until they come into range (with FACING UP, the N rides the edge too).
 - Time Format: 1:00 PM or 13:00 for the minimap's clock (at first it follows Windows).
 - Minimap Border: ORNATE or THIN (a fine line, so the map takes less room).
 - Minimap Info Bar: off hides the bar under the minimap; the cog moves to the map's
@@ -274,6 +299,7 @@ ignore the keyboard.
   between them and each area's level in a badge. Read from the levels the game gives its
   spawners, loot and props. Tint Strength, under it, sets how strongly the colors cover the map
   (10% to 80%, 50% at first); the borders and badges stay.
+- Dotted Borders, under Level Areas, off at first: small dots along the level boundaries.
 - Level Numbers, under Level Areas, on at first: off hides the level badges and leaves the tint
   and the borders.
 - Vanilla World Map (LOOK), off at first: the world map exactly as the game draws it, as your
@@ -327,11 +353,15 @@ and so do another player and a player grave (on the world map too).
 - Zoom any time with [ and ] (or numpad - and +), or the - / + buttons under it. The cog
   next to them opens Settings (the cursor appears while it's open).
 - Other Players (in the panel's QUESTS & RUMORS group) shows other players on the map, and on
-  the minimap as colored arrows that point where they're heading. Each player has the same
-  color on every screen: the first player in the server yellow, the second blue, then red,
-  green, purple and on.
+  the minimap as colored arrows that point where they're heading.
+- Preferred player color starts at red. Pick a color for your arrow and pings in World Map
+  or Kiln. If it is taken, another color is used until your preference becomes available.
+  Auto follows Town Portal or join order. Players running this version share preferences.
+  Pan away from your player and the gold pointer on the rim shows the way back.
+- World map and minimap scale bars are optional. Each stays the same width as you zoom.
+  The number shows the distance covered by the bar.
 - Town Portals (FAST TRAVEL & ALTARS): with the Town Portal mod, its open portals show on the
-  map and the minimap in their owner's color, the same color as that player's arrow.
+  map and the minimap in their owner's portal color.
 - Position, size and zoom are saved in greeneye\unlock-map-markers\minimap_config.ini.
 
 
@@ -435,6 +465,14 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.73
+- Optional Kiln bundle adds map controls to Kiln Settings and Keys. Pause and resume with Map Enabled.
+- World Map > Level Areas > Dotted Borders offers small dots instead of solid borders.
+- Fixed missing HD base photos in oversized merged build zones. Open the map near each altar to capture its surroundings.
+- Removed distance labels from the minimap. Off-screen quest and waypoint icons still point the way.
+- Collected equipment and building block badges now follow Hide or Grayed Out. Ctrl-click a badge to mark or unmark it.
+- Existing HD Map 1.1.0 users can keep their add-on.
+
 1.3.72
 - Fixed the ornate minimap border stretching the map out of alignment with the player arrow and pins. Terrain, roads and markers now use the same scale.
 - Fixed pings drawing outside the minimap frame. No HD Map add-on update is needed.

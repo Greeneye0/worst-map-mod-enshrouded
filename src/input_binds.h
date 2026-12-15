@@ -294,6 +294,17 @@ inline bool KeysHeld(const Binding& b, Held&& held)
     return false;
 }
 
+// Only consume the primary key of the matching chord. A held mouse
+// shortcut must never consume an unrelated keyboard event.
+template <typename Held>
+inline bool MatchesKeyDown(const Binding& b, int vk, Held&& held)
+{
+    auto down = [&](int key) { return key == vk || held(key); };
+    for (int i = 0; i < b.keyCount; ++i)
+        if (vk && b.keys[i].vk == vk && ChordHeld(b.keys[i], down)) return true;
+    return false;
+}
+
 inline bool PadHeld(const Binding& b, const PadState& pad)
 {
     for (int i = 0; i < b.padCount; ++i)

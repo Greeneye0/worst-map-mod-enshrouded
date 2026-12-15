@@ -176,6 +176,11 @@ constexpr char kWeatherAt[] = "48 8B C4 48 89 58 18 48 89 48 08 55 56 57 41 54 4
 // Two independent uses of the primary ECS world's terrain resource.
 constexpr char kWorldTerrainA[] = "48 8B 95 ?? ?? ?? ?? 4C 8D 44 24 30 48 8D 8C 24 90 00 00 00 E8 ?? ?? ?? ??";
 constexpr char kWorldTerrainB[] = "49 8B 97 ?? ?? ?? ?? 4C 8D 44 24 50 48 8D 8D 30 00 02 00 E8 ?? ?? ?? ??";
+constexpr char kAimPlayerPattern[] =
+    "48 89 4C 24 08 55 53 48 8D AC 24 ?? F5 FF FF 48 81 EC ?? 0B 00 00 41 B8 ?? 05 00 00 "
+    "48 8D 55 F0 48 8B D9 E8 ?? ?? ?? ?? 41 B8 ?? 05 00 00 48 8D 55 F0 48 8B CB E8 ?? ?? ?? ?? "
+    "84 C0 0F 84 ?? ?? ?? ??"; // frame and block sizes wildcarded: the block grew 0x5b0 -> 0x5c8 on 2026-12-01
+constexpr char kObjectRay[] = "40 53 48 81 EC B0 00 00 00 48 8B D9 48 8B 8A A0 01 00 00 48 85 C9 74 6C";
 constexpr char kTerrainRay[] = "48 8B C4 48 89 50 10 55 53 57 41 54 48 8D A8 58 FF FF FF 48 81 EC 88 01 00 00 41 0F 28 08 48 8B F9";
 
 int64_t RvaOf(const layout::Table& t, const uint8_t* p) { return p ? int64_t(p - t.Src().base) : -1; }
@@ -547,6 +552,7 @@ void ResolveBundle(layout::Table& t)
     M.softGlow = t.Field("bundle.circleSoftGlow", "images", B, "primitives.circleSoftGlow");
     M.attentionColor = t.Field("bundle.attentionColor", "images", B, "globalColors.attentionColor");
     M.checkmark = t.Field("bundle.completed", "images", B, "menu.map.markerIcons.completed");
+    M.playerPing = t.Field("bundle.playerPing", "images", B, "menu.map.markerIcons.playerPing");
     M.compassPlayer = t.Field("bundle.compassPlayer", "images", B, "hud.compass.player");
     M.findStar = t.Field("bundle.star5", "images", B, "icons.genericIcons.star5");
     M.edgeBorder = t.Field("bundle.frameInnerGradient", "images", B, "menu.map.frameInnerGradientNominalSize");
@@ -593,6 +599,19 @@ void ResolveParts(layout::Table& t)
     M.shaderMakerA = Site(t, kShaderMakerA); // dev: the brick shader (not part of a feature)
     M.weatherAt = t.Function("fn.WeatherAt", "weatherOn", kWeatherAt);
     M.worldTerrain = t.Code("world.terrain", "liveRay", kWorldTerrainA, 3, kWorldTerrainB, 3, 0x100000, 0x2000000);
+    if (auto* player=t.Function("fn.AimPlayerSystem","objectRay",kAimPlayerPattern)) {
+        uint8_t* site=nullptr;
+        const int n=t.CountIn(player,0x400,"48 8B B5 ?? ?? 00 00 4C 8B 75 18 8B 18 48 85 C9",&site);
+        if (n==1 && player[53]==0xe8) {
+            uint32_t offset=0;
+            std::memcpy(&offset,site+3,sizeof(offset));
+            if (offset>=0x100 && offset<=0x1000) {
+                M.playerPhysics=offset+0x10;
+                M.playerFirst=player+53;
+            }
+        }
+    }
+    M.objectRay = t.Function("fn.PhysicsRay", "objectRay", kObjectRay);
     M.terrainRay = t.Function("fn.TerrainRay", "liveRay", kTerrainRay);
 
     // map_natives_table.h: the HD pool and the ore surfaces (functions, or a call followed to its function)
@@ -712,6 +731,7 @@ void Resolve(layout::Table& t)
     t.Declare("clip", "the far view distance on the 3D map");
     t.Declare("heap", "a larger texture heap for the World Map's tiles");
     t.Declare("images", "the game's images and text styles by name");
+    t.Declare("objectRay", "Aim Ping on solid objects");
     t.Declare("liveRay", "the live view's ground marker");
     ResolveUi(t);
     ResolveCommands(t);

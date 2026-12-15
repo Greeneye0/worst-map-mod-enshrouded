@@ -17,6 +17,11 @@ extern "C" __declspec(dllexport) int MapCursorSpot(double* xz) {
 }
 void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx,
                            float my, bool overPanel) {
+    const bool ping=MapPingPressed();
+    static bool middleWasDown=false;
+    const bool middleDown=inp::KeyOfHeld(g_keys.copyPosition,KeyIsDown);
+    const bool copy=middleDown && !middleWasDown && !ping && BindingDown(g_keys.copyPosition);
+    middleWasDown=middleDown;
     g_cursorWorldTick = 0;
     if (!widgetRaw || !mapState) return;
     // (not over a marker's menu or a custom pin's editor: the plate drew on top of the menu, 2026-11-25)
@@ -55,6 +60,13 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
         const float wx = (mx - originX) / zoom, wz = mapWorldH - (my - originY) / zoom;
         if (wx >= 0.0f && wz >= 0.0f && wx <= 10240.0f && wz <= 10240.0f) {
             g_cursorZoom = zoom, g_cursorWorld[0] = wx, g_cursorWorld[1] = wz, g_cursorWorldTick = now; // MapCursorSpot
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+            if (ping && g_mapCursorIn && !OverGameUi(mx,my,1,1) && my>=top+90 && my<top+rootH) {
+                double xyz[]={wx,0,wz};
+                if (!halls::MapActive() || MapDungeonFloor(xyz))
+                    live_view::SendSpot(GetUiClient(),kCmdPing,wx,static_cast<float>(xyz[1]),wz,false);
+            }
+#endif
             if (!g_minimapShowPosition) return;
             lastX = static_cast<int>(std::lround(wx));
             lastZ = static_cast<int>(std::lround(wz));
@@ -77,10 +89,9 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     int shownX = overPlate && restX >= 0 ? restX : lastX, shownZ = overPlate && restX >= 0 ? restZ : lastZ;
 
     // Copy: a click on the copy button, or a middle click anywhere on the map
-    static bool leftWasDown = false, middleWasDown = false;
+    static bool leftWasDown = false;
     const bool leftDown = overCopy && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    const bool middleDown = haveCursor && !overPanel && inp::KeyOfHeld(g_keys.copyPosition, KeyIsDown);
-    if ((leftDown && !leftWasDown) || (middleDown && !middleWasDown)) {
+    if ((leftDown && !leftWasDown) || (copy && haveCursor && !overPanel)) {
         char text[48]{};
         std::snprintf(text, sizeof(text), "X %d, Z %d", shownX, shownZ);
         CopyTextToClipboard(text);
@@ -88,7 +99,6 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
         if (leftDown) ClearMapViewClickLatch(mapState); // no waypoint under the button
     }
     leftWasDown = leftDown;
-    middleWasDown = middleDown;
 
     constexpr uint32_t kTraySlate = 0xFF6C5A58u, kTrayEdge = 0xFF2A2020u, kTrayGoldLine = 0xFF4986A0u;
     DrawFramedBoxAbs(widgetRaw, plateX, plateY, plateW, kPlateH, kTraySlate, 0.97f, kTrayEdge, 0.95f, 6.0f);

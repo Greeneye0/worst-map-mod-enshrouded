@@ -668,7 +668,7 @@ struct LiveDungeonMesh {
         const bool edge = limit > 1 || behind;
         if (edge && limit > 0.001f)
             q.x = cx + dx / limit, q.y = cy + dy / limit;
-        constexpr uint32_t green = 0xff6ee646u;
+        const uint32_t green = minimap_players::LocalColor(0xff6ee646u);
         DrawAssetRectAbs(out.widget, edge || other ? kCirclePrimitive : kCircleOutlinePrimitive, q.x - 17, q.y - 17, 34, 34,
                          0xff08280fu, 0.93f);
         DrawAssetRectAbs(out.widget, kCircleOutlinePrimitive, q.x - 15, q.y - 15, 30, 30, green, 1);

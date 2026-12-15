@@ -43,7 +43,7 @@ std::string LegacyPath() { return greeneye::SavePath("hdpatches.bin"); }
 // don't have that then it should be unaltered HD map"; any other one is left out, and gone at the next save)
 bool ReadSet(const std::string& path, Set& set) {
     std::vector<uint8_t> d;
-    if (!ReadAll(path, d, 256u << 20) || d.size() < 8 || (std::memcmp(d.data(), "HDP1", 4) != 0 && std::memcmp(d.data(), "HDP2", 4) != 0)) return false;
+    if (!ReadAll(WideHDPath(path), d, 256u << 20) || d.size() < 8 || (std::memcmp(d.data(), "HDP1", 4) != 0 && std::memcmp(d.data(), "HDP2", 4) != 0)) return false;
     const bool withHour = d[3] == '2';
     uint32_t count = 0;
     std::memcpy(&count, d.data() + 4, 4);
@@ -158,7 +158,7 @@ bool StockPixels(float west, float north, int n, std::vector<uint32_t>& out) {
     IWICImagingFactory* factory = nullptr;
     HANDLE f = INVALID_HANDLE_VALUE;
     if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
-        f = CreateFileA(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+        f = CreateFileW(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
     bool any = false;
     std::vector<uint8_t> blob;
     std::vector<uint32_t> tile;

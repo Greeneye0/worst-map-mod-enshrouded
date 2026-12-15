@@ -41,7 +41,7 @@ constexpr uint64_t kFadeMs = 600;
 constexpr uint64_t kSharpenMs = 300; // a tile's fade in over the blurrier stand-in it replaces
 int g_lods = 0;
 LodInfo g_lod[kMaxLods];
-std::string g_pakPath;
+std::wstring g_pakPath;
 // zones
 std::vector<uint8_t> g_runs;                // {u16 count, u8 level} runs, no run crosses a row
 std::vector<uint32_t> g_rowAt;              // per row (z ascending): its first run's byte offset
@@ -73,8 +73,8 @@ uint64_t Pack(int k, int tx, int ty, int flame, int strength) {
     return (static_cast<uint64_t>(strength & 0xff) << 56) | (static_cast<uint64_t>(flame & 0xff) << 48) | (static_cast<uint64_t>(k) << 40) | (static_cast<uint64_t>(ty) << 20) | static_cast<uint64_t>(tx);
 }
 
-bool ReadAll(const std::string& path, std::vector<uint8_t>& d, size_t most) {
-    HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+bool ReadAll(const std::wstring& path, std::vector<uint8_t>& d, size_t most) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size{};
     DWORD got = 0;
@@ -102,14 +102,18 @@ std::string AddonPath(const char* file) {
     return GetFileAttributesA(unpacked.c_str()) != INVALID_FILE_ATTRIBUTES ? unpacked : beside;
 }
 
+#include "hd_kiln.inl"
+
 bool Load() {
-    if (g_tried) return g_ready;
+    if (g_tried) return g_ready && g_sourceActive;
+    g_kilnDir = HDView().Directory();
+    g_sourceActive = true;
     g_tried = true;
-    g_pakPath = AddonPath("hdworld.pak");
+    g_pakPath = PicturePath("hdworld.pak",L"hdworld.pak");
     // the pack's head: the tile tables
-    HANDLE f = CreateFileA(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE f = CreateFileW(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
-        if (g_log) g_log("HD world: %s not found", g_pakPath.c_str());
+        if (g_log) g_log("HD world: %ls not found", g_pakPath.c_str());
         return false;
     }
     uint32_t head[2]{};
@@ -136,7 +140,7 @@ bool Load() {
     CloseHandle(f);
     // the zones
     std::vector<uint8_t> z;
-    ok = ok && ReadAll(AddonPath("hdzones.bin"), z, 64u << 20) && z.size() > 16 && std::memcmp(z.data(), "HDZ1", 4) == 0;
+    ok = ok && ReadAll(PicturePath("hdzones.bin",L"hdzones.bin"), z, 64u << 20) && z.size() > 16 && std::memcmp(z.data(), "HDZ1", 4) == 0;
     if (ok) {
         uint32_t n = 0, runBytes = 0, texN = 0;
         std::memcpy(&n, z.data() + 4, 4), std::memcpy(&runBytes, z.data() + 8, 4);
@@ -183,6 +187,7 @@ bool Load() {
     // (the trailing constant: how the Shroud is painted from the data; a new one, new GPU pictures after a hot reload)
     g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0004ull;
     g_ready = true;
+    if (g_log) g_log("HD world: source %ls",g_pakPath.c_str());
     if (g_log) g_log("HD world: %d detail levels, %llu pictures, %.1f MiB; zones %.1f MiB", g_lods, static_cast<unsigned long long>(tiles),
                      size.QuadPart / 1048576.0, g_runs.size() / 1048576.0);
     return true;
@@ -540,7 +545,7 @@ void Worker() {
     IWICImagingFactory* factory = nullptr;
     HANDLE f = INVALID_HANDLE_VALUE;
     if (lease && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
-        f = CreateFileA(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+        f = CreateFileW(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
     std::vector<uint8_t> blob;
     for (;;) {
         uint64_t job = 0;

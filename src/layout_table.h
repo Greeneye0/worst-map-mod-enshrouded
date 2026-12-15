@@ -55,7 +55,7 @@ struct Layout {
     uint8_t* save2Store;                         // the static initializer that fills the save system's block
     uint8_t* textureHeap;                        // "mov qword [rbp+0xa8], heap size" (the UI texture heap's config)
     // ---- the UI bundle (keen::FbUiBundle), by name ----
-    uint64_t primitives, circle, circleOutline, softGlow, attentionColor, checkmark, compassPlayer, findStar;
+    uint64_t primitives, circle, circleOutline, softGlow, attentionColor, checkmark, playerPing, compassPlayer, findStar;
     uint64_t edgeBorder, edgeStrip, boxInnerGlow, glowBoxSmall, roundedBox, namedStyles, h3Style, locationNameStyle;
     // ---- other parts of the map ----
     uint8_t *waterViewInit, *glowNext, *glowSetter, *glowInstance, *glowEntityComponent, *glowCreate, *glowTransform, *glowDelete;
@@ -65,8 +65,9 @@ struct Layout {
     uint8_t *shaderMaker, *shaderMakerA;
     uint8_t *pinAdd, *pinRemove;
     uint64_t chatAllowed;
-    uint64_t worldTerrain;
-    uint8_t *weatherAt, *terrainRay;
+    uint64_t worldTerrain, playerPhysics;
+    uint8_t* playerFirst;
+    uint8_t *weatherAt, *terrainRay, *objectRay;
     uint8_t* natives[kNativeCount];             // map_natives_table.h, in its order
     // ---- features ----
     bool map, reveal, input, minimap, players, icons, questPins, names, chat, sharedPins, water, glow, hints, hallPan, ore, shader;

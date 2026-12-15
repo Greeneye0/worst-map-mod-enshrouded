@@ -30,7 +30,36 @@ static void TestMinimapProjection() {
     std::puts("PASS: minimap terrain and pins aligned across frame sizes, borders and zooms");
 }
 
+static void TestEquipmentMarks() {
+    EquipmentMarks marks;
+    constexpr uint32_t bone = 0x462350fau, staff = 0xe1adbb3cu;
+    for (int journal : {-1, 0, 1}) {
+        assert(marks.resolve(bone, journal) == journal);
+        assert(marks.visible(journal, 0) == (journal != 1));
+        assert(marks.visible(journal, 1));
+        assert(marks.opacity(journal, 0) == (journal == 1 ? 0.6f : 1.f));
+        assert(marks.opacity(journal, 1) < marks.opacity(journal, 0));
+        int changed = marks.toggle(bone, journal);
+        assert(changed == (journal != 1));
+        assert(marks.resolve(bone, journal) == changed);
+        assert(marks.resolve(staff, 1) == 1);
+        assert(marks.visible(changed, 0) == (journal == 1));
+        marks.toggle(bone, journal); // undo even when Hide removed the badge
+        assert(marks.overrides.empty());
+        assert(marks.resolve(bone, journal) == journal);
+    }
+    puts("PASS: equipment and block visibility, dimming, marking and undo");
+}
+
 int main() {
+    TestEquipmentMarks();
+    assert(!ScaleMeters(0,100) && !ScaleMeters(100,0));
+    assert(ScaleMeters(1,99)==99 && ScaleMeters(1,100)==100);
+    assert(ScaleMeters(4,90)==22.5f && ScaleMeters(0.125f,150)==1200);
+    for (int i=1; i<10000; ++i) {
+        float zoom=i/100.f, width=ScaleMeters(zoom,120)*zoom;
+        assert(width<=120.001f && width>=119.999f);
+    }
     TestMinimapProjection();
     MapPress press;
     assert(press.Update(true, false));

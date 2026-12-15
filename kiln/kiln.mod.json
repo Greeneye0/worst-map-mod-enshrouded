@@ -1,0 +1,10 @@
+{
+  "id": "worst-map-controls",
+  "name": "The Worst Map Mod",
+  "author": "GreeneyeDS",
+  "url": "https://www.nexusmods.com/enshrouded/mods/220",
+  "side": "client",
+  "apiVersion": "0.2",
+  "entryAssembly": "WorstMapControls.dll",
+  "description": "Explore Embervale with a minimap, dungeon maps, marker filters and quest hints."
+}

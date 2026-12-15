@@ -88,12 +88,78 @@ inline void ReleasePortalColours() {
     }
     g_portalColoursRetryAt = 0;
 }
-inline uint32_t ColorFor(uint32_t id) {
+inline constexpr int kDefaultColor = 3; // red, one-based. Zero keeps automatic assignment.
+inline int playerColor = kDefaultColor;
+inline uint32_t localId = 0;
+inline uint8_t preferred[65]{};
+inline uint32_t resolved[65]{};
+inline uint32_t AssignedColor(uint32_t id) {
     if (id >= 1 && id <= 64)
         if (const uint8_t* granted = PortalColours(); granted && granted[4 + id] >= 1 && granted[4 + id] <= 16)
             return kJoinPalette[granted[4 + id] - 1];
     if (id >= 1 && id <= 16) return kJoinPalette[id - 1];
     return Color(SlotFor(id));
+}
+
+// Resolve from the roster in id order, independent of packet arrival order.
+// Keep automatic/legacy assignments first, then grant preferences before filling conflicts.
+inline void ResolveColors(uint64_t present) {
+    if (localId && localId <= 64) {
+        present |= 1ull << (localId-1);
+        preferred[localId] = static_cast<uint8_t>(playerColor);
+    }
+    uint32_t used = 0;
+    auto claim = [&](unsigned id, uint32_t color) {
+        for (unsigned i=0; i<16; ++i) if (color==kJoinPalette[i]) {
+            if (used & (1u<<i)) return false;
+            used |= 1u<<i;
+            break;
+        }
+        resolved[id] = color;
+        return true;
+    };
+    for (unsigned id=1; id<=64; ++id) {
+        resolved[id] = 0;
+        if (!(present & (1ull << (id-1)))) preferred[id]=0;
+        else if (!preferred[id]) claim(id, AssignedColor(id));
+    }
+    for (unsigned id=1; id<=64; ++id)
+        if (preferred[id] && preferred[id]<=16) claim(id, kJoinPalette[preferred[id]-1]);
+    for (unsigned id=1; id<=64; ++id) {
+        if (!(present & (1ull << (id-1))) || resolved[id] || claim(id, AssignedColor(id))) continue;
+        for (auto color : kJoinPalette) if (claim(id,color)) break;
+        if (!resolved[id]) resolved[id]=Color(SlotFor(id));
+    }
+}
+inline uint32_t LocalColor(uint32_t fallback) {
+    if (playerColor<1 || playerColor>16) return fallback;
+    if (localId && localId<=64 && preferred[localId]==playerColor && resolved[localId]) return resolved[localId];
+    return kJoinPalette[playerColor-1];
+}
+inline uint32_t ColorFor(uint32_t id) {
+    if (playerColor && id && id==localId) return LocalColor(0xffffffffu);
+    if (id && id<=64 && resolved[id]) return resolved[id];
+    return AssignedColor(id);
+}
+// Native player_position is drawn twice, in People & Places and on the map.
+// Match only full-texture square quads in the game's player tint. Keep the
+// alpha, rotation, pulse, and the separate locator and direction assets.
+struct MapVertex { float x,y; uint32_t color; float u,v,gain; };
+static_assert(sizeof(MapVertex)==24);
+inline void TintArrows(MapVertex* vertices, size_t count, uint32_t tint) {
+    for (size_t i=0; i+3<count; ++i) {
+        auto* q=vertices+i;
+        if ((q[0].color & 0xffffffu)!=0x415effu || q[0].u!=0 || q[0].v!=0 ||
+            q[1].color!=q[0].color || q[2].color!=q[0].color || q[3].color!=q[0].color ||
+            q[2].u!=1 || q[2].v!=1) continue;
+        const float ax=q[1].x-q[0].x, ay=q[1].y-q[0].y;
+        const float bx=q[3].x-q[0].x, by=q[3].y-q[0].y;
+        const float side=ax*ax+ay*ay;
+        if (!(side>=25*25 && side<=90*90 && std::abs(side-bx*bx-by*by)<1 &&
+              std::abs(ax*bx+ay*by)<1)) continue;
+        for (int j=0;j<4;++j) q[j].color=(q[j].color&0xff000000u)|(tint&0xffffffu);
+        i+=3;
+    }
 }
 
 class Roster {

@@ -340,9 +340,20 @@ void UpdateManualBosses(uint8_t* client) {
     }
     if (name.empty() || name == g_bossCharacter) return;
     g_bossCharacter = name;
+    // A previous character's badge undo must never write to this character.
+    for (auto* history : {&g_markUndo, &g_markRedo})
+        std::erase_if(*history, [](const MarkStep& s) { return s.kind == 6; });
     async_io::Flush(); // the writer's queue on disk before reading
     const std::string path = greeneye::SavePath("defeated_bosses.ini");
     const std::string section = "Character_" + name;
+    g_equipmentMarks.overrides.clear();
+    const auto loadEquipment = [&](const EquipmentItem& gear) {
+        const auto key = "Equipment_" + std::to_string(gear.item);
+        const auto value = GetPrivateProfileIntA(section.c_str(), key.c_str(), 2, path.c_str());
+        if (value <= 1) g_equipmentMarks.overrides[gear.item] = static_cast<int>(value);
+    };
+    for (const auto& gear : kEquipmentItems) loadEquipment(gear);
+    for (const auto& gear : kBuildingBlocks) loadEquipment(gear);
     bool legacy = false;
     auto load = [&](const char* key, const char* legacyKey, bool (*isKind)(size_t), std::unordered_set<uint16_t>& set) {
         set.clear();
@@ -429,6 +440,8 @@ bool KnowledgeDone(size_t d) {
         return g_chestLootStates[clam].everLooted || g_chestLootStates[clam].looted;
     if (IsUniqueSpot(d)) {
         const size_t i = d - kKnowledgeFirstDeposit;
+        const int manual = g_equipmentMarks.resolve(kKnowledgeSpots[i].knowledge, -1);
+        if (manual >= 0) return manual == 1;
         if (g_uniqueNotFound.count(static_cast<uint16_t>(i))) return false;
         if (KnowledgeDoneInGame(d)) return true;
         const uint16_t chest = kKnowledgeChest[i];
@@ -890,6 +903,49 @@ bool ToggleManualBossNear(float wx, float wz, float maxRadiusMeters, float shift
     return true;
 }
 
+// The journal owns the badge. A manual mark affects only the map, never the
+// journal, chest respawn timer or another player's loot.
+int EquipmentJournal(uint8_t* client, const EquipmentItem& gear) {
+    // Multiple rumors can lead to one item. Check them before filtering so a
+    // second rumor cannot bring a collected item back in Hide mode.
+    int found = LoreRumorFound(client, gear.marker);
+    const auto checkAliases = [&](const auto& entries) {
+        for (const auto& other : entries)
+            if (other.item == gear.item && other.marker != gear.marker)
+                found = std::max(found, LoreRumorFound(client, other.marker));
+    };
+    if (found != 1) {
+        if (gear.blockSource) checkAliases(kBuildingBlocks);
+        else checkAliases(kEquipmentItems);
+    }
+    return found;
+}
+
+int EquipmentFound(uint8_t* client, const EquipmentItem& gear) {
+    return g_equipmentMarks.resolve(gear.item, EquipmentJournal(client, gear));
+}
+
+bool ToggleEquipment(uint32_t marker) {
+    const auto* gear = EquipmentFor(marker);
+    auto* client = GetUiClient();
+    if (!gear || !client || g_bossCharacter.empty()) return false;
+    const int found = g_equipmentMarks.toggle(gear->item, EquipmentJournal(client, *gear));
+    const auto section = "Character_" + g_bossCharacter;
+    const auto key = "Equipment_" + std::to_string(gear->item);
+    async_io::IniWrite(section.c_str(), key.c_str(),
+                       g_equipmentMarks.overrides.count(gear->item) ? (found ? "1" : "0") : nullptr,
+                       greeneye::SavePath("defeated_bosses.ini"));
+    AnnounceMark(gear->name, 0, found != 0);
+    g_chestLootDirty = true;
+    return true;
+}
+
+bool MarkEquipment(uint32_t marker) {
+    if (!ToggleEquipment(marker)) return false;
+    NoteMarkStep(6, 0, 0, 0, 0, 0, true, marker);
+    return true;
+}
+
 // Ctrl + left click near (wx, wz): marks the nearest shown unique item found, or clears the mark. One in a tracked chest
 // follows the chest, so the click marks that chest looted (or not), even with the chest rows off.
 bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shiftMeters) {
@@ -908,6 +964,12 @@ bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shif
         }
     }
     if (bestSpot == kKnowledgeSpotCount) return false;
+    // The same item may also have a regular Unique Weapons / Equipment pin.
+    const auto item = kKnowledgeSpots[bestSpot].knowledge;
+    if (g_equipmentMarks.overrides.count(item)) {
+        for (const auto& gear : kEquipmentItems)
+            if (gear.item == item) return ToggleEquipment(gear.marker);
+    }
     const uint16_t chest = kKnowledgeChest[bestSpot];
     if (chest < kTotalChestCount) {
         ChestLootState& st = g_chestLootStates[chest];

@@ -2,10 +2,31 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace map_qol {
+// Item IDs survive marker rebuilds and alternate rumor locations. -1 means unknown.
+struct EquipmentMarks {
+    std::map<uint32_t, int> overrides;
+    int resolve(uint32_t item, int journal) const {
+        const auto it = overrides.find(item);
+        return it == overrides.end() ? journal : it->second;
+    }
+    int toggle(uint32_t item, int journal) {
+        const int next = resolve(item, journal) == 1 ? 0 : 1;
+        if (next == (journal == 1)) overrides.erase(item);
+        else overrides[item] = next;
+        return next;
+    }
+    static bool visible(int found, int mode) { return found != 1 || mode == 1; }
+    static float opacity(int found, int delta) {
+        return (found == 1 ? 0.6f : 1.f) * (delta ? 0.78f : 1.f);
+    }
+};
+
 struct MinimapScale { float x, y; };
 
 inline MinimapScale ViewScale(float width, float height, float radius, bool dungeon, bool rotating) {
@@ -64,6 +85,13 @@ inline std::string Countdown(double seconds) {
     char buf[24];
     std::snprintf(buf, sizeof(buf), "%d:%02d", t / 60, t % 60);
     return buf;
+}
+
+// Fixed screen span. Only the measurement changes during a zoom animation.
+inline float ScaleMeters(float pixelsPerMeter, float width) {
+    if (!(pixelsPerMeter > 0 && width > 0)) return 0;
+    const float meters = width / pixelsPerMeter;
+    return std::isfinite(meters) ? meters : 0.f;
 }
 
 inline std::string Distance(float meters) {

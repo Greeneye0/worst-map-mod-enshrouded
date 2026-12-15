@@ -52,7 +52,7 @@ float GameHour(uint8_t* client) {
     return static_cast<float>(static_cast<double>(ns % kDay) / 3.6e12);
 }
 
-// The build zone the player stands in, from the game's base registry (one 0x130 byte entry a Flame Altar, its box at
+// The build zone the player stands in, from the game's base registry (0x130 bytes per zone, possibly merged, box at
 // +0xf0 / +0x100: a 160 m base came out as 80 m from CollectActiveBuildZones, whose fixed registry offset is stale on
 // this build, so it fell back to 40 m round the altar's marker). The registry's place in the client world is looked for
 // once: the pointer whose entries are sane boxes, one of them round the player.
@@ -61,43 +61,32 @@ bool Peek(const void* p, T& out) {
     SIZE_T n = 0;
     return p && ReadProcessMemory(GetCurrentProcess(), p, &out, sizeof(out), &n) && n == sizeof(out);
 }
-// One registry entry's box, and whether it looks like a base: 20..400 m across, inside the world. The height is not
-// looked at (aerospace's base, 2026-12-13, was never found while 9 bases here all passed; one odd entry, the height being
-// the likeliest, made the whole registry count as "not the registry").
-bool EntryBox(const uint8_t* reg, uint32_t i, float (&lo)[3], float (&hi)[3]) {
-    return Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0xf0, lo) && Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0x100, hi);
-}
-bool SaneBox(const float (&lo)[3], const float (&hi)[3]) {
-    const float sx = hi[0] - lo[0], sz = hi[2] - lo[2];
-    return std::isfinite(sx) && std::isfinite(sz) && sx >= 20.0f && sx <= 400.0f && sz >= 20.0f && sz <= 400.0f &&
-           lo[0] > -100.0f && hi[0] < 20000.0f && lo[2] > -100.0f && hi[2] < 20000.0f;
-}
-// The player's zone in this registry. An odd entry is passed over rather than failing the lot, as long as most entries
-// are sane (a stray pointer met while looking for the registry is not).
-bool ZoneIn(const uint8_t* reg, float px, float pz, BuildZoneBox& out) {
-    uint32_t count = 0;
-    if (!Peek(reg + 0x24, count) || count == 0 || count > 64) return false;
-    bool found = false;
-    uint32_t sane = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        float lo[3], hi[3];
-        if (!EntryBox(reg, i, lo, hi)) return false;
-        if (!SaneBox(lo, hi)) continue;
-        ++sane;
-        if (!found && px >= lo[0] && px < hi[0] && pz >= lo[2] && pz < hi[2]) out = BuildZoneBox{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]}, found = true;
+const std::vector<std::pair<int32_t,int32_t>>& PhotoAltars(uint8_t* client) {
+    static std::vector<std::pair<int32_t,int32_t>> markers;
+    static uint8_t* lastWorld = nullptr;
+    static ULONGLONG next = 0;
+    const auto now = GetTickCount64();
+    auto* world = GetClientWorld(client);
+    if (world != lastWorld || now >= next) {
+        CollectAltarPositions(client, markers);
+        lastWorld = world;
+        next = now + 1000;
     }
-    return found && sane * 2 >= count;
+    return markers;
 }
+#include "base_photo_zones.inl"
 uint8_t* s_world = nullptr; // the client world the registry was found in, and where
 int s_offset = 0;
 bool PlayerZone(uint8_t* client, float px, float pz, BuildZoneBox& out) {
     uint8_t* world = GetClientWorld(client);
     if (!world) return false;
     uint8_t* reg = nullptr;
-    if (s_world == world && s_offset && Peek(world + s_offset, reg) && ZoneIn(reg, px, pz, out)) return true;
+    if (s_world == world && s_offset && Peek(world + s_offset, reg) && ZoneIn(client, reg, true, px, pz, out)) return true;
+    const int shift = ClientWorldShift(client, world);
     for (int offset = 0x3000; offset < 0x5000; offset += 8) {
         if (!Peek(world + offset, reg) || reinterpret_cast<uintptr_t>(reg) < 0x10000 || (reinterpret_cast<uintptr_t>(reg) & 7)) continue;
-        if (!ZoneIn(reg, px, pz, out)) continue;
+        const bool known = offset == 0x3f18 || (shift != kNoShift && offset == 0x3f18 + shift);
+        if (!ZoneIn(client, reg, known, px, pz, out)) continue;
         if (g_log && (s_world != world || s_offset != offset)) g_log("Base photo: the base registry is at client world +0x%x; the zone here is %.0f x %.0f m", offset, out.maxX - out.minX, out.maxZ - out.minZ);
         s_world = world, s_offset = offset;
         return true;
@@ -109,15 +98,7 @@ bool PlayerZone(uint8_t* client, float px, float pz, BuildZoneBox& out) {
 bool AllZones(uint8_t* client, std::vector<BuildZoneBox>& out) {
     uint8_t* world = GetClientWorld(client), *reg = nullptr;
     if (!world || world != s_world || !s_offset || !Peek(world + s_offset, reg) || reinterpret_cast<uintptr_t>(reg) < 0x10000) return false;
-    uint32_t count = 0;
-    if (!Peek(reg + 0x24, count) || count > 64) return false;
-    for (uint32_t i = 0; i < count; ++i) {
-        float lo[3], hi[3];
-        if (!EntryBox(reg, i, lo, hi)) return false;
-        if (!SaneBox(lo, hi)) continue; // (an odd entry: never photographed, so it has no photo to keep)
-        out.push_back(BuildZoneBox{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
-    }
-    return true;
+    return VisitZones(client, reg, true, [&](const BuildZoneBox& z) { out.push_back(z); });
 }
 
 // A base that is gone (its Flame Altar removed), or whose area changed (the altar upgraded): its photo goes, and the map

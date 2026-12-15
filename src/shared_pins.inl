@@ -302,16 +302,21 @@ uint64_t Digest() {
     return d;
 }
 // Another player is in this world (the game's player list, UI client +0x467890: 0x240 a player, id first)
-bool OthersHere(uint8_t* client) {
+bool UpdateColors(uint8_t* client) {
     __try {
         const uint8_t* players = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
         const uint64_t count = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
         const uint32_t self = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
         if (!players || count > 64) return false;
+        uint64_t present = 0;
+        bool others = false;
         for (uint64_t i = 0; i < count; ++i) {
             const uint32_t id = *reinterpret_cast<const uint32_t*>(players + i * 0x240);
-            if (id && id != self) return true;
+            if (id && id <= 64) present |= 1ull << (id-1);
+            if (id && id != self) others = true;
         }
+        minimap_players::ResolveColors(present);
+        return others;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return false;
@@ -446,6 +451,8 @@ void ResetWorld() {
 void Update(uint8_t* client, const std::string& world) {
     uint8_t* gameClient = GameClientOf(client);
     if (world != g_world) {
+        minimap_players::localId=0;
+        minimap_players::ResolveColors(0);
         if (world.empty()) {
             ResetWorld();
         } else {
@@ -477,7 +484,7 @@ void Update(uint8_t* client, const std::string& world) {
         lines.swap(g_inbox);
     }
     if (g_world.empty()) return; // (the hooks' events of the main menu and loading: dropped)
-    g_localId = LocalId(client);
+    minimap_players::localId = g_localId = LocalId(client);
     for (LocalEvent& e : events) {
         e.pin.alive = e.added;
         // the player's own change is newer than any known one, whatever the clocks say (another player's running
@@ -490,11 +497,14 @@ void Update(uint8_t* client, const std::string& world) {
                              e.pin.z, e.pin.type);
         }
     }
+    static int lastColor = -1;
+    bool sendColor = g_helloSent && lastColor != minimap_players::playerColor;
     const auto hello = [&] {
+        lastColor = minimap_players::playerColor;
         g_helloSent = true;
         char line[48];
-        std::snprintf(line, sizeof(line), "%sH %016llx", Head().c_str(),
-                      static_cast<unsigned long long>(g_enabled ? Digest() : 0));
+        std::snprintf(line, sizeof(line), "%sH %016llx %d", Head().c_str(),
+                      static_cast<unsigned long long>(g_enabled ? Digest() : 0), lastColor);
         g_outbox.push_front(line);
     };
     for (const std::string& l : lines) {
@@ -505,11 +515,21 @@ void Update(uint8_t* client, const std::string& world) {
         if (from == g_localId) continue; // our own, relayed back
         s += used;
         g_peerHeard = true;
+        if (s[0] == 'C') {
+            unsigned slot=0;
+            if (from && from<=64 && sscanf_s(s+1,"%u",&slot)==1 && slot<=16)
+                minimap_players::preferred[from]=static_cast<uint8_t>(slot);
+            continue;
+        }
         if (s[0] == 'H') {
             // a player with the mod came in: what this player knows (the removals too) when theirs differs, and this
             // player's own hello if it said none yet (so theirs comes back the same way)
             unsigned long long theirs = 0;
-            sscanf_s(s + 1, "%llx", &theirs);
+            unsigned slot=0;
+            if (sscanf_s(s+1,"%llx %u",&theirs,&slot)==2 && from && from<=64 && slot<=16) {
+                minimap_players::preferred[from]=static_cast<uint8_t>(slot);
+                if (g_helloSent) sendColor=true;
+            }
             const bool differ = g_enabled && !g_pins.empty() && theirs != Digest();
             if (differ)
                 for (const Pin& p : g_pins) Queue(p);
@@ -524,7 +544,12 @@ void Update(uint8_t* client, const std::string& world) {
     }
     // one hello a world, once another player is in it (3 s after the world is known: alone, nobody to tell)
     const uint64_t now = GetTickCount64();
-    if (!g_helloSent && g_sendCommand && now - g_worldSinceTick > 3000 && OthersHere(client)) hello();
+    const bool others = UpdateColors(client);
+    if (!g_helloSent && g_sendCommand && now - g_worldSinceTick > 3000 && others) hello();
+    if (sendColor && g_sendCommand && others && g_peerHeard && g_localId) {
+        lastColor = minimap_players::playerColor;
+        g_outbox.push_front(Head()+"C "+std::to_string(lastColor));
+    }
     // one line every 120 ms (a burst of chat could be cut by the server)
     if (!g_outbox.empty() && now - g_lastSendTick >= 120) {
         g_lastSendTick = now;

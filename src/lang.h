@@ -38,9 +38,12 @@ enum class Str : int {
     PresetRenameHint, PlaceDone, DungeonMaps, CantMark, MapDesk, NearbyCreatures, SecMap, SecMinimap, SecLook, SecFilters, HideOnWorldMap, ExactMatch, ExactHiddenFmt, NearbyCreaturesTip, Ok, DontShowAgain, NearbyCreaturesTrackedFmt, SpreadPins, HoverPanels, MinimapOpacity, CameraUp, ChestsOnWorldMap, FogReveal,
     SharedPins, ChestsOnDungeonMaps, Teleporter, ResetView, RegionDungeonFmt,
     LiveView, LiveHintMouse, LiveBackToYou, LiveSeeInside, LiveFocus, SetWaypoint, ClearWaypoint, SendPing,
-    PlayerArrow, ArrowCharacter, ArrowCamera, LevelNumbers,
+    PlayerArrow, ArrowCharacter, ArrowCamera, LevelNumbers, DottedBorders,
     HdMap, HdMapGet, OpenPage, MapShroud,
     QSolo, QNearest, QRecent, QRefill, QDisabled, QProtected, QNearby, QReady,
+    HiddenBadge, ShowChestsHint, MixedBadge,
+    MinimapDistances, DistanceSize, DistanceTextOpacity, DistanceBackground,
+    WorldScaleBar, MiniScaleBar, PlayerColor, AutoColor,
     Count
 };
 

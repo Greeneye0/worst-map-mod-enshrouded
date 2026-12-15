@@ -1,0 +1,12 @@
+- Optional Kiln bundle adds map controls to Kiln Settings and Keys. Pause and resume with Map Enabled.
+- World Map > Level Areas > Dotted Borders offers small dots instead of solid borders.
+- Fixed missing HD base photos in oversized merged build zones. Open the map near each altar to capture its surroundings.
+- Shift + middle-click on the map to ping a spot. Pings use the game's diamond in the sender's assigned color. When you pan away, a gold pointer at the edge points back to the ping. Ping beams fade behind players and motes shrink with distance.
+- Hold Shift + middle mouse during gameplay to aim, then release or left-click to ping. You can move and jump while aiming. Cyan indicates an object hit. Gold means your ping will follow a nearby creature locally. Other players see the original spot.
+- Map pings with no height now use terrain elevation. Obstructed sections of the beam fade, including at long range.
+- Choose a preferred player color for arrows and pings in TWMM or Kiln. Red is the default. Conflicts use a temporary alternate color.
+- When you pan away, the player marker gains a directional ring at the map edge.
+- Added separate fixed-width, zoom-aware scale bars for the world map and minimap. Both start off.
+- Minimap distances for off-screen quests and waypoints are now off by default. Enable Show distances in Minimap settings to adjust size, text opacity and background opacity.
+- Collected equipment and building block badges now follow Hide or Grayed Out. Ctrl-click a badge to mark or unmark it.
+- Existing HD Map 1.1.0 users can keep their add-on.

@@ -57,7 +57,7 @@ def main():
         return 1
 
     os.makedirs(MOD_DIR, exist_ok=True)
-    for name in (f"{MOD_ID}.dll", "mod.json"):
+    for name in (f"{MOD_ID}.dll", "mod.json", "ping_surface.bin"):
         shutil.copy2(os.path.join(BUILD_DIR, name), os.path.join(MOD_DIR, name))
         print(f"Copied {name} -> {MOD_DIR}")
 

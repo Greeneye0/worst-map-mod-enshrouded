@@ -23,6 +23,8 @@ if errorlevel 1 exit /b 1
 copy /y data\veins.bin bin-dev\loader\veins.bin >nul
 if errorlevel 1 exit /b 1
 copy /y data\ground.bin bin-dev\loader\ground.bin >nul
+copy /y data\ping_surface.bin bin-dev\loader\ping_surface.bin >nul
+if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 copy /y data\halls.bin bin-dev\loader\halls.bin >nul
 if errorlevel 1 exit /b 1

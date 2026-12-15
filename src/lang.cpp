@@ -513,7 +513,7 @@ const Row kTable[] = {
      "Nazwy regionów", "Названия регионов", "Назви регіонів", "Bölge adları", "地域名", "지역 이름", "区域名称", "區域名稱",
      "ชื่อภูมิภาค"},
     // DungeonSpoils: the chests in a Hollow Hall's end room (Ranger Armor Chest and the like), on the map
-    {"Dungeon Spoils", "Verliesbeute", "Butin du donjon", "Bottino del dungeon", "Botín de la mazmorra",
+    {"Dungeon Spoils Chests", "Verliesbeute", "Butin du donjon", "Bottino del dungeon", "Botín de la mazmorra",
      "Espólios da masmorra", "Łupy z lochu", "Трофеи подземелья", "Трофеї підземелля", "Zindan ganimeti", "ダンジョンの戦利品",
      "던전 전리품", "地下城战利品", "地下城戰利品", "ของรางวัลดันเจี้ยน"},
     // RangerChest / MageChest / WarriorChest: a Hollow Hall's end-room class sarcophagus (the game: Ranger Armor Chest,
@@ -831,6 +831,9 @@ const Row kTable[] = {
     {"Level Numbers", "Levelzahlen", "Numéros de niveau", "Numeri di livello", "Números de nivel", "Números de nível",
      "Numery poziomów", "Номера уровней", "Номери рівнів", "Seviye sayıları", "レベルの数字", "레벨 숫자", "等级数字",
      "等級數字", "ตัวเลขเลเวล"},
+    {"Dotted Borders", "Gepunktete Grenzen", "Frontières en pointillés", "Bordi puntinati", "Bordes punteados", "Bordas pontilhadas",
+     "Kropkowane granice", "Точечные границы", "Крапкові межі", "Noktalı sınırlar", "点線の境界", "점선 경계", "点状边界",
+     "點狀邊界", "เส้นขอบแบบจุด"},
     // HdMap: Settings > World Map: the photo-like HD map (top-down pictures of the world) on the World Map and minimap
     {"HD Map", "HD-Karte", "Carte HD", "Mappa HD", "Mapa HD", "Mapa HD", "Mapa HD", "HD-карта", "HD-карта", "HD Harita",
      "HDマップ", "HD 지도", "高清地图", "高清地圖", "แผนที่ HD"},
@@ -875,6 +878,22 @@ const Row kTable[] = {
     {"Respawn timer counts down\nwhen no players are nearby", "Respawn-Timer läuft, wenn\nkein Spieler in der Nähe ist", "Le délai de réapparition défile\nsi aucun joueur n’est proche", "Il timer di rigenerazione scorre\nse non ci sono giocatori vicini", "La cuenta atrás de reaparición\navanza sin jugadores cerca", "A contagem de reaparecimento\navança sem jogadores por perto", "Odliczanie do odnowienia trwa,\ngdy w pobliżu nie ma graczy", "Таймер возрождения идёт,\nкогда рядом нет игроков", "Таймер відновлення йде,\nколи поруч немає гравців", "Yakında oyuncu yokken\nyenilenme sayacı işler", "近くにプレイヤーがいない間\n再出現までの時間が減少", "근처에 플레이어가 없을 때\n재생성 시간이 줄어듭니다", "附近没有玩家时\n刷新倒计时才会走动", "附近沒有玩家時\n重生倒數才會進行", "นับเวลาถอยหลังเกิดใหม่\nเมื่อไม่มีผู้เล่นอยู่ใกล้"},
     // QReady
     {"Available again", "Wieder verfügbar", "De nouveau disponible", "Di nuovo disponibile", "Disponible de nuevo", "Disponível de novo", "Znów dostępne", "Снова доступно", "Знову доступно", "Yine mevcut", "再取得可能", "다시 획득 가능", "可再次获取", "可再次取得", "เก็บได้อีกครั้ง"},
+    // HiddenBadge, ShowChestsHint, MixedBadge
+    {"HIDDEN", "VERBORGEN", "MASQUÉ", "NASCOSTO", "OCULTO", "OCULTO", "UKRYTE", "СКРЫТО", "ПРИХОВАНО", "GİZLİ", "非表示", "숨김", "已隐藏", "已隱藏", "ซ่อนอยู่"},
+    {"Click to show chests on this map.", "Klicken, um Truhen auf dieser Karte anzuzeigen.", "Cliquez pour afficher les coffres sur cette carte.",
+     "Clicca per mostrare i forzieri su questa mappa.", "Haz clic para mostrar los cofres en este mapa.", "Clique para mostrar os baús neste mapa.",
+     "Kliknij, aby pokazać skrzynie na tej mapie.", "Нажмите, чтобы показать сундуки на этой карте.", "Натисніть, щоб показати скрині на цій мапі.",
+     "Bu haritadaki sandıkları göstermek için tıkla.", "クリックでこのマップの宝箱を表示します。", "클릭하여 이 지도에 상자를 표시합니다.",
+     "点击在此地图上显示宝箱。", "點擊在此地圖上顯示寶箱。", "คลิกเพื่อแสดงหีบบนแผนที่นี้"},
+    {"MIXED", "GEMISCHT", "MIXTE", "MISTO", "MIXTO", "MISTO", "MIESZANE", "ЧАСТЬ", "ЧАСТКОВО", "KARMA", "一部", "일부", "部分", "部分", "บางส่วน"},
+    {"Show distances", "Entfernungen anzeigen", "Afficher les distances", "Mostra distanze", "Mostrar distancias", "Mostrar distâncias", "Pokaż odległości", "Показать расстояния", "Показати відстані", "Mesafeleri göster", "距離を表示", "거리 표시", "显示距离", "顯示距離", "แสดงระยะทาง"},
+    {"Distance size", "Entfernungsgröße", "Taille des distances", "Dimensione distanze", "Tamaño de distancias", "Tamanho das distâncias", "Rozmiar odległości", "Размер расстояний", "Розмір відстаней", "Mesafe boyutu", "距離のサイズ", "거리 크기", "距离字号", "距離字級", "ขนาดระยะทาง"},
+    {"Distance text opacity", "Textdeckkraft (Entfernung)", "Opacité du texte de distance", "Opacità testo distanza", "Opacidad del texto de distancia", "Opacidade do texto de distância", "Krycie tekstu odległości", "Непрозрачность расстояния", "Непрозорість відстані", "Mesafe yazı opaklığı", "距離の文字の不透明度", "거리 글자 불투명도", "距离文字不透明度", "距離文字不透明度", "ความทึบของข้อความระยะทาง"},
+    {"Distance background opacity", "Hintergrunddeckkraft (Entfernung)", "Opacité du fond de distance", "Opacità sfondo distanza", "Opacidad del fondo de distancia", "Opacidade do fundo de distância", "Krycie tła odległości", "Непрозрачность фона расстояния", "Непрозорість фону відстані", "Mesafe arka plan opaklığı", "距離の背景の不透明度", "거리 배경 불투명도", "距离背景不透明度", "距離背景不透明度", "ความทึบของพื้นหลังระยะทาง"},
+    {"World map scale", "Weltkartenmaßstab", "Échelle de la carte", "Scala mappa del mondo", "Escala del mapa", "Escala do mapa", "Skala mapy świata", "Масштаб карты мира", "Масштаб карти світу", "Dünya haritası ölçeği", "世界地図の縮尺", "세계 지도 축척", "世界地图比例尺", "世界地圖比例尺", "มาตราส่วนแผนที่โลก"},
+    {"Minimap scale", "Minikartenmaßstab", "Échelle de la mini-carte", "Scala minimappa", "Escala del minimapa", "Escala do minimapa", "Skala minimapy", "Масштаб мини-карты", "Масштаб мінікарти", "Mini harita ölçeği", "ミニマップの縮尺", "미니맵 축척", "小地图比例尺", "小地圖比例尺", "มาตราส่วนแผนที่ย่อ"},
+    {"Preferred player color", "Bevorzugte Spielerfarbe", "Couleur préférée du joueur", "Colore preferito del giocatore", "Color preferido del jugador", "Cor preferida do jogador", "Preferowany kolor gracza", "Предпочитаемый цвет игрока", "Бажаний колір гравця", "Tercih edilen oyuncu rengi", "希望するプレイヤーの色", "선호 플레이어 색상", "首选玩家颜色", "偏好的玩家顏色", "สีผู้เล่นที่ต้องการ"},
+    {"Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Авто", "Авто", "Oto", "自動", "자동", "自动", "自動", "อัตโนมัติ"},
 };
 // clang-format on
 

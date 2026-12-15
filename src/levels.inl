@@ -1,3 +1,4 @@
+#include "level_dots.inl"
 // Settings > Advanced > Level Areas: the World Map shows the areas of the enemies' levels (levels.h, from the levels
 // the game gives its placed objects), each in a colour from green (low) through orange and red to purple and blue
 // (high), with dark borders and its level in a box. Drawn over the map (it took the place of Region Colors).
@@ -241,7 +242,7 @@ void DrawLevelBordersOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapS
     {
         const float l = rootRect[0], tp = rootRect[1];
         const float r = l + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f), b = tp + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
-        if (DrawLevelBorderLines(widgetRaw, l, tp, r, b, zoom, originX, originY, mapWorldH)) return;
+        if (!g_dottedBorders && DrawLevelBorderLines(widgetRaw, l, tp, r, b, zoom, originX, originY, mapWorldH)) return;
     }
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
@@ -257,40 +258,41 @@ void DrawLevelBordersOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapS
         return !(std::max(ax, bx) < left - 8.0f || std::min(ax, bx) > right + 8.0f || std::max(ay, by) < top + 114.0f ||
                  std::min(ay, by) > bottom + 8.0f);
     };
-    // Every border on screen gets its beads: 7 px apart, wider when that would run over the budget
-    float shownLength = 0.0f;
-    for (size_t o = 0; o < kLevelOutlineCount; ++o) {
-        const LevelOutline& line = kLevelOutlines[o];
-        for (uint32_t p = line.first; p + 1 < line.first + line.count; ++p) {
-            float ax, ay, bx, by;
-            if (segment(p, ax, ay, bx, by)) shownLength += std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+    // Mesh dots have no 900-sprite cutoff. Flush before either 16-bit buffer fills.
+    bool mesh = ui_mesh::Ready();
+    smooth_highlight::Batch dots;
+    bool retry = false;
+    auto flush = [&] {
+        if (!dots.indices.empty() && !ui_mesh::Draw(widgetRaw, dots)) retry = true;
+        dots.vertices.clear();
+        dots.indices.clear();
+    };
+    auto draw = [&](float x, float y) {
+        if (x < left || x > right || y < top + 114.0f || y > bottom) return;
+        const float shown = LevelAreaShown((x - originX) / zoom, mapWorldH - (y - originY) / zoom);
+        if (shown <= 0.0f) return;
+        if (mesh && dots.indices.size() + 18 > 48000) flush();
+        if (retry) return;
+        if (!mesh) {
+            DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x - kBead/2, y - kBead/2, kBead, kBead,
+                             0xff202020u, 0.75f * shown);
+            return;
         }
+        constexpr float r = kBead / 2, d = r * 0.707107f;
+        constexpr float ring[][2] = {{r,0},{d,d},{0,r},{-d,d},{-r,0},{-d,-d},{0,-r},{d,-d}};
+        const auto base = static_cast<uint16_t>(dots.vertices.size());
+        for (auto& v : ring)
+            dots.vertices.push_back({x + v[0], y + v[1], smooth_highlight::Alpha(0x00202020u, 0.75f * shown)});
+        for (int i = 1; i < 7; ++i)
+            for (int j : {0, i, i+1}) dots.indices.push_back(static_cast<uint16_t>(base + j));
+    };
+    DrawOutlineDots(mesh ? 0 : kMaxBeads, segment, draw);
+    flush();
+    if (retry) {
+        // A failed allocation must never leave the rest of the map blank.
+        mesh = retry = false;
+        DrawOutlineDots(kMaxBeads, segment, draw);
     }
-    const float spacing = std::max(7.0f, shownLength / kMaxBeads);
-    int beads = 0;
-    for (size_t o = 0; o < kLevelOutlineCount && beads < kMaxBeads; ++o) {
-        const LevelOutline& line = kLevelOutlines[o];
-        float carry = 0.0f;
-        for (uint32_t p = line.first; p + 1 < line.first + line.count && beads < kMaxBeads; ++p) {
-            float ax, ay, bx, by;
-            const bool onScreen = segment(p, ax, ay, bx, by);
-            const float len = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-            if (len <= 0.0f) continue;
-            if (onScreen) {
-                for (float t = spacing - carry; t <= len && beads < kMaxBeads; t += spacing) {
-                    const float x = ax + (bx - ax) * t / len, y = ay + (by - ay) * t / len;
-                    if (y < top + 114.0f) continue;
-                    const float shown = LevelAreaShown((x - originX) / zoom, mapWorldH - (y - originY) / zoom);
-                    if (shown <= 0.0f) continue;
-                    DrawAssetRectAbs(widgetRaw, kCirclePrimitive, x - kBead * 0.5f, y - kBead * 0.5f, kBead, kBead,
-                                     0xff202020u, 0.75f * shown);
-                    ++beads;
-                }
-            }
-            carry = std::fmod(carry + len, spacing);
-        }
-    }
-
 }
 
 // The levels: a dark badge per area piece, on its point deepest inside, its frame in the area's colour. Drawn after the

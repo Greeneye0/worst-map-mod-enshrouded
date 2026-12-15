@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include "map_qol.h"
+#include "ping_surface.h"
 #include "live_floor.h"
 #include <array>
 #include <deque>
@@ -51,6 +52,7 @@
 #include "map_natives.h"
 #include "ui_mesh.h" // smooth chest silhouettes (shared with Find and Quick Deposit)
 #include "player_markers.h"
+#include "ping_aim.h"
 #include "filter_notice.h"
 #include "chest_spawns.h"
 #include "chest_cursor.h"
@@ -455,6 +457,10 @@ bool g_regionFilterEnabled = false; // Settings > Advanced: the Map Key's Region
 bool g_levelAreas = false;          // Settings > Advanced: the World Map in level areas (levels.inl)
 int g_fogRevealPct = 100;          // Settings > Fog Reveal Radius, 50 to 500 % of the game's (FogRevealPct; izisot)
 int g_minimapOpacityPct = 100;     // Settings > Minimap Opacity, 20 to 100 % (MinimapOpacity; Meagermean)
+bool g_minimapDistances = false;
+bool g_worldScaleBar = false, g_miniScaleBar = false;
+int g_distanceSizePct = 80, g_distanceTextPct = 100, g_distanceBackgroundPct = 40;
+bool g_dottedBorders = false;
 bool g_levelNumbers = true;         // Level Areas' level badges; off leaves the tint and the borders alone (LevelNumbers=0)
 int g_levelTintPct = 50;            // its tint's strength, 0 to 80 % (requested by dremen); borders and badges stay
 bool g_hoverPanels = false;        // Settings: the dark panel behind hover names on the World Map (HoverPanels=1; off at first: rakeri1)
@@ -1278,7 +1284,7 @@ constexpr MarkerRowSpec kCategory3Rows[] = {
     {kGoldChestTypeHash, 0u, 3, "Gold Chest", umm_lang::Str::GoldChest},
     {kSilverChestTypeHash, 0u, 3, "Silver Chest", umm_lang::Str::SilverChest},
     {kWoodChestTypeHash, 0u, 3, "Wooden Chest", umm_lang::Str::WoodChest},
-    {kSpoilsTypeHash, 0u, 3, "Dungeon Spoils", umm_lang::Str::DungeonSpoils},
+    {kSpoilsTypeHash, 0u, 3, "Dungeon Spoils Chests", umm_lang::Str::DungeonSpoils},
     // Bosses: a resource row (ore_deposits.h), defeated ones hidden or greyed like looted chests
     {kOreTypeHashBase + static_cast<uint32_t>(kBossesFirst), 0u, 3, kOreLabels[kBossesFirst], umm_lang::Str::CatWorld},
     // Unique Weapons and Unique Equipment: resource rows (ore_deposits.h), each item at the chest or place it is in,
@@ -1421,6 +1427,8 @@ volatile LONG g_mapKeyWheelDelta = 0;
 volatile bool g_mapKeyWheelCapture = false;
 volatile uint64_t g_mapKeyLastFrameTick = 0;
 namespace halls { bool MapActive(); bool HoveredBeacon(double* xyz); const char* HoveredBeaconName(); bool HoveredSpotKeepOff(); } // halls.inl
+std::atomic<uint64_t> g_aimClickUntil{0};
+std::atomic<bool> g_aimClick{false};
 volatile uint64_t g_playingKeysTick = 0; // the last frame of play (no menu, no map) the preset keys were read in
 volatile uint64_t g_vanillaMapKeysTick = 0; // the game's own World Map up: OpenSettings's keys kept from it too
 
@@ -1556,6 +1564,16 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
 #endif
     if (code == HC_ACTION && wParam == PM_REMOVE && lParam) {
         auto* msg = reinterpret_cast<MSG*>(lParam);
+        if (GetTickCount64()<g_aimClickUntil.load(std::memory_order_relaxed)) {
+            bool confirm=msg->message==WM_LBUTTONDOWN || msg->message==WM_LBUTTONDBLCLK;
+            if (msg->message==WM_INPUT) {
+                RAWINPUT ri{};
+                UINT size=sizeof(ri);
+                confirm=GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam),RID_INPUT,&ri,&size,sizeof(RAWINPUTHEADER))!=UINT(-1)
+                    && ri.header.dwType==RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN);
+            }
+            if (confirm) { g_aimClick=true; msg->message=WM_NULL; }
+        }
         if (g_spinTurning && GetTickCount64() - g_mapKeyLastFrameTick < 250 && msg->message == WM_SETCURSOR) {
             SetCursor(nullptr); // (on the window's own thread)
             msg->message = WM_NULL;
@@ -1911,6 +1929,9 @@ void UpdateKeySearchMatch() {
         if (grp.category == 4) g_keySearchMatch.cat[c] = title || has("custom pin");
         for (size_t r = 0; r < grp.rowCount; ++r) {
             bool m = title || has(RowText(grp.rows[r])) || has(grp.rows[r].label);
+            // Dungeon Spoils are end-room chests, with their own filter even outside a dungeon.
+            if (!m && grp.rows[r].typeHash == kSpoilsTypeHash)
+                m = has("dungeon chests") || has(umm_lang::T(umm_lang::Str::PresetChests));
             if (!m) {
                 const MarkerRowSpec& row = grp.rows[r];
                 for (const auto& [hash, name] : g_keySearchPlaces) {
@@ -2038,8 +2059,8 @@ uint16_t g_panelToggleHid = 0x2b;
 // MinimapMouse is held with the mouse (requested by izisot). Read again when the file changes.
 namespace inp = greeneye::input;
 struct MapKeys {
-    inp::Binding panelToggle, glow, minimapMouse, findOpen, mapZoomIn, mapZoomOut, miniZoomIn, miniZoomOut, undo, redo,
-        hallRecenter, modOff, chestClick, hideRowClick, regionClick, copyPosition, padMapKey, padBack, padClick, padUp,
+    inp::Binding panelToggle, glow, aimPing, minimapMouse, findOpen, mapZoomIn, mapZoomOut, miniZoomIn, miniZoomOut, undo, redo,
+        hallRecenter, modOff, chestClick, hideRowClick, savePresetClick, regionClick, copyPosition, padMapKey, padBack, padClick, padUp,
         padMarkChest, padHideRow,
         padDown, padLeft, padRight, findClose, findConfirm, findNext, findPrevious, findUp, findDown, findPageUp,
         findPageDown, findFilters, findExact, openSettings, toggleMinimap, interact, floorUp, floorDown, dungeonToggle, preset1, preset2, preset3, preset4, preset5,
@@ -2057,6 +2078,7 @@ struct MapKeys {
 struct MapKeySetting { const char* name; const char* defaultText; inp::Binding MapKeys::* field; };
 constexpr MapKeySetting kMapKeySettings[] = {
     {"PanelToggle", "Tab", &MapKeys::panelToggle},
+    {"AimPing", "Shift+Mouse3", &MapKeys::aimPing},
     {"Glow", "G, Pad:LB+A", &MapKeys::glow},
     {"MinimapMouse", "Shift+Alt", &MapKeys::minimapMouse},
     {"FindOnMap", "Shift+F, Pad:LS+X", &MapKeys::findOpen},
@@ -2070,6 +2092,7 @@ constexpr MapKeySetting kMapKeySettings[] = {
     {"ModOnOff", "Ctrl+Shift+F12", &MapKeys::modOff},
     {"ChestClick", "Ctrl", &MapKeys::chestClick},
     {"HideRowClick", "Alt", &MapKeys::hideRowClick},
+    {"SavePresetClick", "Ctrl", &MapKeys::savePresetClick},
     {"RegionOnlyClick", "Ctrl", &MapKeys::regionClick},
     {"CopyPosition", "Mouse3", &MapKeys::copyPosition},
     {"MarkChestPad", "NoKeys, Pad:RS+Up", &MapKeys::padMarkChest},
@@ -2459,7 +2482,7 @@ bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
 // (GameIconUnderCursor), else its own icon with a known height (NoteModHoverPosition). 0 when neither (a waypoint has
 // no height). Game thread only (the map's frame).
 bool ModIconHeight(double* xyz);
-bool g_equipmentHovered = false;
+uint32_t g_equipmentHovered = 0; // exact rumor marker, including displaced entrance badges
 bool ModIconKeepOff(); // a chest: land beside it
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
 namespace live_view {
@@ -3267,6 +3290,22 @@ void DrawOnOffBadgeAbs(void* parentWidgetRaw, float rightX, float absY, float ro
                  TextAlignH::Center, TextAlignV::Center, nullptr, kBadgeFontScale);
 }
 
+constexpr uint32_t kHiddenAmber = 0xff52baffu;
+float HiddenBadgeWidth(umm_lang::Str id = umm_lang::Str::HiddenBadge) {
+    const float text = umm_lang::TextWidth(umm_lang::T(id));
+    return std::max(OnOffBadgeWidth(), std::min(120.0f, text * kBadgeFontScale * 1.25f + 12.0f));
+}
+void DrawHiddenBadgeAbs(void* widget, float right, float y, float height, float width, bool hovered, umm_lang::Str id = umm_lang::Str::HiddenBadge) {
+    const char* label = umm_lang::T(id);
+    const float scale = std::min(kBadgeFontScale, (width - 8.0f) / std::max(1.0f, umm_lang::TextWidth(label) * 1.25f));
+    const float h = std::min(18.0f, height - 3.0f);
+    y += (height - h) * 0.5f;
+    DrawFramedBoxAbs(widget, right - width, y, width, h, hovered ? 0xff164875u : 0xff0c2d46u,
+                     0.98f, kHiddenAmber, 0.95f, 3.0f);
+    DrawLabelAbs(right - width, y, width, h, label, kHiddenAmber, 1.0f,
+                 TextAlignH::Center, TextAlignV::Center, nullptr, scale);
+}
+
 // The game's padlock (UiTexture "locked"), drawn left of a row's ON / OFF badge.
 constexpr uint8_t kPadlockIcon[16] = {0x22, 0x65, 0x3d, 0xf8, 0xc1, 0xd0, 0xcf, 0x4b,
                                       0x89, 0x16, 0xe7, 0x94, 0x79, 0xa0, 0x10, 0xaa};
@@ -3610,12 +3649,14 @@ FilterSnapshot g_filterLastSeen;
 // with the filters: each is a step, and undo / redo takes the latest of either kind (by seq). Marks toggle, so undoing
 // or redoing one is the same toggle again at the same spot (a place by its marker's position). Kept for the session.
 struct MarkStep {
-    int kind;            // 1 boss, 2 unique item, 3 lore note, 4 chest, 5 place
+    int kind;            // 1 boss, 2 unique item, 3 lore note, 4 chest, 5 place, 6 equipment badge
     float wx, wz;        // the click (a place: its marker)
     float r, shift, chestR;
     bool onMap;          // from the World Map (only what it draws can be marked), else the minimap
     uint64_t seq;
+    uint32_t equipmentMarker = 0;
 };
+bool ToggleEquipment(uint32_t marker);
 std::vector<MarkStep> g_markUndo, g_markRedo;
 #ifdef UMM_DEV_BRIDGE
 std::atomic<int> g_devHistoryStep{0}; // 1 undo, 2 redo, from the bridge
@@ -3630,9 +3671,9 @@ void AnnounceMarkDone(const char* name, bool on);
 const char* PlaceRowNameAt(uint8_t* client, int32_t x, int32_t z);
 
 // A mark just made: a new step, and nothing left to redo
-void NoteMarkStep(int kind, float wx, float wz, float r, float shift, float chestR, bool onMap) {
+void NoteMarkStep(int kind, float wx, float wz, float r, float shift, float chestR, bool onMap, uint32_t equipmentMarker = 0) {
     if (!kind) return;
-    g_markUndo.push_back({kind, wx, wz, r, shift, chestR, onMap, ++g_historySeq});
+    g_markUndo.push_back({kind, wx, wz, r, shift, chestR, onMap, ++g_historySeq, equipmentMarker});
     if (g_markUndo.size() > 50) g_markUndo.erase(g_markUndo.begin());
     g_markRedo.clear();
     ClearPadRedo();
@@ -3644,6 +3685,7 @@ bool ReplayMark(uint8_t* client, const MarkStep& s) {
     g_markClickOnWorldMap = s.onMap;
     bool done = false;
     switch (s.kind) {
+    case 6: done = ToggleEquipment(s.equipmentMarker); break;
     case 1: done = ToggleManualBossNear(s.wx, s.wz, s.r, s.shift); break;
     case 2: done = ToggleUniqueFoundNear(s.wx, s.wz, s.r, s.shift); break;
     case 3: done = ToggleLoreReadNear(s.wx, s.wz, s.r, s.shift, s.chestR); break;
@@ -4038,18 +4080,19 @@ int MatchingFilterPreset(uint8_t* client) {
 }
 
 bool PresetKeyGoingDown(int vk, KeyPlace place) {
-    auto heldWith = [vk](int k) { return k == vk || KeyIsDown(k); }; // the key itself is going down now
+    auto matches = [vk](const inp::Binding& b) { return inp::MatchesKeyDown(b, vk, KeyIsDown); };
     // OpenSettings (Alt+Shift+M: the game's M opened the map too, 2026-11-14): in all three places
-    if (inp::KeysHeld(g_keys.openSettings, heldWith)) return true;
+    if (matches(g_keys.openSettings)) return true;
     if (place == kKeysVanilla) return false;
     for (int p = 0; p < kPresetCount; ++p)
-        if (inp::KeysHeld(g_keys.Preset(p), heldWith) || inp::KeysHeld(g_keys.SavePreset(p), heldWith)) return true;
+        if (matches(g_keys.Preset(p)) || matches(g_keys.SavePreset(p))) return true;
     // ... and the minimap's hide key (Alt+Shift+H: the game's H opens the skills)
-    if (inp::KeysHeld(g_keys.toggleMinimap, heldWith)) return true;
+    if (matches(g_keys.toggleMinimap)) return true;
+    if (place != kKeysVanilla && matches(g_keys.aimPing)) return true;
     // ... and, on the mod's map only, the dungeon / overworld map key (Ctrl+D: the game's D would pan the map). While
     // playing it does nothing, and was kept from the game all the same: Ctrl held to dodge, D pressed, and the game
     // never saw the D (the forum's report, 2026-11-29).
-    if (place == kKeysMap && inp::KeysHeld(g_keys.dungeonToggle, heldWith)) return true;
+    if (place == kKeysMap && matches(g_keys.dungeonToggle)) return true;
     return false;
 }
 
@@ -5277,7 +5320,12 @@ namespace halls {
 bool MapActive(); // halls.inl
 }
 // Chests on the World Map, per Settings > Chests on World Map (Hide keeps them on the minimap, G G and dungeon maps)
-bool ChestsOnThisMap() { return halls::MapActive() ? !g_chestsOffDungeonMap : !g_chestsOffWorldMap; }
+bool& HideChestsSetting(bool dungeon) { return dungeon ? g_chestsOffDungeonMap : g_chestsOffWorldMap; }
+bool ChestsOnThisMap() { return !HideChestsSetting(halls::MapActive()); }
+bool HiddenChestRow(uint32_t hash, bool enabled, bool hideChests) {
+    return enabled && hideChests && (hash == kGoldChestTypeHash || hash == kSilverChestTypeHash ||
+                                    hash == kWoodChestTypeHash || hash == kSpoilsTypeHash);
+}
 
 void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
     if (!client) return;
@@ -5836,6 +5884,8 @@ struct EquipmentItem {
 #include "unique_equipment.h"
 struct EquipmentPin { const EquipmentItem* gear; int x, z, found; };
 std::vector<EquipmentPin> g_equipmentPins;
+map_qol::EquipmentMarks g_equipmentMarks;
+int EquipmentFound(uint8_t* client, const EquipmentItem& gear);
 const EquipmentItem* EquipmentFor(uint32_t id) {
     if (id) for (const auto& gear : kEquipmentItems) if (gear.marker == id) return &gear;
     if (id) for (const auto& gear : kBuildingBlocks) if (gear.marker == id) return &gear;
@@ -6086,8 +6136,11 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                 allowSubpinId = false; // retain the entrance but suppress its native rumor card
                 if (rowOn && revealedForPinMode && rumorFilterOn && GameShowsMarker(m[0x35]) && !gameRumorSwapOff) {
                     for (const auto& p : g_equipmentPins) if (p.gear->item == gear->item) return true;
+                    // Filter before counting, hit testing and replacing a chest on either map.
+                    const int found = EquipmentFound(client, *gear);
+                    if (!map_qol::EquipmentMarks::visible(found, g_lootedChestMode)) return true;
                     g_equipmentPins.push_back({gear, *reinterpret_cast<const int32_t*>(m + 0x14),
-                                              *reinterpret_cast<const int32_t*>(m + 0x24), LoreRumorFound(client, savedId08)});
+                                              *reinterpret_cast<const int32_t*>(m + 0x24), found});
                     addCountForHash(0x8ba7c122u);
                 }
                 return true;
@@ -6401,6 +6454,11 @@ struct PulsingPlace {
     float wz;
 };
 
+int RegionAt(float x, float z);
+const char* RegionName(int region);
+namespace halls { bool InCorner(float x, float z); }
+
+constexpr uint32_t kFindHollowHalls = 0x4ece72ccu;
 struct FindPlaceEntry {
     float wx;
     float wz;
@@ -7587,6 +7645,9 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
     auto processCandidate = [&](float wx, float wz, uint32_t iconHash, uint32_t filterHash,
                                 bool isFilterOn, bool isLocked, const std::string& titleIn, const char* typeLabel,
                                 bool listAlways = false, const std::string& rumorLine = std::string()) {
+        // The northwest storage area contains dungeon interiors, not overworld targets.
+        // Exclude them before counting, grouping, zooming or pulsing, even with filters off.
+        if (halls::InCorner(wx, wz) && halls::MapHides(wx, wz)) return;
         std::string title = titleIn;
         std::string titleLower = ToLowerAscii(title);
         // The type in the current language, plus its English name so English searches work in any language
@@ -7595,6 +7656,21 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
             if (umm_lang::Current() != umm_lang::Lang::English) typeLower += " | " + ToLowerAscii(english);
         }
         int tier = nearestRow ? 0 : ComputeNameMatchTier(queryLower, titleLower, typeLower);
+        // Keep the common title for the six-entrance group, but also match either word order.
+        if (!nearestRow && filterHash == kFindHollowHalls) {
+            const int region = RegionAt(wx, wz);
+            if (region >= 0) {
+                auto matchRegion = [&](const std::string& area, const std::string& hall) {
+                    for (const auto& label : {area + " " + hall, hall + " " + area}) {
+                        const int rank = ComputeNameMatchTier(queryLower, ToLowerAscii(label), {});
+                        if (rank >= 0 && (tier < 0 || rank < tier)) tier = rank;
+                    }
+                };
+                matchRegion(RegionName(region), title);
+                if (umm_lang::Current() != umm_lang::Lang::English)
+                    matchRegion(kRegionNameEnglish[region], "Hollow Halls");
+            }
+        }
         // a place's unread rumor, the line on its card ("Clothes - Revelwood: Efflorescent Hope Set" at the Sunken
         // Ancient City): found by it too, the line shown with the name (the user, 2026-11-14)
         if (!nearestRow && !rumorLine.empty()) {
@@ -7912,6 +7988,12 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
         std::string distStr = distBuf;
 
         std::string body = p.title + lockTag + filtTag;
+        if (p.filterTypeHash == kFindHollowHalls) {
+            const char* area = RegionName(RegionAt(p.wx, p.wz));
+            if (*area) body = std::string(area) + " " + body;
+            // Keep the region and visibility tag intact on longer names.
+            if (umm_lang::Columns(body) + distStr.size() > kMaxSingleLineChars) distStr.clear();
+        }
         if (p.title != p.typeLabel && !p.typeLabel.empty()) {
             body += " - " + p.typeLabel;
         }
@@ -8832,6 +8914,13 @@ void DrawUnderRing(void* widget); // the mod's icons from over the player's ring
 #include "desk.inl"
 #include "hall_pan_clamp.inl"
 #include "map_shader.inl"
+namespace live_view { void SendSpot(uint8_t*,uint8_t,float,float,float,bool); }
+bool MapPingPressed() {
+    static ping_aim::MapPress press;
+    const bool start=press.Step(inp::KeyOfHeld(g_keys.aimPing,KeyIsDown),BindingDown(g_keys.aimPing));
+    return start && M.pingsOn && g_sendCommand && kCmdPing && !g_modOff && !g_panelCurrentlyHovered &&
+        !g_keySearchFocused && !g_findDialogOpen && !g_settingsOpen && inp::GameHasFocus() && !GameTextInputActive();
+}
 #include "cursor_position.inl"
 
 const char* CursorChestTarget(double* xyz) {
@@ -8891,11 +8980,77 @@ namespace live_view { extern std::atomic<bool> g_remoteFocus; void NoteTerrainRe
 bool LocalPlayerY(uint8_t* client, float& y);
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
 namespace live_view {
+void SendSpot(uint8_t*,uint8_t,float,float,float,bool);
 bool LiveRay(uint8_t*,const float*,const float*,float*);
 extern int g_pickState;
 extern float g_pickAt[3];
 }
 #endif
+namespace live_view {
+void* TerrainFrom(void*,size_t);
+void* LiveTerrain(uint8_t*);
+}
+namespace aim_scene {
+using Next=bool(*)(void*,void*,size_t);
+Next next=nullptr;
+struct Scene {
+    std::atomic<uint8_t*> physics{nullptr};
+    std::atomic<uint64_t> seen{0};
+};
+Scene scenes[2];
+void Observe(void* ctx,void* descriptors) {
+    __try {
+        auto* world=*static_cast<uint8_t**>(ctx);
+        if (!world) return;
+        auto* reg=*reinterpret_cast<uint8_t**>(world+0x30);
+        auto* scene=*reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(descriptors)+M.playerPhysics);
+        auto* grid=live_view::TerrainFrom(reg,0x478);
+        if (!grid || !scene) return;
+        auto& slot=scenes[world[0xa1] ? 1 : 0];
+
+        slot.physics=scene;
+        slot.seen=GetTickCount64();
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+bool First(void* ctx,void* descriptors,size_t size) {
+    greeneye::Lease lease;
+    bool ok=next(ctx,descriptors,size);
+    if (lease && ok && size>=M.playerPhysics+sizeof(void*)) Observe(ctx,descriptors);
+    return ok;
+}
+void Install() {
+    const auto* host=greeneye::Host();
+    if (host && host->redirectCall && M.playerFirst && M.playerPhysics && M.objectRay)
+        next=reinterpret_cast<Next>(host->redirectCall(M.playerFirst,reinterpret_cast<void*>(&First)));
+}
+}
+// The same world collision query as Town Portal's visibility test. Only use
+// a freshly observed player collision scene while terrain is active.
+bool PingObjectSurface(uint8_t* game,const float* eye,const float* end,float* point) {
+    using PhysicsRay=void* (*)(void*,void*,const float*,uint32_t,uint32_t,uint32_t,uint8_t,void*);
+    static bool fault=false;
+    if (!M.objectRay || fault) return false;
+    __try {
+        auto* terrain=live_view::LiveTerrain(game);
+        if (!terrain) return false;
+        for (auto& slot:aim_scene::scenes) {
+            auto* scene=slot.physics.load();
+
+            if (GetTickCount64()-slot.seen.load()>500) continue;
+            if (!scene || (!*reinterpret_cast<void**>(scene+0x1a0) && !*reinterpret_cast<void**>(scene+0x118))) continue;
+            alignas(16) float ray[8]={eye[0],eye[1],eye[2],0,end[0],end[1],end[2],0};
+            alignas(16) uint8_t result[128]={0x1f};
+            const auto self=minimap_players::localId;
+            reinterpret_cast<PhysicsRay>(M.objectRay)(result,scene,ray,self,self,0x829u,0,nullptr);
+            if (result[0]!=0) continue;
+            std::memcpy(point,result+0x14,3*sizeof(float));
+            return std::isfinite(point[0]+point[1]+point[2]);
+        }
+        return false;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { fault=true; }
+    return false;
+}
+#include "aim_ping.inl"
 #include "map_pings.inl"
 #include "chest_glow.inl"
 
@@ -9165,7 +9320,7 @@ struct ModHoverIcon {
     bool keepOff = false; // a chest: land beside it (MapHoveredIcon 2), a teleport onto its spot put you inside it
 } g_modHoverIcon;
 void NoteModHoverIcon(float sx, float sy) {
-    g_equipmentHovered = false;
+    g_equipmentHovered = 0;
     g_modHoverIcon.sx = sx, g_modHoverIcon.sy = sy, g_modHoverIcon.tick = GetTickCount64(), g_modHoverIcon.hasWorld = false;
     g_modHoverIcon.hasHeight = false, g_modHoverIcon.keepOff = false;
 }
@@ -10180,11 +10335,12 @@ std::string EquipmentTitle(const EquipmentPin& p, int delta) {
     return title;
 }
 void DrawEquipmentBadge(void* w, const EquipmentPin& p, float x, float y, float r, int delta) {
-    const float a = delta ? 0.78f : 1.f;
-    DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,0xff3cc8ffu,a);
+    const float a = map_qol::EquipmentMarks::opacity(p.found, delta);
+    const bool done = p.found == 1;
+    DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,done ? 0xff8c9296u : 0xff3cc8ffu,a);
     r -= 2.f;
     DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,0xff10121bu,a);
-    DrawIconRectAbs(w,p.gear->icon,x-r,y-r,r*2,r*2,0xffffffffu,a);
+    DrawIconRectAbs(w,p.gear->icon,x-r,y-r,r*2,r*2,done ? 0xff8c9296u : 0xffffffffu,a);
     if (p.found == 1) DrawAssetRectAbs(w,kCheckmarkPrimitive,x+r-10,y+r-10,15,15,0xff80ff80u,1.f);
     if (delta) {
         const float cy = y + (delta > 0 ? -r : r);
@@ -10194,7 +10350,7 @@ void DrawEquipmentBadge(void* w, const EquipmentPin& p, float x, float y, float 
 }
 void DrawEquipmentMap(void* w, const float* rect, uint8_t* state, bool cursor, float mx, float my) {
     float zoom, ox, oy, wh;
-    g_equipmentHovered = false;
+    g_equipmentHovered = 0;
     if (g_modOff || g_liveWorldMap || !LevelMapView(state,zoom,ox,oy,wh)) return;
     const int site = halls::MapActive() ? halls::g_mapDungeon : -1;
     const float radius = site >= 0 ? 16.f : 14.f;
@@ -10225,7 +10381,7 @@ void DrawEquipmentMap(void* w, const float* rect, uint8_t* state, bool cursor, f
             NoteModHoverPosition(e.x,e.y,e.z);
             g_modHoverIcon.keepOff = true;
             g_modHoverIcon.name = EquipmentTitle(p,delta);
-            g_equipmentHovered = true;
+            g_equipmentHovered = e.marker;
             const std::string title = g_modHoverIcon.name;
             DrawMapHoverTitle(x+radius+8,y,title.c_str(),false);
         }
@@ -10481,7 +10637,7 @@ void DrawGearIconAbs(void* widgetRaw, float cx, float cy, float r, uint32_t col,
 
 const PanelLayout& CurrentPanelLayout();
 
-constexpr float kSettingsCardH = 1108.0f; // all four sections open (World Map, Minimap, Look, Filters)
+constexpr float kSettingsCardH = 1138.0f; // all four sections open (World Map, Minimap, Look, Filters)
 // The card's height as drawn last: its sections fold (the menu grew past 1000; 2026-11-16)
 float g_settingsCardH = kSettingsCardH;
 bool g_settingsSecClosed[4]{}; // World Map, Minimap, Look, Filters folded ([MinimapV2] SettingsClosed bits)
@@ -10506,9 +10662,14 @@ float SettingsCardWidth() {
     const float segW = SettingsSegWidth();
     float maxLbl = std::max({
         196.0f,
+        TextWidth(T(Str::PlayerColor)),
         TextWidth(T(Str::PinSize)),
         TextWidth(T(Str::ShowMinimap)),
         TextWidth(T(Str::MinimapOpacity)) + 14.0f, // indented under Show Minimap
+        TextWidth(T(Str::MinimapDistances)),
+        TextWidth(T(Str::DistanceSize)) + 14.0f,
+        TextWidth(T(Str::DistanceTextOpacity)) + 14.0f,
+        TextWidth(T(Str::DistanceBackground)) + 14.0f,
         TextWidth(T(Str::MinimapTerrain)),
         TextWidth(T(Str::ClockIcon)),
         TextWidth(T(Str::LootedChests)) * 1.6f, // drawn wider than the estimate; its two buttons share the row
@@ -10526,8 +10687,11 @@ float SettingsCardWidth() {
         TextWidth(T(Str::LevelAreas)),
         TextWidth(T(Str::LevelTint)) + 14.0f, // indented under Level Areas
         TextWidth(T(Str::LevelNumbers)) + 14.0f, // the same
+        TextWidth(T(Str::DottedBorders)) + 14.0f, // the same
         TextWidth(T(Str::HdMap)),
         TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
+        TextWidth(T(Str::WorldScaleBar)),
+        TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
         TextWidth(T(Str::VanillaWorldMap)),
@@ -10858,6 +11022,37 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     // Section: the World Map
     sectionBar(0, Str::SecMap);
 
+    if (SetRowShown(secOpen, T(Str::PlayerColor))) {
+        int& choice = minimap_players::playerColor;
+        const float left = sx + 12.f;
+        const float autoW = std::max(64.f, umm_lang::TextWidth(T(Str::AutoColor)) + 18.f);
+        const float pitch = std::min(25.f, (ctrlRight-left-autoW-6.f)/16);
+        const float start = ctrlRight - 16*pitch;
+        DrawLabelAbs(left, ry, ctrlRight-left, kRowH, T(Str::PlayerColor), 0xffd6e6eeu, .96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        ry += kRowH;
+        for (int i=0;i<=16;++i) {
+            const float x = i ? start+(i-1)*pitch : left;
+            const float width = i ? pitch : autoW;
+            const bool hover = isHov(x,ry,width,kRowH);
+            const uint32_t edge = choice==i ? 0xffffffffu : hover ? kGold : kButtonFrame;
+            DrawFramedBoxAbs(widgetRaw,x+1,ry+3,width-2,24,kCategoryFill,.96f,edge,choice==i || hover ? 1.f : .45f,3);
+            if (i) {
+                DrawSolidRectAbs(widgetRaw,x+4,ry+6,width-8,18,minimap_players::kJoinPalette[i-1],1.f);
+                if (choice==i) {
+                    DrawAssetRectAbs(widgetRaw,kCirclePrimitive,x+width/2-4,ry+11,8,8,0xff000000u,1.f);
+                    DrawAssetRectAbs(widgetRaw,kCirclePrimitive,x+width/2-2,ry+13,4,4,0xffffffffu,1.f);
+                }
+            } else DrawLabelAbs(x,ry,width,kRowH,T(Str::AutoColor),choice ? kText : kActiveText,1.f,TextAlignH::Center,TextAlignV::Center);
+            if (clicked && hover && choice!=i) {
+                choice=i;
+                SaveMinimapConfig();
+                changed=true;
+            }
+        }
+        ry += kRowH;
+    }
+
     // Row 1: Custom Marker Size: [-] [1.0x] [+]
     if (SetRowShown(secOpen, T(Str::PinSize))) {
         const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
@@ -11058,6 +11253,22 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    if (SetRowShown(secOpen, T(Str::WorldScaleBar))) {
+        bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::WorldScaleBar), 0xffd6e6eeu, 0.96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_worldScaleBar);
+        if (clicked && hovRow) {
+            g_worldScaleBar = !g_worldScaleBar;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Row A3a: Stacked Pins List (a card listing the pins on top of each other under the cursor) [ON / OFF]
     if (SetRowShown(secOpen, T(Str::SpreadPins))) {
         bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
@@ -11163,6 +11374,23 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    if (SetRowShown(secOpen, T(Str::DottedBorders))) {
+        const bool usable = g_levelAreas;
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 26.0f, ry, cardW - 50.0f - OnOffBadgeWidth(), kRowH, T(Str::DottedBorders),
+                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && g_dottedBorders);
+        if (clicked && hovRow) {
+            g_dottedBorders = !g_dottedBorders;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Row A3e: HD Map [ON / OFF]: the photo-like map on the World Map and the minimap (hd_world.inl); only with its
     // pictures installed (hdworld.pak)
     if (SetRowShown(secOpen, T(Str::HdMap))) {
@@ -11251,24 +11479,23 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
-    // Row 2a: Minimap Opacity, under Show Minimap: [-] [100%] [+] in steps of 10 %, 20 % at the least
-    if (SetRowShown(secOpen, T(Str::MinimapOpacity))) {
-        const bool usable = g_minimapVisible;
+    auto percentRow = [&](Str label, int& value, int low, int high, bool usable) {
+        if (!SetRowShown(secOpen, T(label))) return;
         const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
         const float plusX = ctrlRight - stepBtnW;
         const float badgeX = plusX - gap - badgeW;
         const float minusX = badgeX - gap - stepBtnW;
         const float by = ry + (kRowH - stepBtnH) * 0.5f;
-        DrawLabelAbs(sx + 26.0f, ry, minusX - (sx + 26.0f) - 10.0f, kRowH, T(Str::MinimapOpacity),
+        DrawLabelAbs(sx + 26.0f, ry, minusX - (sx + 26.0f) - 10.0f, kRowH, T(label),
                      usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
-        const bool canLess = usable && g_minimapOpacityPct > 20, canMore = usable && g_minimapOpacityPct < 100;
+        const bool canLess = usable && value > low, canMore = usable && value < high;
         const bool hovMinus = usable && isHov(minusX, by, stepBtnW, stepBtnH);
         const bool hovPlus = usable && isHov(plusX, by, stepBtnW, stepBtnH);
         DrawKeyButtonAbs(widgetRaw, minusX, by, stepBtnW, stepBtnH, hovMinus, false);
         DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f,
                      TextAlignH::Center, TextAlignV::Center);
         char pct[8];
-        std::snprintf(pct, sizeof(pct), "%d%%", g_minimapOpacityPct);
+        std::snprintf(pct, sizeof(pct), "%d%%", value);
         DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
         DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f, TextAlignH::Center,
                      TextAlignV::Center);
@@ -11276,12 +11503,49 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawLabelAbs(plusX, by, stepBtnW, stepBtnH, "+", canMore ? (hovPlus ? kActiveText : kText) : kOffText, 0.95f,
                      TextAlignH::Center, TextAlignV::Center);
         if (clicked && ((hovMinus && canLess) || (hovPlus && canMore))) {
-            g_minimapOpacityPct += hovPlus ? 10 : -10;
+            value += hovPlus ? 10 : -10;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    };
+    percentRow(Str::MinimapOpacity, g_minimapOpacityPct, 20, 100, g_minimapVisible);
+    if (SetRowShown(secOpen, T(Str::MiniScaleBar))) {
+        bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::MiniScaleBar), 0xffd6e6eeu, 0.96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_miniScaleBar);
+        if (clicked && hovRow) {
+            g_miniScaleBar = !g_miniScaleBar;
             SaveMinimapConfig();
             changed = true;
         }
         ry += kRowH;
     }
+
+    if (SetRowShown(secOpen, T(Str::MinimapDistances))) {
+        bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::MinimapDistances), 0xffd6e6eeu, 0.96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_minimapDistances);
+        if (clicked && hovRow) {
+            g_minimapDistances = !g_minimapDistances;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
+    const bool distanceControls = g_minimapVisible && g_minimapDistances;
+    percentRow(Str::DistanceSize, g_distanceSizePct, 50, 150, distanceControls);
+    percentRow(Str::DistanceTextOpacity, g_distanceTextPct, 0, 100, distanceControls);
+    percentRow(Str::DistanceBackground, g_distanceBackgroundPct, 0, 100, distanceControls);
 
     // Row 2b: Minimap Info Bar [ON / OFF], next to Show Minimap (with the minimap off it stays alone)
     if (SetRowShown(secOpen, T(Str::MinimapInfoBar))) {
@@ -12111,6 +12375,7 @@ struct PinsKeySaved {
     bool set = false;
 };
 PinsKeySaved g_pinsKey;
+static thread_local uint8_t* g_worldPlayerDrawList=nullptr;
 void RestorePinsKey() {
     PinsKeySaved& k = g_pinsKey;
     if (!k.set) return;
@@ -12155,6 +12420,23 @@ void ToggleDungeonMap() {
              halls::VaultAt(halls::g_mapPx,halls::g_mapPy,halls::g_mapPz)==halls::g_mapDungeon)
         live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon,halls::g_mapFloor)+halls::g_mapLevel);
 #endif
+}
+
+void DrawScaleBar(void* widget, float center, float bottom, float zoom, float width, float scale, float opacity = 0.48f) {
+    const float meters = map_qol::ScaleMeters(zoom, width);
+    if (!meters) return;
+    const float left = center - width * 0.5f;
+    const float box = std::max(width, 54 * scale) + 12 * scale;
+    DrawBoxAbs(widget, kRoundedBoxPrimitive, center-box/2, bottom-25*scale, box, 25*scale,
+               0xFF0A0E10u, opacity, 4*scale);
+    DrawLabelAbs(center-box/2, bottom-25*scale, box, 16*scale, map_qol::Distance(meters).c_str(),
+                 0xffffffffu, 1.f, TextAlignH::Center, TextAlignV::Center, nullptr, 0.68f*scale);
+    const float y = bottom - 5*scale;
+    DrawSolidRectAbs(widget, left, y, width, 1.5f*scale, 0xffa4dfffu, 1.f);
+    for (int i=0; i<=2; ++i) {
+        const float h = (i==1 ? 3.f : 5.f)*scale;
+        DrawSolidRectAbs(widget, left + width*i/2 - 0.75f*scale, y-h, 1.5f*scale, h+1.5f*scale, 0xffa4dfffu, 1.f);
+    }
 }
 
 void DrawMapKeyOverlay(void* mapStateVoid) {
@@ -12721,6 +13003,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         hall_pan::Update(mapState, rootRect); // the game's pan clamp: the hall's box on a dungeon map
         {
             MapPinsKey planKey(root.raw, kMapPlanKey); // (under the pins, which go to kMapPinsKey below)
+            if (UiDrawPass(root.raw)) g_worldPlayerDrawList=static_cast<uint8_t*>(g_pinsKey.drawList);
             if (halls::MapActive() && g_pinsKey.drawList && UiDrawPass(root.raw)) {
                 // The native menu starts with two full-screen backdrops,
                 // the grey nine-slice, its fill and four edge gradients.
@@ -12934,6 +13217,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawFindPinsOnMap(root.raw, rootRect, mapState); // Find's search results
         UMM_FN_LAP(PerfMapGravesPortalsFind);
         pinsKey.Restore();
+        if (g_worldScaleBar && !g_liveWorldMap) {
+            float zoom, ox, oy, worldH;
+            if (LevelMapView(mapState, zoom, ox, oy, worldH))
+                DrawScaleBar(root.raw, rootRect[0]+rootW/2, rootRect[1]+rootH-154, zoom, 160, 1.25f);
+        }
         // a quest's place pin under the cursor: the quest's name on the tooltip panel (its card blanked: HideRumorsInner)
         // Quest search circles cover other pins. A direct icon hover already
         // queued its title for this pass and owns the tooltip until we leave it.
@@ -13050,10 +13338,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             DrawChestHover(g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, g_hoveredIcon[1],
                            chest, g_hoverTitleText, true);
         }
-        g_hintStrip.active = false;
-        for (DrawExclusion& e : g_locators) e.active = false;
-        g_legendBox.active = false;
         if (!g_liveWorldMap) DrawMapCursorPosition(root.raw, rootRect, mapState, haveCursor, mx, my, false);
+        g_hintStrip.active = false;
+        g_legendBox.active = false;
         DrawFilterNotice(root.raw, rootRect);
         halls::g_mapFrameTick = GetTickCount64(); // MapDungeonBand: this copy draws the map
         g_mapFrameClient = client;
@@ -13076,14 +13363,16 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 auto* hit=map_pings::DrawMap(root.raw,[&](const auto& p,float& x,float& y) {
                     x=ox+p.x*zoom;
                     y=oy+(worldH-p.z)*zoom;
-                    return x>rootRect[0] && x<rootRect[0]+rootW && y>rootRect[1]+115 && y<rootRect[1]+rootH-150;
-                },padClick && !mapState[0xf8],mx,my);
+                    return !halls::MapHides(p.x,p.z);
+                },padClick && !mapState[0xf8],mx,my,
+                  {rootRect[0]+70,rootRect[1]+180,rootRect[0]+rootW-70,rootRect[1]+rootH-170},true);
                 if (hit) {
                     ClearMapViewClickLatch(mapState);
                     if (clicked) { hit->hidden=true; clicked=false; }
                 }
             }
         }
+        for (DrawExclusion& e : g_locators) e.active = false;
         halls::g_clickedPad = -1;
         if (!g_liveWorldMap && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
         if (!g_liveWorldMap) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
@@ -13392,7 +13681,14 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             const bool clearClickNow = !g_findDialogOpen && !panelHovered && haveCursor && ctrlDown && leftDown;
             const bool clearClickEdge = (clearClickNow && !g_worldMapChestClickWasDown) || (padMarkChest && haveCursor && !panelHovered);
             g_worldMapChestClickWasDown = clearClickNow;
-            if (clearClickEdge) {
+            if (clearClickEdge && g_equipmentHovered) {
+                // The badge can be far from the loot. Never fall through to a nearby chest or place.
+                if (MarkEquipment(g_equipmentHovered))
+                    SyncSpiresAndCountMarkers(client, mapState, allHashes, numHashes, hashCounts);
+                ClearMapViewClickLatch(mapState);
+                g_panelClickLatch = true;
+                g_findClosingFrames = std::max(g_findClosingFrames, 8);
+            } else if (clearClickEdge) {
                 if (uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8)) {
                     float zoom = *reinterpret_cast<float*>(mapView + 0x10);
                     float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
@@ -13661,7 +13957,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     const float slotW = 26.0f, gap = 4.0f;
                     const float nameX = panelX + 8.0f + kPresetCount * (slotW + gap) + 2.0f;
                     const float nameW = panelX + kPanelW - 8.0f - nameX;
-                    const bool ctrl = inp::KeysHeld(g_keys.chestClick, KeyIsDown);
+                    const bool savePreset = inp::KeysHeld(g_keys.savePresetClick, KeyIsDown);
                     auto endRename = [&](bool keep) {
                         if (g_presetRename < 0) return;
                         if (keep) {
@@ -13715,7 +14011,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                      (hov || match == p) ? 1.0f : 0.9f, TextAlignH::Center, TextAlignV::Center);
                         if (!hov || g_presetRename >= 0) continue;
                         if (clicked) {
-                            if (ctrl) StoreFilterPreset(client, p);
+                            if (savePreset) StoreFilterPreset(client, p);
                             else {
                                 ApplyFilterPreset(client, mapState, p);
                                 SyncSpiresAndCountMarkers(client, mapState, allHashes, numHashes, hashCounts);
@@ -13743,7 +14039,16 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                      shownSlot >= 0 ? (hovSlot >= 0 ? kActiveText : kGold) : kTextMuted, 0.95f,
                                      TextAlignH::Left, TextAlignV::Center, nullptr, kFilterRowFontScale);
                         if (hovSlot >= 0) {
-                            hintText = umm_lang::T(umm_lang::Str::PresetTip);
+                            shortcut = umm_lang::T(umm_lang::Str::PresetTip);
+                            const auto line = shortcut.find('\n');
+                            const auto plus = shortcut.find(" + ", line);
+                            if (line != std::string::npos && plus != std::string::npos) {
+                                if (g_keys.savePresetClick.keyCount)
+                                    shortcut.replace(line + 1, plus - line - 1, CurrentKeyText(g_keys.savePresetClick));
+                                else
+                                    shortcut.erase(line, shortcut.find('\n', plus) - line);
+                            }
+                            hintText = shortcut.c_str();
                             hintY = rowY + btnH + 5.0f;
                         }
                     }
@@ -14006,6 +14311,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 auto inView = [&](float y, float h) {
                     return y - g_mapKeyScroll >= contentTop - 0.5f && y + h - g_mapKeyScroll <= contentBottom + 0.5f;
                 };
+                const bool dungeonMapShown = halls::MapActive();
+                const bool hideChests = HideChestsSetting(dungeonMapShown);
                 const float rowRight = scrollMax > 0.0f ? 14.0f + kScrollBarRoom : 14.0f; // badges clear the scroll bar
 
                 float curY = contentTop;
@@ -14038,7 +14345,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     if (inView(curY, kCatRowH)) {
                         const float barW = kPanelW - 8.0f - (rowRight - 6.0f);
                         const bool catLocked = IsCategoryLocked(grp.category);
-                        const float catLockX = LockLeftX(panelX + kPanelW - rowRight);
+                        const bool mixed = catOn && grp.category == 3 && hideChests && AnyChestRowEnabled();
+                        const float catWidth = mixed ? HiddenBadgeWidth(umm_lang::Str::MixedBadge) : OnOffBadgeWidth();
+                        const float lockRight = panelX + kPanelW - rowRight - catWidth + OnOffBadgeWidth();
+                        const float catLockX = LockLeftX(lockRight);
                         const bool hovCatLock = isHovered(catLockX - 3.0f, py + curY, kLockSize + 6.0f, kCatRowH);
                         bool hovCatCollapse = isHovered(panelX + 8.0f, py + curY, 34.0f, kCatRowH);
                         bool hovCatToggle = !hovCatLock && isHovered(panelX + 42.0f, py + curY, barW - 34.0f, kCatRowH);
@@ -14050,13 +14360,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             catOpen ? "-" : "+", hovCatCollapse ? kActiveText : kGold, 1.0f,
                             TextAlignH::Center, TextAlignV::Center);
                         DrawLabelAbs(panelX + 36.0f, py + curY,
-                            kPanelW - 50.0f - rowRight - OnOffBadgeWidth() - LockSlotWidth(), kCatRowH,
+                            kPanelW - 50.0f - rowRight - catWidth - LockSlotWidth(), kCatRowH,
                             umm_lang::T(grp.title), catOn ? kTitle : 0xff948c88u, 1.0f,
                             TextAlignH::Left, TextAlignV::Center, nullptr, kCategoryTitleFontScale);
 
-                        DrawFilterLockAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kCatRowH, catLocked, false,
+                        DrawFilterLockAbs(anchor.raw, lockRight, py + curY, kCatRowH, catLocked, false,
                             hovCat, hovCatLock);
-                        DrawOnOffBadgeAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kCatRowH, catOn);
+                        if (mixed) DrawHiddenBadgeAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY,
+                            kCatRowH, catWidth, hovCatToggle, umm_lang::Str::MixedBadge);
+                        else DrawOnOffBadgeAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kCatRowH, catOn);
 
                         if (hovCatLock) {
                             hintText = umm_lang::T(umm_lang::Str::LockExempt);
@@ -14165,7 +14477,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             }
                             const bool rowLocked = IsRowLocked(rowSpec.typeHash);
                             const bool rowCatLocked = IsCategoryLocked(grp.category);
-                            const float rowLockX = LockLeftX(panelX + kPanelW - rowRight);
+                            const bool hidden = HiddenChestRow(rowSpec.typeHash, rowOn, hideChests);
+                            const float badgeRight = panelX + kPanelW - rowRight;
+                            const float badgeWidth = hidden ? HiddenBadgeWidth() : OnOffBadgeWidth();
+                            const float rowLockX = badgeRight - badgeWidth - kLockGap - kLockSize;
+                            const bool hoverHidden = hidden && hovRow &&
+                                isHovered(badgeRight - badgeWidth, py + curY, badgeWidth, kItemRowH);
                             const bool hovRowLock = hovRow && isHovered(rowLockX - 3.0f, py + curY, kLockSize + 6.0f, kItemRowH);
 
                             if (hovRow) {
@@ -14180,10 +14497,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             const float dotCx = panelX + 18.5f, dotCy = py + curY + kItemRowH * 0.5f;
                             if (rowOn) {
                                 DrawAssetRectAbs(anchor.raw, kSoftGlowPrimitive, dotCx - 7.0f, dotCy - 7.0f, 14.0f, 14.0f,
-                                    kDotOn, 0.45f);
+                                    hidden ? kHiddenAmber : kDotOn, 0.45f);
                             }
                             DrawAssetRectAbs(anchor.raw, kCirclePrimitive, dotCx - 3.5f, dotCy - 3.5f, 7.0f, 7.0f,
-                                rowOn ? kDotOn : kDotOff, rowOn ? 0.98f : 0.8f);
+                                hidden ? kHiddenAmber : (rowOn ? kDotOn : kDotOff), rowOn ? 0.98f : 0.8f);
 
                             // Round badge behind the marker icon: dark disc in a parchment ring
                             {
@@ -14243,10 +14560,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                 rowText.c_str(), textCol, rowOn ? 0.96f : 0.75f,
                                 TextAlignH::Left, TextAlignV::Center, nullptr, rowFont);
 
-                            DrawFilterLockAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kItemRowH, rowLocked,
+                            DrawFilterLockAbs(anchor.raw, badgeRight - badgeWidth + OnOffBadgeWidth(), py + curY, kItemRowH, rowLocked,
                                 rowCatLocked, hovRow, hovRowLock);
-                            DrawOnOffBadgeAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kItemRowH, rowOn,
-                                rowOn ? 1.0f : 0.85f);
+                            if (hidden)
+                                DrawHiddenBadgeAbs(anchor.raw, badgeRight, py + curY, kItemRowH, badgeWidth, hoverHidden);
+                            else
+                                DrawOnOffBadgeAbs(anchor.raw, badgeRight, py + curY, kItemRowH, rowOn, rowOn ? 1.0f : 0.85f);
 
                             if (hovRowLock) {
                                 hintText = umm_lang::T(umm_lang::Str::LockExempt);
@@ -14254,11 +14573,22 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                 if (hintY + 36.0f > panelY + contentBottom) hintY = py + curY - 36.0f;
                             }
                             const bool pointRow = grp.category != kTreesCategory && grp.category != kGroundCategory;
-                            if (hovRow && !hovRowLock) shortcutHint(rowSpec.typeHash, py + curY + kItemRowH, pointRow);
+                            if (hoverHidden && !isolate) {
+                                using S = umm_lang::Str;
+                                shortcut = std::string(umm_lang::T(S::SettingsTitle)) + " > " +
+                                    umm_lang::T(dungeonMapShown ? S::ChestsOnDungeonMaps : S::ChestsOnWorldMap) +
+                                    " - " + umm_lang::T(S::Hide) + "\n" + umm_lang::T(S::ShowChestsHint);
+                                hintText = shortcut.c_str();
+                                hintY = py + curY + kItemRowH + 4.0f;
+                            } else if (hovRow && !hovRowLock) shortcutHint(rowSpec.typeHash, py + curY + kItemRowH, pointRow);
                             if (rightClick && pointRow && hovRow && !hovRowLock && findHere) {
                                 QuickLocate(client, mapState, rowSpec.typeHash, "");
                             } else if (clicked && hovRow && !hovRowLock && isolate) {
                                 SoloClick(client, mapState, grp.category, rowSpec.typeHash);
+                            } else if (clicked && hoverHidden) {
+                                HideChestsSetting(dungeonMapShown) = false;
+                                g_chestLootDirty = true;
+                                SaveMinimapConfig();
                             } else if (clicked && hovRowLock) {
                                 ToggleRowLock(rowSpec.typeHash);
                             } else if (clicked && hovRow) {
@@ -15479,39 +15809,8 @@ std::string GetMinimapConfigPath() {
     return greeneye::SavePath("minimap_config.ini");
 }
 
-// [Keys] from the file; writeMissing (the first read) adds the ones it lacks, so they can be found there.
-void ReadMapKeys(bool writeMissing) {
-    const std::string cfg = GetMinimapConfigPath();
-    static char section[16384];
-    section[0] = 0;
-    GetPrivateProfileSectionA("Keys", section, sizeof(section), cfg.c_str());
-    auto lookup = [&](const char* name) -> const char* {
-        const size_t len = std::strlen(name);
-        for (const char* e = section; *e; e += std::strlen(e) + 1)
-            if (_strnicmp(e, name, len) == 0 && e[len] == '=') return e + len + 1;
-        return nullptr;
-    };
-    MapKeys fresh;
-    for (const MapKeySetting& s : kMapKeySettings) {
-        const inp::Binding fallback = inp::MakeBinding(s.defaultText);
-        const char* text = lookup(s.name);
-        fresh.*s.field = fallback;
-        if (!text) {
-            if (writeMissing) WritePrivateProfileStringA("Keys", s.name, s.defaultText, cfg.c_str());
-            continue;
-        }
-        std::string why;
-        if (!inp::ParseBinding(text, fallback, fresh.*s.field, &why) && g_log)
-            g_log("Settings: [Keys] %s: '%s' is not a key or button this mod knows; using %s", s.name, why.c_str(), s.defaultText);
-    }
-    // The key that marks a chest looted: E, or as the game's Interact was set; [Chests] from before [Keys].
-    char interact[128]{};
-    if (!GetPrivateProfileStringA("Chests", "InteractKey", "", interact, sizeof(interact), cfg.c_str()) && writeMissing) {
-        WritePrivateProfileStringA("Chests", "InteractKey", "E", cfg.c_str());
-        WritePrivateProfileStringA("Chests", "RespawnMinutes", "30", cfg.c_str());
-    }
-    const inp::Binding interactFallback = inp::MakeBinding("E");
-    if (!inp::ParseBinding(interact, interactFallback, fresh.interact)) fresh.interact = interactFallback;
+// Refresh the hint bar and pad capture masks for either source of bindings.
+void ApplyMapKeys(const MapKeys& fresh) {
     g_keys = fresh;
     // The panel key's code for the map's hint bar; a key it has no code for shows no hint
     int vk = 0;
@@ -15545,6 +15844,47 @@ void ReadMapKeys(bool writeMissing) {
     g_padMapChords[4].Set(fresh.dungeonToggle);
 }
 
+
+MapKeys g_fileKeys;
+void ApplyKilnBindings(MapKeys& keys);
+
+// [Keys] from the file; writeMissing (the first read) adds the ones it lacks, so they can be found there.
+void ReadMapKeys(bool writeMissing) {
+    const std::string cfg = GetMinimapConfigPath();
+    static char section[16384];
+    section[0] = 0;
+    GetPrivateProfileSectionA("Keys", section, sizeof(section), cfg.c_str());
+    auto lookup = [&](const char* name) -> const char* {
+        const size_t len = std::strlen(name);
+        for (const char* e = section; *e; e += std::strlen(e) + 1)
+            if (_strnicmp(e, name, len) == 0 && e[len] == '=') return e + len + 1;
+        return nullptr;
+    };
+    MapKeys fresh;
+    for (const MapKeySetting& s : kMapKeySettings) {
+        const inp::Binding fallback = inp::MakeBinding(s.defaultText);
+        const char* text = lookup(s.name);
+        fresh.*s.field = fallback;
+        if (!text) {
+            if (writeMissing) WritePrivateProfileStringA("Keys", s.name, s.defaultText, cfg.c_str());
+            continue;
+        }
+        std::string why;
+        if (!inp::ParseBinding(text, fallback, fresh.*s.field, &why) && g_log)
+            g_log("Settings: [Keys] %s: '%s' is not a key or button this mod knows; using %s", s.name, why.c_str(), s.defaultText);
+    }
+    // The key that marks a chest looted: E, or as the game's Interact was set; [Chests] from before [Keys].
+    char interact[128]{};
+    if (!GetPrivateProfileStringA("Chests", "InteractKey", "", interact, sizeof(interact), cfg.c_str()) && writeMissing) {
+        WritePrivateProfileStringA("Chests", "InteractKey", "E", cfg.c_str());
+        WritePrivateProfileStringA("Chests", "RespawnMinutes", "30", cfg.c_str());
+    }
+    const inp::Binding interactFallback = inp::MakeBinding("E");
+    if (!inp::ParseBinding(interact, interactFallback, fresh.interact)) fresh.interact = interactFallback;
+    g_fileKeys = fresh;
+    ApplyKilnBindings(fresh);
+    ApplyMapKeys(fresh);
+}
 
 // The game's graphics preset is Ultra: "render": { "preset": "Ultra" } in local_settings.json
 // (Saved Games, keen games, Enshrouded; the Map Desk's large images are meant for it)
@@ -15626,9 +15966,21 @@ void LoadMinimapConfig() {
                                          GetPrivateProfileIntA("MinimapV2", "RegionColors", 0, cfg.c_str()), cfg.c_str()) != 0;
     g_fogRevealPct = std::max(50, std::min(500, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "FogRevealPct", 100, cfg.c_str())) / 50 * 50));
     g_minimapOpacityPct = std::max(20, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MinimapOpacity", 100, cfg.c_str())) / 10 * 10));
+    minimap_players::playerColor = std::clamp(static_cast<int>(GetPrivateProfileIntA("MinimapV2", "PlayerColor", minimap_players::kDefaultColor, cfg.c_str())), 0, 16);
+    g_worldScaleBar = GetPrivateProfileIntA("MinimapV2", "WorldScaleBar", 0, cfg.c_str()) != 0;
+    g_miniScaleBar = GetPrivateProfileIntA("MinimapV2", "MiniScaleBar", 0, cfg.c_str()) != 0;
+    g_minimapDistances = GetPrivateProfileIntA("MinimapV2", "ShowDistances", 0, cfg.c_str()) != 0;
+    auto readPercent = [&](const char* key, int fallback, int low, int high) {
+        int value = static_cast<int>(GetPrivateProfileIntA("MinimapV2", key, fallback, cfg.c_str()));
+        return std::clamp(value, low, high) / 10 * 10;
+    };
+    g_distanceSizePct = readPercent("DistanceSize", 80, 50, 150);
+    g_distanceTextPct = readPercent("DistanceTextOpacity", 100, 0, 100);
+    g_distanceBackgroundPct = readPercent("DistanceBackgroundOpacity", 40, 0, 100);
     g_levelTintPct = static_cast<int>(GetPrivateProfileIntA("MinimapV2", "LevelTint", 50, cfg.c_str())) / 10 * 10;
     g_levelTintPct = std::max(0, std::min(80, g_levelTintPct));
     g_levelNumbers = GetPrivateProfileIntA("MinimapV2", "LevelNumbers", 1, cfg.c_str()) != 0;
+    g_dottedBorders = GetPrivateProfileIntA("MinimapV2", "DottedBorders", 0, cfg.c_str()) != 0;
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
@@ -15909,6 +16261,7 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "RegionFilter", g_regionFilterEnabled ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelAreas", g_levelAreas ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "LevelNumbers", g_levelNumbers ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "DottedBorders", g_dottedBorders ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "HdMap", hdworld::g_on.load() ? "1" : "0", cfg.c_str());
     {
         char share[8];
@@ -15923,6 +16276,17 @@ void SaveMinimapConfig() {
         async_io::IniWrite("MinimapV2", "FogRevealPct", tint, cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_minimapOpacityPct);
         async_io::IniWrite("MinimapV2", "MinimapOpacity", tint, cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", minimap_players::playerColor);
+        async_io::IniWrite("MinimapV2", "PlayerColor", tint, cfg.c_str());
+        async_io::IniWrite("MinimapV2", "WorldScaleBar", g_worldScaleBar ? "1" : "0", cfg.c_str());
+        async_io::IniWrite("MinimapV2", "MiniScaleBar", g_miniScaleBar ? "1" : "0", cfg.c_str());
+        async_io::IniWrite("MinimapV2", "ShowDistances", g_minimapDistances ? "1" : "0", cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", g_distanceSizePct);
+        async_io::IniWrite("MinimapV2", "DistanceSize", tint, cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", g_distanceTextPct);
+        async_io::IniWrite("MinimapV2", "DistanceTextOpacity", tint, cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", g_distanceBackgroundPct);
+        async_io::IniWrite("MinimapV2", "DistanceBackgroundOpacity", tint, cfg.c_str());
     }
     async_io::IniWrite("MinimapV2", "RegionNames", g_regionNames ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "HoverPanels", g_hoverPanels ? "1" : "0", cfg.c_str());
@@ -16213,13 +16577,14 @@ void DrawDottedPlayerArrow(void* widget, float sx, float sy, float faceDirX, flo
 
 
 void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState) {
-    if (!halls::MapActive() || !widget || !client) return;
+    const bool dungeon=halls::MapActive();
+    if (!dungeon || !widget || !client) return;
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float top = rootRect[1] + 114.0f;
     constexpr float kScale = 1.25f;
-    uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
-    const uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    uint8_t* playerArray = (dungeon && M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t playerCount = (dungeon && M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
     const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     static minimap_players::Roster roster;
     uint8_t localHidden = 0; // p[0x207]: in a hidden place (the Hollow Halls); the players in there with you
@@ -16271,15 +16636,15 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
             }
         }
     }
-    // You, in your own colour (as every other player sees you), facing your way
+    // Local arrow, including the optional client-side colour.
     float px = 0.0f, pz = 0.0f;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
     float camDirX = 0.0f, camDirZ = 1.0f, faceDirX = 0.0f, faceDirZ = 1.0f;
     GetHudPlayerFacingDirs(client, px, pz, camDirX, camDirZ, faceDirX, faceDirZ);
     if (g_minimapArrowCamera) faceDirX = camDirX, faceDirZ = camDirZ; // (Settings > Player Arrow > Camera)
     const float sx = originX + px * zoom, sy = originY + (mapWorldH - pz) * zoom;
-    if (sy < top) return;
     const uint32_t ownColor = minimap_players::ColorFor(localPlayerId);
+    if (sy < top) return;
     if (halls::PlayerOnShownFloor(client)) {
         DrawPlayerTriangle(widget, sx, sy, faceDirX, faceDirZ, kScale, ownColor, ownColor, 1.0f);
         return;
@@ -18263,7 +18628,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             const float x=vcx+dx*pxPerMeterX,y=vcy-dz*pxPerMeterY;
             const float r=8*btnScale;
             if (std::fabs(x-vcx)+3*r<vw*0.5f && std::fabs(y-vcy)+3*r<vh*0.5f)
-                map_pings::Ring(anchor.raw,x,y,p.Color(),r);
+                map_pings::Marker(anchor.raw,x,y,p.Color(),r);
         }
 
         UMM_FN_LAP(PerfMmPlayers);
@@ -18300,7 +18665,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         const float ex = vw * 0.5f, ey = vh * 0.5f;
                         const float t = std::min(ex / std::max(1e-3f, std::fabs(px)), ey / std::max(1e-3f, std::fabs(py)));
                         s_wpOnEdge = true;
-                        wpMeters = std::hypot(wx - playerX, wz - playerZ);
+                        if (g_minimapDistances) wpMeters = std::hypot(wx - playerX, wz - playerZ);
                         s_wpEdge[0] = vcx + px * t, s_wpEdge[1] = vcy + py * t, s_wpEdge[2] = wSz * 0.85f;
                     }
                 }
@@ -18375,7 +18740,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         const float ex = vw * 0.5f, ey = vh * 0.5f;
                         const float t = std::min(ex / std::max(1e-3f, std::fabs(bdx)), ey / std::max(1e-3f, std::fabs(bdz)));
                         s_qOnEdge = true;
-                        questMeters = std::sqrt(best);
+                        if (g_minimapDistances) questMeters = std::sqrt(best);
                         s_qEdge[0] = vcx + bdx * t, s_qEdge[1] = vcy + bdz * t, s_qEdge[2] = 22.0f * btnScale;
                         s_qIcon = type + 0x1c;
                     }
@@ -18390,7 +18755,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         if (g_minimapArrowCamera) faceDirX = camDirX, faceDirZ = camDirZ;
         MmRotate(faceDirX, faceDirZ);
 
-        // Your own colour, as every other player sees you (see minimap_players::ColorFor).
+        // The local override never changes a teammate colour.
         const uint32_t ownColor = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + M.uiPlayerId));
         DrawPlayerTriangle(anchor.raw, vcx, vcy, faceDirX, faceDirZ, btnScale, ownColor, ownColor, 1.0f);
 
@@ -18441,28 +18806,37 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 DrawLabelAbs(frameCx - 15.0f, compassCy - 10.0f, 30.0f, 20.0f, umm_lang::T(umm_lang::Str::CompassN),
                              0xFF9AD3E9u, 0.98f, TextAlignH::Center, TextAlignV::Center);
         }
-        // Keep distances inside the frame. When destinations share a bearing, offset
-        // the quest along the edge and stack the labels inward.
+        // Keep both directional icons visible when they share a bearing.
         if (s_wpOnEdge && s_qOnEdge)
             map_qol::Separate(s_wpEdge, s_qEdge, vcx, vcy, vw, vh, btnScale);
-        float chipX = -1e6f, chipY = -1e6f;
-        auto edgeRange = [&](const float* edge, float meters, uint32_t color) {
-            const float w = 60 * btnScale, h = 18 * btnScale;
-            if (vw < w * 1.7f || vh < h * 5 || !std::isfinite(meters)) return;
-            const float xmax = (vw - w) * 0.5f - 14 * btnScale;
-            const float ymax = (vh - h) * 0.5f - 14 * btnScale;
-            const float x = std::clamp(edge[0], vcx - xmax, vcx + xmax);
-            float y = std::clamp(edge[1], vcy - ymax, vcy + ymax);
-            if (std::abs(x - chipX) < w && std::abs(y - chipY) < h + 2)
-                y = chipY + (chipY > vcy ? -1 : 1) * (h + 2);
-            chipX = x;
-            chipY = y;
-            DrawBoxAbs(anchor.raw, kRoundedBoxPrimitive, x-w/2, y-h/2, w, h, 0xFF0A0E10u, 0.88f, 4);
-            DrawLabelAbs(x-w/2, y-h/2, w, h, map_qol::Distance(meters).c_str(), color, 1.0f,
-                         TextAlignH::Center, TextAlignV::Center, nullptr, 0.88f * btnScale);
-        };
-        if (s_wpOnEdge) edgeRange(s_wpEdge, wpMeters, 0xffffffffu);
-        if (s_qOnEdge && s_qIcon) edgeRange(s_qEdge, questMeters, 0xffa4dfffu);
+        const float gaugeScale = std::max(0.78f, btnScale*0.62f);
+        const float scaleBottom = vy + vh - 9*btnScale;
+        const bool showGauge = g_miniScaleBar && scaleBottom > vcy+26*gaugeScale;
+        if (g_minimapDistances && g_distanceTextPct > 0) {
+            const float scale = btnScale * (g_distanceSizePct / 100.f);
+            float chipX = -1e6f, chipY = -1e6f;
+            auto edgeRange = [&](const float* edge, float meters, uint32_t color) {
+                const float w = 60 * scale, h = 18 * scale;
+                if (vw < w * 1.7f || vh < h * 5 || !std::isfinite(meters)) return;
+                const float xmax = (vw - w) * 0.5f - 14 * btnScale;
+                const float ymax = (vh - h) * 0.5f - 14 * btnScale;
+                const float x = std::clamp(edge[0], vcx - xmax, vcx + xmax);
+                float y = std::clamp(edge[1], vcy - ymax, vcy + ymax);
+                if (showGauge && std::abs(x-vcx) < (w+vw*0.30f)/2)
+                    y = std::min(y, scaleBottom-25*gaugeScale-h/2-2*btnScale);
+                if (std::abs(x - chipX) < w && std::abs(y - chipY) < h + 2)
+                    y = chipY + (chipY > vcy ? -1 : 1) * (h + 2);
+                chipX = x;
+                chipY = y;
+                if (g_distanceBackgroundPct) DrawBoxAbs(anchor.raw, kRoundedBoxPrimitive, x-w/2, y-h/2, w, h, 0xFF0A0E10u, g_distanceBackgroundPct / 100.f, 4 * scale);
+                DrawLabelAbs(x-w/2, y-h/2, w, h, map_qol::Distance(meters).c_str(), color, g_distanceTextPct / 100.f,
+                             TextAlignH::Center, TextAlignV::Center, nullptr, 0.88f * scale);
+            };
+            if (s_wpOnEdge) edgeRange(s_wpEdge, wpMeters, 0xffffffffu);
+            if (s_qOnEdge && s_qIcon) edgeRange(s_qEdge, questMeters, 0xffa4dfffu);
+        }
+        if (showGauge)
+            DrawScaleBar(anchor.raw, vcx, scaleBottom, pxPerMeterX, vw*0.20f, gaugeScale, 0.32f);
         if (s_qOnEdge && s_qIcon) {
             const float sz = s_qEdge[2];
             DrawIconRectAbs(anchor.raw, s_qIcon, s_qEdge[0] - sz * 0.5f, s_qEdge[1] - sz * 0.5f, sz, sz, 0xFFFFFFFFu, 0.95f);
@@ -21976,7 +22350,7 @@ void DrawInner(uint8_t* client, void* w) {
         const float sign = proj[0] < 0.0f ? -1.0f : 1.0f, rl = std::sqrt(view[0] * view[0] + view[8] * view[8]);
         if (rl > 0.05f) g_rightX = sign * view[0] / rl, g_rightZ = sign * view[8] / rl;
     }
-    const auto toScreen = [&](float x, float y, float z, float& sx, float& sy) {
+    const auto toScreen = [&](float x, float y, float z, float& sx, float& sy, bool allowOutside=false) {
         const float depth = x * view[2] + y * view[6] + z * view[10] + view[14];
         if (!std::isfinite(depth) || depth <= 0.5f) return false;
         const float inv = 1.0f / depth;
@@ -21984,6 +22358,7 @@ void DrawInner(uint8_t* client, void* w) {
         const float vy = inv * (x * view[1] + y * view[5] + z * view[9] + view[13]);
         sx = ((vy * proj[4] + vx * proj[0] + proj[8] + proj[12]) * 0.5f + 0.5f) * viewport[2] + viewport[0];
         sy = (0.5f - (vy * proj[5] + vx * proj[1] + proj[9] + proj[13]) * 0.5f) * viewport[3] + viewport[1];
+        if (allowOutside) return std::isfinite(sx) && std::isfinite(sy);
         return std::isfinite(sx) && std::isfinite(sy) && sx > viewport[0] + 20.0f && sx < viewport[0] + viewport[2] - 20.0f &&
                sy > viewport[1] + 20.0f && sy < viewport[1] + viewport[3] - 20.0f;
     };
@@ -22555,8 +22930,9 @@ void DrawInner(uint8_t* client, void* w) {
     const uint8_t* hoverMarker = nullptr;
     float hoverD = 26.0f * 26.0f, hoverX = 0.0f, hoverY = 0.0f, hoverW[3] = {};
     bool hoverPin = false, hoverChest = false;
+    uint32_t hoverEquipment = 0;
     char hoverName[128] = "";
-    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz, const uint8_t* custom=nullptr, bool chest=false) {
+    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz, const uint8_t* custom=nullptr, bool chest=false, uint32_t equipment=0) {
         if (live_floor::Excluded(d,wx,wy,wz)) return;
         const float d = (hx - g_curX) * (hx - g_curX) + (hy - g_curY) * (hy - g_curY);
         // An icon's invisible halo must not steal a ground click.
@@ -22565,6 +22941,7 @@ void DrawInner(uint8_t* client, void* w) {
         if (d >= hoverD || !name || !name[0] || g_curRight) return;
         hoverMarker=custom;
         hoverChest=chest;
+        hoverEquipment=equipment;
         hoverD = d, hoverX = hx, hoverY = hy;
         hoverPin = true, hoverW[0] = wx, hoverW[1] = wy, hoverW[2] = wz;
         std::snprintf(hoverName, sizeof(hoverName), "%s", name);
@@ -22576,7 +22953,7 @@ void DrawInner(uint8_t* client, void* w) {
         if (floor < 0 || live_floor::Excluded(d,e.x,e.y,e.z) || !toScreen(e.x,e.y+0.6f,e.z,sx,sy)) continue;
         const int delta = g_floorShown < 0 ? 0 : floor-g_floorShown;
         DrawEquipmentBadge(w,pin,sx,sy,17.f,delta);
-        hover(sx,sy,EquipmentTitle(pin,delta).c_str(),e.x,e.y,e.z);
+        hover(sx,sy,EquipmentTitle(pin,delta).c_str(),e.x,e.y,e.z,nullptr,false,e.marker);
     }
     // the chests
     const void* icons[3] = {GetIconRefForType(client, kGoldChestTypeHash), GetIconRefForType(client, kSilverChestTypeHash),
@@ -23036,9 +23413,14 @@ void DrawInner(uint8_t* client, void* w) {
     // foot as the ring, even when a different surface is under the cursor.
     if (map_pings::count) map_pings::Pillars(w,view,proj,viewport,true);
     auto* pingHit=map_pings::DrawMap(w,[&](const auto& p,float& x,float& y) {
-        return toScreen(p.x,p.y,p.z,x,y) && y>viewport[1]+115 && y<viewport[1]+viewport[3]-180;
-    },!g_uiOver && !g_curRight && !g_menu,g_curX,g_curY);
+        return toScreen(p.x,p.y,p.z,x,y,true);
+    },!g_uiOver && !g_curRight && !g_menu,g_curX,g_curY,
+      {viewport[0]+70,viewport[1]+180,viewport[0]+viewport[2]-70,viewport[1]+viewport[3]-220},g_liveWorldMap);
     if (pingHit) hoverPin=haveSpot=false;
+    if (MapPingPressed() && (!g_liveWorldMap || g_spinMouse) && !g_menu && !g_curRight && !g_uiOver) {
+        if (hoverPin) SendSpot(client,kCmdPing,hoverW[0],hoverW[1],hoverW[2],false);
+        else if (haveSpot && (measured || fromMap)) SendSpot(client,kCmdPing,spotX,spotY,spotZ,false);
+    }
     // A click that moved nothing opens the menu beside the pointer (Set / Clear Waypoint, Send Ping: the game's own
     // commands, for the pin under the pointer or the ground it points at); a second click within 0.4 s off the menu
     // glides the view there instead. A click on a row does it; any other click closes the menu.
@@ -23143,6 +23525,9 @@ void DrawInner(uint8_t* client, void* w) {
             } else if (pingHit) {
                 pingHit->hidden=true;
                 if (g_liveWorldMap) ClearMapViewClickLatch(g_lastMapState);
+            } else if (hoverEquipment && inp::KeysHeld(g_keys.chestClick, KeyIsDown)) {
+                if (MarkEquipment(hoverEquipment))
+                    SyncSpiresAndCountMarkers(client, nullptr, nullptr, 0, nullptr);
             } else if (g_liveWorldMap && hoverMarker) {
                 AlignLiveMenu(g_lastMapState,hoverW[0],hoverW[2],hoverX,hoverY);
                 g_clickPin=hoverMarker;
@@ -23520,6 +23905,7 @@ void DrawHudMinimapOverlay() {
 #endif
     uint8_t* client = GetUiClient();
     if (!client) {
+        ping_aim::Cancel();
         SetMinimapMouseControl(false, nullptr);
         return;
     }
@@ -23539,6 +23925,8 @@ void DrawHudMinimapOverlay() {
     }
     {
         UMM_PERF(PerfGlowDraw);
+        minimap_players::localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
+        if (UiDrawPassNow()) ping_aim::Poll(client,appFocused && !g_minimapMouseLocked);
         map_pings::Refresh(client);
         chest_glow::DrawMarkers(client); // GG's chests on screen, through walls
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
@@ -23719,6 +24107,7 @@ void SetModOff(bool off) {
         return;
     }
     g_modOff = off;
+    if (off) ping_aim::Cancel();
     if (off) PrepareMapKeyPanelForReload(); // the minimap's window procedure and mouse, the Find dialog
     if (g_log) g_log("Ctrl+Shift+F12: the mod is %s", off ? "OFF (the game as it is)" : "ON again");
 }
@@ -23750,7 +24139,11 @@ void SyncWorldMapMode() {
     if (SwitchWorldMap(want) && g_log) g_log("Vanilla World Map: the World Map is %s", want ? "the mod's" : "the game's");
 }
 
+#include "kiln_controls.inl"
+
 void PollModOffKey() {
+    kiln_controls::Poll();
+    if (g_minimapConfigLoaded) hdworld::PollKilnHD();
     static bool wasDown = false;
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
@@ -23767,12 +24160,31 @@ void LogPerf(); // below
 #ifdef UMM_DEV_BRIDGE
 bool g_devSkipHud = false; // dev (map op "skiphud" on / off): the HUD overlay left out, the mod on
 #endif
+// The map overlay draws before the player locator. Only use the draw list
+// captured during this invocation, once the native UI has finished drawing.
+void TintNativePlayerIcons() {
+    auto* dl=g_worldPlayerDrawList;
+    g_worldPlayerDrawList=nullptr;
+    if (!dl || !minimap_players::playerColor || g_modOff || g_liveWorldMap || halls::MapActive()) return;
+    const auto tint=minimap_players::LocalColor(0);
+    if (!tint || tint==minimap_players::kJoinPalette[minimap_players::kDefaultColor-1]) return;
+    __try {
+        using V=minimap_players::MapVertex;
+        auto* vertices=*reinterpret_cast<V**>(dl+0x35280);
+        const auto bytes=*reinterpret_cast<uint64_t*>(dl+0x352c0);
+        if (vertices && bytes<=sizeof(V)*1000000 && bytes%sizeof(V)==0)
+            minimap_players::TintArrows(vertices,bytes/sizeof(V),tint);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 void PlayStateUiHook() {
+    g_worldPlayerDrawList=nullptr;
     if (g_origPlayStateUi) {
         g_origPlayStateUi();
     }
     greeneye::Lease lease;
     if (lease) {
+        TintNativePlayerIcons();
         PollModOffKey();
         SyncWorldMapMode();
         if (g_keyVanillaOffPending && (!g_vanillaWorldMap || SetVanillaWorldMap(false))) {
@@ -23852,7 +24264,7 @@ void FilterWorldMapPlayerMarkers(void* outVec) {
         uint64_t writeIdx = 0;
         for (uint64_t i = 0; i < count; ++i) {
             uint8_t* src = data + i * 0x40;
-            if (src[0] != 0) {
+            if (src[0] != 0 || g_otherPlayersEnabled) {
                 if (writeIdx != i) {
                     std::memcpy(data + writeIdx * 0x40, src, 0x40);
                 }
@@ -26198,6 +26610,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
         g_log("MapKeyPanel: nine-slice signature not found; the map key draws flat boxes.");
     }
     EnsureFindDialogResolved();
+    aim_scene::Install();
 
     // drawMapFilterMenu: "mov rax, rsp; push rbp/rbx/rsi/rdi/r12/r13/r14" (13 bytes).
     if (!CheckMapMenu(logger)) return false;

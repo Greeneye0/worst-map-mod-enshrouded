@@ -37,6 +37,8 @@ if errorlevel 1 exit /b 1
 copy /y data\veins.bin bin\loader\veins.bin >nul
 if errorlevel 1 exit /b 1
 copy /y data\ground.bin bin\loader\ground.bin >nul
+copy /y data\ping_surface.bin bin\loader\ping_surface.bin >nul
+if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 copy /y data\halls.bin bin\loader\halls.bin >nul
 if errorlevel 1 exit /b 1
@@ -100,9 +102,24 @@ if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_photo_zones.cpp /Fo:build\test_photo_zones.obj /Fe:bin\test_photo_zones.exe
+if errorlevel 1 exit /b 1
+bin\test_photo_zones.exe
+if not "%errorlevel%"=="0" exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_map_qol.cpp /Fo:build\test_map_qol.obj /Fe:bin\test_map_qol.exe
 if errorlevel 1 exit /b 1
 bin\test_map_qol.exe
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_pings.cpp /Fo:build\test_pings.obj /Fe:bin\test_pings.exe
+if errorlevel 1 exit /b 1
+bin\test_pings.exe
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_level_dots.cpp /Fo:build\test_level_dots.obj /Fe:bin\test_level_dots.exe
+if errorlevel 1 exit /b 1
+bin\test_level_dots.exe
 if errorlevel 1 exit /b 1
 
 echo Built bin\loader\unlock-map-markers.dll for Greeneye Loader API 2
