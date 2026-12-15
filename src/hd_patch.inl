@@ -3,7 +3,10 @@
 // Base patches (prototype, 2026-12-12): the add-on's photos were shot in an empty world, so a player's bases are not
 // on them ("dynamically update the HD map to include updated information around the bases", the user). A patch is a
 // newer top-down photo of one area, laid over the stock tiles as they are decoded.
-//   <save folder>/hdpatches.bin  "HDP2", u32 count; per patch: f32 west x, f32 north z (metres; the first row is the
+//   <save folder>/hdpatches-<world>.bin, one file a world (<world> is the looted-chest record's name, World_...; before
+//   2026-12-13 every world shared hdpatches.bin, so a world without those bases took the other world's photos away; that
+//   old file's photos now go to the world whose bases they show, see ClaimLegacy):
+//                                "HDP2", u32 count; per patch: f32 west x, f32 north z (metres; the first row is the
 //                                north edge), f32 px a metre, u32 width, u32 height, f32 the game's hour when it was
 //                                taken ("HDP1": without the hour), then width * height pixels
 //                                (bytes R, G, B, A; A = how much of the patch shows there, 0..255: its feathered edge)
@@ -22,51 +25,81 @@ std::mutex g_setLock;
 std::shared_ptr<const Set> g_set;
 uint64_t g_stamp = ~0ull; // the file's size and time when it was last read
 
+std::string g_path;  // this world's file ("": no world known yet: no photos shown, none saved); under g_setLock
+std::string g_world; // the world it belongs to (the UI thread)
+
 std::shared_ptr<const Set> Current() {
     std::lock_guard<std::mutex> lock(g_setLock);
     return g_set;
 }
+bool HaveWorld() {
+    std::lock_guard<std::mutex> lock(g_setLock);
+    return !g_path.empty();
+}
+std::string WorldPath(const std::string& world) { return world.empty() ? std::string() : greeneye::SavePath(("hdpatches-" + world + ".bin").c_str()); }
+std::string LegacyPath() { return greeneye::SavePath("hdpatches.bin"); }
 
-// True when the patches changed (the caller drops its decoded tiles). The UI thread, once a second.
+// A patch file's photos (only those taken at noon: the user, 2026-12-12, "we only want good photos taken at noon. If we
+// don't have that then it should be unaltered HD map"; any other one is left out, and gone at the next save)
+bool ReadSet(const std::string& path, Set& set) {
+    std::vector<uint8_t> d;
+    if (!ReadAll(path, d, 256u << 20) || d.size() < 8 || (std::memcmp(d.data(), "HDP1", 4) != 0 && std::memcmp(d.data(), "HDP2", 4) != 0)) return false;
+    const bool withHour = d[3] == '2';
+    uint32_t count = 0;
+    std::memcpy(&count, d.data() + 4, 4);
+    size_t at = 8;
+    for (uint32_t i = 0; i < count && at + 24 <= d.size(); ++i) {
+        Patch p;
+        std::memcpy(&p.west, d.data() + at, 4), std::memcpy(&p.north, d.data() + at + 4, 4), std::memcpy(&p.ppm, d.data() + at + 8, 4);
+        std::memcpy(&p.w, d.data() + at + 12, 4), std::memcpy(&p.h, d.data() + at + 16, 4);
+        at += 20;
+        if (withHour) std::memcpy(&p.hour, d.data() + at, 4), at += 4;
+        const uint64_t bytes = static_cast<uint64_t>(p.w) * p.h * 4;
+        if (!p.w || !p.h || p.w > 8192 || p.h > 8192 || !(p.ppm > 0.01f) || at + bytes > d.size()) break; // (a file half written: next second)
+        p.px.resize(static_cast<size_t>(p.w) * p.h);
+        std::memcpy(p.px.data(), d.data() + at, static_cast<size_t>(bytes));
+        at += static_cast<size_t>(bytes);
+        if (p.hour >= 12.0f && p.hour <= 16.0f) set.push_back(std::move(p));
+    }
+    return true;
+}
+
+// True when the patches changed (the caller drops its decoded tiles). The UI thread, once a second: the file of the
+// world now played, read again when it or the world changed.
 bool Poll() {
     static ULONGLONG s_next = 0;
     const ULONGLONG now = GetTickCount64();
     if (now < s_next) return false;
     s_next = now + 1000;
-    const std::string path = greeneye::SavePath("hdpatches.bin");
+    if (g_lootSection != g_world) {
+        // One record name straight to another (no world left in between: that clears the name first): the world's young
+        // record was found to be an older one's (AdoptOlderLootRecord). Its photos go with it.
+        const std::string from = WorldPath(g_world), to = WorldPath(g_lootSection);
+        if (!g_world.empty() && !g_lootSection.empty() && GetFileAttributesA(from.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesA(to.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            MoveFileExA(from.c_str(), to.c_str(), 0) && g_log)
+            g_log("HD world: base photos of %s now %s's", g_world.c_str(), g_lootSection.c_str());
+        g_world = g_lootSection;
+        std::lock_guard<std::mutex> lock(g_setLock);
+        g_path = to;
+        g_stamp = ~0ull - 1; // (read again)
+    }
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(g_setLock);
+        path = g_path;
+    }
     WIN32_FILE_ATTRIBUTE_DATA info{};
     uint64_t stamp = 0;
-    if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info))
+    if (!path.empty() && GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info))
         stamp = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32 | info.ftLastWriteTime.dwLowDateTime) ^ (static_cast<uint64_t>(info.nFileSizeLow) << 40) | 1;
     if (stamp == g_stamp) return false;
     const bool first = g_stamp == ~0ull;
     g_stamp = stamp;
     auto set = std::make_shared<Set>();
-    std::vector<uint8_t> d;
-    if (stamp && ReadAll(path, d, 256u << 20) && d.size() >= 8 && (std::memcmp(d.data(), "HDP1", 4) == 0 || std::memcmp(d.data(), "HDP2", 4) == 0)) {
-        const bool withHour = d[3] == '2';
-        uint32_t count = 0;
-        std::memcpy(&count, d.data() + 4, 4);
-        size_t at = 8;
-        for (uint32_t i = 0; i < count && at + 24 <= d.size(); ++i) {
-            Patch p;
-            std::memcpy(&p.west, d.data() + at, 4), std::memcpy(&p.north, d.data() + at + 4, 4), std::memcpy(&p.ppm, d.data() + at + 8, 4);
-            std::memcpy(&p.w, d.data() + at + 12, 4), std::memcpy(&p.h, d.data() + at + 16, 4);
-            at += 20;
-            if (withHour) std::memcpy(&p.hour, d.data() + at, 4), at += 4;
-            const uint64_t bytes = static_cast<uint64_t>(p.w) * p.h * 4;
-            if (!p.w || !p.h || p.w > 8192 || p.h > 8192 || !(p.ppm > 0.01f) || at + bytes > d.size()) break; // (a file half written: next second)
-            p.px.resize(static_cast<size_t>(p.w) * p.h);
-            std::memcpy(p.px.data(), d.data() + at, static_cast<size_t>(bytes));
-            at += static_cast<size_t>(bytes);
-            // Only a photo taken at noon is drawn (the user, 2026-12-12: "we only want good photos taken at noon. If we don't
-            // have that then it should be unaltered HD map"): any other one is left out, and gone at the next save.
-            if (p.hour >= 12.0f && p.hour <= 16.0f) set->push_back(std::move(p));
-        }
-    }
-    if (g_log) g_log("HD world: %zu base patch(es) from %s", set->size(), path.c_str());
-    const bool changed = !first || !set->empty();
+    if (stamp) ReadSet(path, *set);
+    if (g_log && !path.empty()) g_log("HD world: %zu base patch(es) from %s", set->size(), path.c_str());
     std::lock_guard<std::mutex> lock(g_setLock);
+    const bool changed = !first || !set->empty() || (g_set && !g_set->empty());
     g_set = std::move(set);
     return changed;
 }
@@ -152,8 +185,9 @@ bool StockPixels(float west, float north, int n, std::vector<uint32_t>& out) {
     return any;
 }
 
-bool Write(const Set& next) {
-    const std::string path = greeneye::SavePath("hdpatches.bin"), tmp = path + ".tmp";
+bool WriteTo(const std::string& path, const Set& next) {
+    if (path.empty()) return false;
+    const std::string tmp = path + ".tmp";
     HANDLE f = CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD n = 0;
@@ -165,6 +199,15 @@ bool Write(const Set& next) {
     }
     CloseHandle(f);
     return ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+// This world's file (false with no world known)
+bool Write(const Set& next) {
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(g_setLock);
+        path = g_path;
+    }
+    return WriteTo(path, next);
 }
 
 // A new patch: takes the place of one at the same spot, the file is written again (Poll then sees it and the tiles are
@@ -193,6 +236,29 @@ template <typename Keep> bool Remove(Keep keep) {
     for (const Patch& q : *now)
         if (keep(q)) next.push_back(q);
     return next.size() != now->size() && Write(next);
+}
+
+// The shared file of before 2026-12-13: its photos that show one of this world's bases (the test) move to this world's
+// file; the rest stay for the world they belong to, and the old file goes once it is empty. The UI thread (Sweep).
+template <typename Mine> void ClaimLegacy(Mine mine) {
+    if (!HaveWorld()) return;
+    const std::string legacy = LegacyPath();
+    if (GetFileAttributesA(legacy.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    Set old, take, keep;
+    ReadSet(legacy, old);
+    for (Patch& q : old) (mine(q) ? take : keep).push_back(std::move(q));
+    if (take.empty() && !keep.empty()) return;
+    Set next;
+    if (const auto now = Current()) next = *now;
+    for (Patch& p : take) {
+        bool have = false;
+        for (const Patch& q : next)
+            if (std::fabs(q.west - p.west) < 1.0f && std::fabs(q.north - p.north) < 1.0f) have = true;
+        if (!have) next.push_back(std::move(p));
+    }
+    if (!take.empty() && !Write(next)) return;
+    const bool ok = keep.empty() ? DeleteFileA(legacy.c_str()) != 0 : WriteTo(legacy, keep);
+    if (g_log) g_log("HD world: %zu base photo(s) from the shared hdpatches.bin are this world's, %zu left there%s", take.size(), keep.size(), ok ? "" : " (it could not be written)");
 }
 
 } // namespace hdpatch

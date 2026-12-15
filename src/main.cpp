@@ -309,6 +309,11 @@ GREENEYE_MOD_START
     LogMessage("The Worst Map Mod " UMM_VERSION " loaded (Greeneye Loader%s, generation %u).",
                greeneye::Host() ? "" : " without hooks API",
                greeneye::Host() ? host->generation : 1u);
+    if (!unlock_map_markers::CheckMapMenu(&LogMessage)) {
+        LogMessage("Map mod startup skipped before changing the texture heap, markers or GPU hooks.");
+        WriteStatusFile("error_hooks_failed");
+        return false;
+    }
     RaiseMapTextureBudget(!greeneye::Host() || host->generation <= 1u);
     return ApplyAllPatches();
 }

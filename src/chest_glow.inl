@@ -903,9 +903,32 @@ struct NearChest {
     bool isCreature = false; // a live creature (none of the above): where it is now is read from it
     creature_live::LiveCreature creature{};
     int creatureRow = -1;
+    bool expiredHint=false;
 };
 std::vector<NearChest> g_markers; // what GG lit (UI thread)
 uint64_t g_markersStart = 0, g_markersUntil = 0;
+// Pulse only resolved quest targets on the minimap for the length of GG.
+// A temporary pulse must not replace a manual reveal or change a saved row.
+bool g_questPulse[kKnowledgeSpotCount]{};
+bool PulsingQuestSpot(size_t d) {
+    return IsKnowledgeDeposit(d) && g_questPulse[d-kKnowledgeFirstDeposit] && GetTickCount64()<g_markersUntil;
+}
+
+// Keep vector indices stable: the renderer stores them in Target::group.
+void EndHintPulse(size_t spot) {
+    if(IsKnowledgeDeposit(spot)) g_questPulse[spot-kKnowledgeFirstDeposit]=false;
+    for(size_t i=0;i<g_markers.size();++i) {
+        auto& marker=g_markers[i];
+        if(!marker.questRow && (spot>=kOreDepositCount || marker.deposit!=spot)) continue;
+        marker.expiredHint=true;
+        AcquireSRWLockExclusive(&g_lock);
+        for(unsigned j=0;j<g_count;++j)
+            if(g_targets[j].group==i) g_targets[j].until=0;
+        ReleaseSRWLockExclusive(&g_lock);
+        g_pulsingPlaces.erase(std::remove_if(g_pulsingPlaces.begin(),g_pulsingPlaces.end(),
+            [&](const PulsingPlace& p){return p.wx==marker.x && p.wz==marker.z;}),g_pulsingPlaces.end());
+    }
+}
 
 bool TryDetectTypes(uint8_t* reg) {
     __try {
@@ -962,13 +985,15 @@ void FillTargets(uint8_t* reg, const NearChest* chests, size_t chestCount, uint6
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-// The pins of the quests you're on within kNearMeters of (px, pz): the map's markers (client + 0x371fd0) whose id
-// an active quest's open objective names (GetQuestFilterHashForMarkerId), quest pins and the places a quest sends
-// you to alike, while that quest's row is on. Area circles (0x454e24f2) are a region, not a thing: left out.
+// Resolve the objective before applying the radius. A search marker can
+// be outside GG range even when the player stands next to the pickup.
 struct QuestPin {
-    float x, y, z;
+    float x,y,z;
     uint32_t row;
+    size_t deposit=kOreDepositCount;
 };
+bool ResolveGlowPin(const uint8_t* m,FilterEntry* filters,size_t count,QuestPin& pin);
+
 size_t CollectQuestPinsInner(uint8_t* client, float px, float pz, QuestPin* out, size_t cap) {
     uint8_t* base = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
     const uint64_t count = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
@@ -980,15 +1005,15 @@ size_t CollectQuestPinsInner(uint8_t* client, float px, float pz, QuestPin* out,
         const uint8_t* m = base + i * 0xA0;
         if ((*reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u) == kChestMarkerUidPrefix) continue;
         const uint32_t orig = GetMarkerOrigTypeHash(m);
-        if (orig == 0u || orig == 0x454e24f2u) continue;
-        const float x = static_cast<float>(*reinterpret_cast<const int64_t*>(m + 0x10) / 4294967296.0);
-        const float z = static_cast<float>(*reinterpret_cast<const int64_t*>(m + 0x20) / 4294967296.0);
-        if ((x - px) * (x - px) + (z - pz) * (z - pz) > kNearMeters * kNearMeters) continue;
-        uint32_t id = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
-        if (id == 0u) id = *reinterpret_cast<const uint32_t*>(m + 0x08);
-        const uint32_t row = GetQuestFilterHashForMarkerId(id, true);
-        if (row == 0u || !IsFilterEnabled(entries, filterCount, row)) continue;
-        out[n++] = {x, static_cast<float>(*reinterpret_cast<const int64_t*>(m + 0x18) / 4294967296.0), z, row};
+        if (!orig) continue;
+        QuestPin pin{};
+        if (!ResolveGlowPin(m,entries,filterCount,pin)) continue;
+        const float dx=pin.x-px, dz=pin.z-pz;
+        if (dx*dx+dz*dz>kNearMeters*kNearMeters) continue;
+        bool duplicate=false;
+        for(size_t j=0;j<n;++j)
+            if(out[j].x==pin.x && out[j].z==pin.z && out[j].y==pin.y) duplicate=true;
+        if(!duplicate) out[n++]=pin;
     }
     return n;
 }
@@ -1018,7 +1043,7 @@ void LightNearbyChests(uint8_t* client) {
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         const OreDeposit& dep = kOreDeposits[d];
-        if (!g_oreEnabled[dep.ore] || KnowledgeDone(d)) continue;
+        if ((!g_oreEnabled[dep.ore] && d!=g_revealedQuestSpot) || KnowledgeDone(d) || MissedSoul(d)) continue;
         if ((dep.x - px) * (dep.x - px) + (dep.z - pz) * (dep.z - pz) > kNearMeters * kNearMeters) continue;
         nearChests.push_back({float(dep.x), float(dep.topY), float(dep.z), kTotalChestCount, d, kFindGold});
     }
@@ -1035,8 +1060,15 @@ void LightNearbyChests(uint8_t* client) {
     // What the quests you're on want here
     QuestPin pins[16];
     const size_t pinCount = CollectQuestPins(client, px, pz, pins, 16);
+    std::fill_n(g_questPulse,kKnowledgeSpotCount,false);
     for (size_t i = 0; i < pinCount; ++i) {
-        nearChests.push_back({pins[i].x, pins[i].y, pins[i].z, kTotalChestCount, kOreDepositCount, kFindGold, pins[i].row});
+        const auto& pin=pins[i];
+        if(IsKnowledgeDeposit(pin.deposit)) g_questPulse[pin.deposit-kKnowledgeFirstDeposit]=true;
+        if(std::any_of(nearChests.begin(),nearChests.end(),[&](const NearChest& c) {
+            return (pin.deposit<kOreDepositCount && pin.deposit==c.deposit) ||
+                   (std::fabs(pin.x-c.x)<0.6f && std::fabs(pin.z-c.z)<0.6f && std::fabs(pin.y-c.y)<0.6f);
+        })) continue;
+        nearChests.push_back({pin.x,pin.y,pin.z,kTotalChestCount,pin.deposit,kFindGold,pin.row});
     }
     // With Nearby Creatures Only: the live creatures of the creature rows that are on, the nearest first
     size_t creatureCount = 0;
@@ -1166,6 +1198,7 @@ void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
         return false;
     };
     for (NearChest& c : g_markers) {
+        if(c.expiredHint) continue;
         if (c.isCreature) {
             if (ProxiesReady() && g_proxyCount) continue; // drawn by their copies
             float p[3];

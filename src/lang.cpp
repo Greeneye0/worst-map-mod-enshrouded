@@ -176,6 +176,10 @@ const Row kTable[] = {
     {"Side Quest", "Nebenquest", "Quête secondaire", "Missione secondaria", "Misión secundaria", "Missão secundária",
      "Zadanie poboczne", "Побочное задание", "Побічне завдання", "Yan Görev", "サイドクエスト", "사이드 퀘스트",
      "支线任务", "支線任務", "เควสต์รอง"},
+    // MissedQuests
+    {"Missed Quests", "Verpasste Quests", "Quêtes manquées", "Missioni perse", "Misiones perdidas", "Missões perdidas",
+     "Pominięte zadania", "Пропущенные задания", "Пропущені завдання", "Kaçırılan Görevler", "未参加のクエスト", "놓친 퀘스트",
+     "错过的任务", "錯過的任務", "เควสต์ที่พลาดไป"},
     // CompletedQuests
     {"Completed Quests", "Abgeschlossene Quests", "Quêtes terminées", "Missioni completate", "Misiones completadas",
      "Missões concluídas", "Ukończone zadania", "Завершённые задания", "Завершені завдання", "Tamamlanan Görevler",

@@ -32,29 +32,33 @@ std::atomic<void*> g_waterRegistry{nullptr}; // the one with the drinkable entit
 constexpr uint32_t kDrinkFromVerb = 0xc2f79d24u;
 constexpr int kEcsTypeBits = 640;
 
+// Sample the same simulation clock used by the native altar UI. Keep
+// snapshots by registry, never retain the transient system context.
+std::atomic<int64_t> g_registryTimeNs[kMaxWaterRegistries]{};
 void LearnWaterRegistry(void* iter) {
-    void* reg = nullptr;
     __try {
-        reg = *reinterpret_cast<void**>(*static_cast<uint8_t**>(iter) + 0x30);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return;
-    }
-    for (auto& slot : g_waterRegistries) {
-        if (!reg) break;
-        void* cur = slot.load(std::memory_order_relaxed);
-        if (cur == reg) break;
-        if (!cur) {
-            void* expected = nullptr;
-            if (slot.compare_exchange_strong(expected, reg) || expected == reg) break;
+        auto ctx=*static_cast<uint8_t**>(iter);
+        auto reg=*reinterpret_cast<void**>(ctx+0x30);
+        if(!reg)return;
+        for(int i=0;i<kMaxWaterRegistries;++i) {
+            auto& slot=g_waterRegistries[i];
+            void* current=slot.load(std::memory_order_relaxed);
+            if(!current && slot.compare_exchange_strong(current,reg)) current=reg;
+            if(current!=reg) continue;
+            const auto step=*reinterpret_cast<const int64_t*>(ctx+0x50);
+            const auto tick=*reinterpret_cast<const uint32_t*>(ctx+0x6c);
+            if(step>0 && step<=1000000000 && tick)
+                g_registryTimeNs[i].store(step*tick,std::memory_order_relaxed);
+            break;
         }
-    }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 void WaterViewInitHook(void* iter, void* view, uint32_t size) {
     UMM_COUNT(HcWaterView);
     {
         greeneye::Lease lease; // an older generation after a hot reload only calls on
-        if (lease && !g_modOff && !g_waterRegistries[kMaxWaterRegistries - 1].load(std::memory_order_relaxed)) {
+        if (lease && !g_modOff) {
             LearnWaterRegistry(iter);
         }
     }
@@ -308,5 +312,6 @@ void ResetBuiltWater() {
     g_builtWaterDirty = false;
     g_waterRegistry.store(nullptr, std::memory_order_relaxed);
     for (auto& slot : g_waterRegistries) slot.store(nullptr, std::memory_order_relaxed);
+    for(auto& clock:g_registryTimeNs) clock.store(0,std::memory_order_relaxed);
     g_waterTypes = WaterEcsTypes{};
 }

@@ -23,12 +23,14 @@ struct Layout {
     uint8_t *updateMapViewport, *fogColorSite, *fogAlphaSite;
     // hooked by their prologues (each a feature of its own)
     uint8_t *worldMapInput, *playStateUi, *buildWorldMapPlayers, *drawMarkerIcon, *drawPin, *rebuildPinLists, *drawMarkerPlate;
-    uint8_t *fogReveal, *menuBuild, *menuMakeEntry, *menuAddEntry, *menuButton, *menuWindow;
+    uint8_t *questCardCall, *fogReveal, *menuBuild, *menuMakeEntry, *menuAddEntry, *menuButton, *menuWindow;
     uint8_t menuNoAction, menuRemoveMarker;   // marker menu actions (the input-less default; Remove Marker, 0: not known)
     uint64_t menuEntrySize, menuEntryCount;    // the marker menu's entries (16 of size; count byte at size * 16)
     uint64_t menuLabelSet;                     // an entry's "label is set" byte (+0x1b up to 11-04, +0x38 since)
     // ---- UI commands: from the dispatcher's own cases ----
     uint8_t *dispatch, *chatAppend;
+    uint64_t altarGroups, altarPermissions;
+    uint8_t cmdAbandon, cmdReclaim;
     uint8_t cmdChat, cmdWaypoint, cmdCustomPin, cmdPing, cmdSetTypeFilter;
     // ---- the UI client (*(UI state + 0x38)): fields the map reads ----
     uint64_t markerArrays[4];                  // quests / custom pins / Hollow Halls / graves marker arrays

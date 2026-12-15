@@ -1,5 +1,5 @@
 """Run after make_traps.py and dungeon updates, from tools/resources.
-Add rail, fireball, electric and spike plate placements on interior floors to the existing TRP1 overlay.
+Add switches, rail, fireball, electric and spike plate placements on interior floors to the existing TRP1 overlay.
 The markers describe the track, not a moving pillar's current position.
 """
 import pickle
@@ -95,17 +95,26 @@ types = {'Trap_Ground_Spike':1, 'Trap_Wall_Magmaball_A':2,
          'Trap_Wall_Electro':3, 'Trap_Wall_Electro_Slow':3,
          'Trap_Wall_Electro_AlwaysOn':3, 'Trap_Wall_Beam_Ancients':3}
 for (_,name),ps in spawns.items():
-    if name not in types: continue
-    kind = types[name]
+    if name.startswith(('Prop_Logic_Button01','Prop_Logic_Button02','Prop_Logic_Button03','Prop_Logic_Lever')):
+        kind = 11
+    elif name.startswith(('Base_Logic_PressurePlate','Prop_Logic_PressurePlate','Prop_Logic_Pressureplate')):
+        kind = 10
+    elif name.startswith('Prop_Logic_Shootable'):
+        kind = 12
+    elif name in types:
+        kind = types[name]
+    else: continue
     for p in ps:
         x,y,z = map(float,np.float32(p))
-        if (kind,x,y,z) in known or tree.query(p)[0]>2: continue
-        target = (x,z) if kind==1 else lane(x,y,z)
+        if (kind,x,y,z) in known or tree.query(p)[0]>(3 if kind==11 else 2): continue
+        target = (x,z) if kind not in (2,3) else lane(x,y,z)
         if target is None: continue
         flag = 2 if 'AlwaysOn' in name or 'Beam' in name else 0
         records.append((kind,flag,x,y,z,*target))
         known.add((kind,x,y,z))
 
+# The wall button beyond the two moving pillars in the Night Sanctum.
+assert (11,4605.5,748.25,2698.0) in known
 # Match the original generator's SRC1 links for switch-controlled plates.
 wiring = pickle.loads(Path('wiring.pkl').read_bytes())
 def key(p): return tuple(round(v,1) for v in p)

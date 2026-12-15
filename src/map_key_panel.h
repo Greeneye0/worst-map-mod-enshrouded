@@ -13,6 +13,9 @@ struct KeptState {
     int fogMode;
 };
 
+// Check the required map entry point before changing any game code.
+bool CheckMapMenu(LogFn logger);
+
 // Resolves the UI signatures and hooks the Map Screen (drawMapFilterMenu), world map input, the
 // marker type lookup and the HUD (doPlayStateUi). Call once, while the mod starts: under the
 // Greeneye Loader hooks can only be installed then, and they stay for the life of the process.

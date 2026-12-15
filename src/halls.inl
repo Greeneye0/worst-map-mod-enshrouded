@@ -1358,9 +1358,9 @@ void Draw(void* widgetRaw, float vx, float vy, float vw, float vh, float vcx, fl
             }
         }
     }
-    // In a vault or spire: its traps round your own level (your floor, 4 m under you to 5 m over)
+    // Local hazards include Hollow Halls, which VaultAt excludes.
     {
-        const int site = VaultAt(px, py, pz);
+        const int site = DungeonAt(px, py, pz);
         if (site >= 0) {
             const int myF = FloorCount(site) > 1 ? FloorAt(site, py) : -1;
             DrawTraps(widgetRaw,
@@ -1786,14 +1786,14 @@ bool LevelFloorY(int d, int floor, int level, float x, float z, float& y) {
 // One number for where you are in a dungeon: its levels counted from the bottom over all its floors ("Floor 17 / 22").
 // The floor and the level within it shown side by side, "Floor 3 / 4 (5 / 6)", read as a puzzle ("this is so
 // confusing", the user, 2026-11-25). The map's label, the minimap's, the 3D view's chips all use this one.
-// The six Ancient Vaults are shown as several dungeons each: their parts lie far over each other and join only by
+// Ancient Vaults normally number their sections separately when they join only by
 // teleporter pairs, and the entrance tower on Cinder's Cradle lands you in one of them. In the Conservatory (under
 // Veilwater Basin) that part read as another dungeon than the one above ("I think the conservatory and this dungeon are
 // two different dungeons", "Split in two", then, for the other five towers' vaults, "Yes, all five", the user,
 // 2026-11-25). Each part (a teleporter floor of halls.bin) counts its own floors from 1; the map's title names the part
 // (map_key_panel.cpp: the tower's pin name for the part it lands in, the vault's for the rest). The floor buttons still
 // step from one part into the next.
-bool SplitParts(int d) { return d >= static_cast<int>(kHallCount) && d < static_cast<int>(kHallCount + kVaultCount) && FloorCount(d) > 1; }
+bool SplitParts(int d) { return d >= static_cast<int>(kHallCount) && d < static_cast<int>(kHallCount + kVaultCount) && FloorCount(d) > 1 && !live_floor::ConnectedSections(d); }
 const char* PartNumeral(int floor) {
     static const char* const kNumerals[] = {"I", "II", "III", "IV", "V", "VI"};
     return floor >= 0 && floor < 6 ? kNumerals[floor] : "";
@@ -2191,16 +2191,10 @@ bool MapLevelView(float& x, float& z, float& w, float& h) {
 // On the overworld map (and its view from inside a hall) the world's north-west corner shows nothing: the Hollow
 // Halls are carved in its rock and there is no island there (no level area), so all it holds is the halls' places
 // and the rock around them; the dungeon map shows them
-namespace spin {
-bool ToScreen(float left, float top, float right, float bottom, float x, float y, float z, float& sx, float& sy);
-extern bool g_on;       // dungeon_spin.inl
-extern bool g_ownQuery; // its own pins asking (below): the map's rules, not "everything hidden"
-}
 bool InCorner(float x, float z) { return x < kCornerMaxX && z > kCornerMinZ; }
 bool MapHides(float x, float z) {
     // The spin view draws its own pins where they stand in 3D: everything placed on the flat map (the game's markers,
     // the mod's chests in the game's arrays, its own flat icons) drifted across it (2026-11-25)
-    if (spin::g_on && !spin::g_ownQuery) return true;
     const bool corner = InCorner(x, z);
     if (!MapActive()) return corner;
     if (IsVault(g_mapDungeon)) return !NearDungeon(x, z, g_mapDungeon); // a vault's map: only its own box
@@ -2232,7 +2226,6 @@ bool OnDungeonFloor(float x, float y, float z, int d, int reach, float up) {
 constexpr float kNoHallChestHeight = 30.0f; // a chest of no hall (1, far from them all) shows only this near your height
 
 bool MapHidesChest(size_t chest) {
-    if (spin::g_on && !spin::g_ownQuery) return true; // (as MapHides)
     const ChestSpawn& sp = kChestSpawns[chest];
     const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
     const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
@@ -2539,7 +2532,15 @@ std::shared_ptr<const DetailSet> DetailsFor(int dungeon, int floor, int level) {
     const auto* levels = DetailLevels(dungeon, floor);
     const int fileLevel = levels && level < static_cast<int>(levels->size()) ? (*levels)[level].fileLevel : level;
     set->gallery=live_floor::gallery_plan::Applies(dungeon,floor,fileLevel);
-    for (int a = 0; a < 256; ++a) {
+    // In-place upgrades may leave tiles from either the original 19
+    // levels or the five-sheet layout. Stop at the new bake's tile counts.
+    int areaLimit=256;
+    if (dungeon==2 && levels && levels->size()==6 &&
+        levels->front().lo==122 && levels->front().hi==223) {
+        constexpr int nomadAreas[]={11,12,3,3,1,3};
+        if (fileLevel>=0 && fileLevel<6) areaLimit=nomadAreas[fileLevel];
+    }
+    for (int a = 0; a < areaLimit; ++a) {
         char rel[64];
         std::snprintf(rel, sizeof(rel), "detail\\d%d_f%d_l%d_a%d.bin", dungeon, floor, fileLevel, a);
         const std::string path = greeneye::DataPath(rel);
@@ -3374,14 +3375,8 @@ bool DrawHdMinimap(void* widgetRaw, float vx, float vy, float vw, float vh, floa
 }
 
 // Under the markers: the dark ground, the dungeon seen from above and the footprints
-namespace spin {
-extern bool g_on;
-void Draw(void* widgetRaw, float left, float top, float right, float bottom); // dungeon_spin.inl
-void Leave();
-}
 void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     if (!MapActive() || !widgetRaw) {
-        if (spin::g_on) spin::Leave();
         return;
     }
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
@@ -3397,11 +3392,6 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     DrawSolidRectAbs(widgetRaw, left, areaTop, right - left, bottom - areaTop, 0xff2b2b2bu, 1.0f);
     // (and the bottom-left corner on down, left of the key hints: the game's stats peeked out there, 2026-11-14)
     DrawSolidRectAbs(widgetRaw, left, bottom, 440.0f, 86.0f, 0xff2b2b2bu, 1.0f);
-    if (spin::g_on) { // the spin view: its own picture of the dungeon, in the map's place
-        DrawSolidRectAbs(widgetRaw, left, top, right - left, bottom - top, 0xff0a0c0bu, 1.0f);
-        if (UiDrawPassNow()) spin::Draw(widgetRaw, left, top, right, bottom);
-        return;
-    }
     float bx0, bz0, bx1, bz1;
     if (MapBounds(bx0, bz0, bx1, bz1)) {
         const float sx0 = originX + bx0 * zoom, sx1 = originX + bx1 * zoom;
@@ -3516,8 +3506,10 @@ void DrawMapPlan(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
         }
         aboveY.swap(bestY);
     }
-    // A vault's or spire's traps on the level shown
-    if (IsVault(g_mapDungeon)) {
+    // All dungeon types share the hazard data and level filter.
+    const bool showHazards = g_mapDungeon >= 0 && g_mapDungeon < int(g_dungeonCount);
+    g_mapTrapKinds = 0;
+    if (showHazards) {
         UpdateTrapLive(g_mapPx, g_mapPy, g_mapPz);
         UpdateFireballs(g_mapPx, g_mapPy, g_mapPz);
         g_mapTrapKinds = DrawTraps(widgetRaw,
@@ -3898,13 +3890,11 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     // In the 3D view too (from DrawSpinPins, no map state): each thing where it stands in the view ("3d view is not
     // including these details for markers", the user, 2026-11-26, of the legend, the teleporters and the numbered beacons)
-    const bool in3d = spin::g_on;
-    if (!in3d && !LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return false;
+    if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return false;
     const float top = rootRect[1] + 114.0f;
     const float viewRight = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float viewBottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 150.0f;
     const auto place = [&](float x, float y, float z, float& sx, float& sy) {
-        if (in3d) return spin::ToScreen(rootRect[0], top, viewRight, viewBottom, x, y + 0.6f, z, sx, sy);
         sx = originX + x * zoom, sy = originY + (mapWorldH - z) * zoom;
         return true;
     };
@@ -3917,7 +3907,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
     int padClick = -1;
     // The door, switch, barrier or trap under the cursor (as DrawMapPlan draws them: a vault's, on the level shown), for
     // Embervale Teleport: it lands beside it (keepOff), never on a plate or in a doorway. No title (the map shows none).
-    if (haveCursor && IsVault(g_mapDungeon) && !in3d) {
+    if (haveCursor && g_mapDungeon >= 0 && g_mapDungeon < int(g_dungeonCount)) {
         LoadTraps();
         const Trap* best = nullptr;
         float bestD = 14.0f;
@@ -3965,7 +3955,7 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
         const Beacon& b = g_beacons[d.firstBeacon + i];
         float sx = 0.0f, sy = 0.0f;
         const bool seen = place(b.x, b.y, b.z, sx, sy);
-        if (!in3d) sx += 12.0f, sy -= 14.0f; // (beside the game's own pin; in the 3D view the badge stands for it)
+        sx += 12.0f, sy -= 14.0f; // (beside the game's own pin; in the 3D view the badge stands for it)
         LevelPos at(b.x, b.z);
         if ((g_mapFloor >= 0 && FloorAt(g_mapDungeon, b.y) != g_mapFloor) || OffMapLevel(b.y)) continue; // only the floor shown's beacons
         ++shownBeacons;
@@ -3997,8 +3987,8 @@ bool DrawMapBeacons(void* widgetRaw, const float* rootRect, uint8_t* mapState, b
             if (clicked && reached) InterlockedExchange(&hhp->request, static_cast<LONG>(0x80000000u | g_mapDungeon << 8 | i));
         }
     }
-    // A vault's or spire's legend, lower left: the symbols it uses, each as the map draws it
-    if (IsVault(g_mapDungeon))
+    // Include the hazard key in halls when there are visible hazards.
+    if (IsVault(g_mapDungeon) || g_mapTrapKinds)
         DrawVaultLegend(widgetRaw, rootRect[0] + 24.0f, rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 64.0f - 16.0f, g_mapTrapKinds, shownBeacons,
                         shownPads, shownExits);
     if (padClick >= 0) g_clickedPad = padClick;

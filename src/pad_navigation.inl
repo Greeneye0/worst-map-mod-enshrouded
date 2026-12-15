@@ -3,7 +3,7 @@
 struct PadView {
     int site = -1, part = -1, level = 0, zoom = -1, fit = -1;
     float x = 0, z = 0;
-    bool outside = false, spin = false, live = false;
+    bool outside = false, live = false;
     halls::spin::Camera camera{};
     uint64_t seq = 0;
 };
@@ -19,8 +19,6 @@ PadView CurrentPadView(uint8_t* state) {
     v.part = halls::g_mapFloor;
     v.level = halls::g_mapLevel;
     v.outside = halls::g_mapOverworld;
-    v.spin = halls::spin::g_on;
-    v.camera = halls::spin::g_cam;
     v.fit = halls::g_mapFitStep;
     if (auto* mv = *reinterpret_cast<uint8_t**>(state+8)) {
         float height = *reinterpret_cast<float*>(mv+0x3c);
@@ -48,7 +46,6 @@ PadView PadLanding(PadView v,const halls::PadExit& link) {
     v.outside = link.outside;
     v.live = false;
     if (v.outside) {
-        v.spin = false;
         v.zoom = kOverworldFirstStep;
     } else {
         halls::PlaceLevel(v.site,b.x,b.y,b.z,v.part,v.level);
@@ -61,7 +58,7 @@ PadView PadLanding(PadView v,const halls::PadExit& link) {
 
 void ApplyPadView(uint8_t* state,const PadView& v) {
     if (v.live) {
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
         if (live_view::OpenFromMap(halls::LevelsBelow(v.site,v.part)+v.level)) {
             halls::g_mapOverworld=false;
             g_exitOrigin=v;
@@ -77,10 +74,6 @@ void ApplyPadView(uint8_t* state,const PadView& v) {
         if (v.part>=0) halls::SelectFloor(v.part);
         halls::ApplyLevel(v.level,true);
     }
-    if (v.spin) {
-        halls::spin::Enter(v.camera.tx,v.camera.h0,v.camera.tz);
-        halls::spin::g_cam=v.camera;
-    } else if (halls::spin::g_on) halls::spin::Leave();
     halls::g_mapFitStep=v.fit;
     auto* mv=*reinterpret_cast<uint8_t**>(state+8);
     if (mv && v.zoom>=0 && v.zoom<kMapZoomStepCount && mv[0x54]==kMapZoomWindow) {

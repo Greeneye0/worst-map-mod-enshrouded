@@ -57,6 +57,8 @@ struct LiveDungeonMesh {
                 }
             }
         };
+        for (const auto& s : live_floor::floodedShafts)
+            if (s.site==site) shaft({s.x,s.z,s.bed,s.lip}, "Flooded shaft", 2.5f);
         for (const auto &l : halls::kLiftShafts)
             shaft(l, "Lift");
         for (const auto &c : halls::kClimbShafts) {
@@ -91,13 +93,16 @@ struct LiveDungeonMesh {
         const int reach = std::min(350, int(g_dist * 1.6f) + 12);
         // Outside the live terrain footprint, show the mapped surface of
         // this storey at its real elevation. Share the fade with the sky mask.
+        const bool basinFlight=g_flight.active && live_floor::nomad_basin::InFlightVolume(site,x,focusY,z);
+        const bool basin = basinFlight || (live_floor::nomad_basin::OnSheet(site,lv.lo,lv.hi) &&
+            live_floor::nomad_basin::Near(x,z) && cavityCut>=133 && cavityCut<=183);
         const bool wide = remote && (lv.w>44 || lv.h>44);
         // At overview scale the cut plane cannot follow the elevation changes
         // across a whole hall. Blend the centre onto the same surface too.
         const float zoom=std::clamp((g_dist-130.f)/150.f,0.f,1.f);
         const float overview=zoom*zoom*(3-2*zoom);
         const auto distanceFade = [&](float wx,float wz) {
-            if (!wide) return 0.f;
+            if (!wide || (basin && live_floor::nomad_basin::Near(wx,wz))) return 0.f;
             const float dx=wx-x,dz=wz-z;
             const float t=std::clamp((dx*dx+dz*dz-44.f*44.f)/(74.f*74.f-44.f*44.f),0.f,1.f);
             return overview+(1-overview)*t*t*(3-2*t);
@@ -105,6 +110,9 @@ struct LiveDungeonMesh {
         bool visible = false;
         live_floor::FrameBounds bounds;
         auto stamp = [&](P a) {
+            // Upper passages on this sheet otherwise expose the exterior lava
+            // beyond the walls. Keep the approach through the east doorway.
+            if (basin && a.x>=180 && a.x<360 && (a.z<9870 || a.z>9998 || a.y>cavityCut+1)) return;
             bounds.Include(a.x,a.z);
             halls::spin::Vtx q{};
             if (!Project(a, q))
@@ -126,6 +134,7 @@ struct LiveDungeonMesh {
         };
         const auto mark = [&](float wx,float wy,float wz) { stamp({wx,wy,wz}); };
         live_floor::FrameCells(site,lv,x,z,reach,focusY,false,mark);
+        live_floor::nomad_basin::Frame(site,lv.lo,lv.hi,x,z,reach*2.f,cavityCut,mark,basinFlight);
         if (below)
             live_floor::FrameCells(site,*below,x,z,std::min(reach,90),focusY,true,mark);
         for (const auto& well : lv.rows.wells) {
@@ -292,7 +301,7 @@ struct LiveDungeonMesh {
             }
         // Keep work bounded even on sprawling Hollow Halls. Draw a muted
         // relief only where the active floor and its shafts are absent.
-        int budget = 24000;
+        int budget = basinFlight ? 0 : 24000;
         for (const auto *level : others) {
             if (!level || level == &lv || budget <= 0) continue;
             const int mx = int((x-level->x0)*0.5f), mz = int((z-level->z0)*0.5f);

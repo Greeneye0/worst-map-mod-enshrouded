@@ -7,6 +7,50 @@
 #include <utility>
 
 namespace live_floor {
+// The engine streams individual regions, with no total or completion event.
+// Stop once nearby reads go quiet. Cached views and builds without a mesh
+// reader use the bounded no-samples path. Never restart on a late read.
+struct RemoteLoading {
+    uint64_t start=0, last=0, fade=0;
+    unsigned reads=0;
+    float Alpha(uint64_t now,unsigned count) {
+        if (!start) return 0;
+        if (count!=reads) { reads=count; last=now; }
+        if (!fade && (now-start>=18000 ||
+            // Mesh reads precede visible geometry by up to two seconds
+            // in the Hidden Tomb overview. Allow the render queue to drain.
+            (last && now-last>=2750))) fade=now;
+        if (!fade) return 1;
+        if (now-fade>=300) { start=0; return 0; }
+        return 1.f-float(now-fade)/300.f;
+    }
+};
+// A teleporter boundary is not a floor boundary when a physical shaft
+// crosses it. Keep the original part IDs for tiles, hazards and pad links.
+// Conservatory: continuous empty columns at X3087..3089 Z7624..7628,
+// water at 727, limestone bed at 716. The pipe lip is on the west side.
+struct FloodedShaft {
+    int site;
+    float x,z,bed,lip;
+};
+inline constexpr FloodedShaft floodedShafts[]={{11,3087,7626,716,760}};
+inline bool ConnectedSections(int site) {
+    for (const auto& s:floodedShafts) if (s.site==site) return true;
+    return false;
+}
+
+// A side room can have an intermediate floor number without passing
+// through the shaft. Preview the actual landing under the opening.
+template<class Grid,class Score>
+const Grid* ShaftBelow(int site,const Grid& floor,const Grid* fallback,
+                       const std::vector<const Grid*>& others,Score score) {
+    for (const auto& s:floodedShafts) {
+        if (site!=s.site || score(floor,s.x,s.lip,s.z)>4.5f) continue;
+        for (const auto* other:others)
+            if (other && score(*other,s.x,s.bed,s.z)<=4.5f) return other;
+    }
+    return fallback;
+}
 // A route starting halfway up a dungeon can span several other levels.
 // Compare only columns with separate vertical spans. Crossings and a few
 // isolated samples shouldn't decide the order of two whole floors.
@@ -155,6 +199,89 @@ struct FloorWheel {
         return dir;
     }
 };
+
+// A lower passage can bias the all-storey slope fit across an otherwise
+// level room. Look only at the selected floor near the focus. Count distant
+// heights against the majority too, so a ramp cannot masquerade as a deck.
+template<class Grid>
+bool LevelRoom(const Grid& grid,float x,float y,float z,float radius) {
+    if (grid.span.empty()) return false;
+    const int cx=int(std::floor((x-grid.x0)*0.5f)), cz=int(std::floor((z-grid.z0)*0.5f));
+    const int r=int(std::ceil(radius*0.5f)), base=int(std::round(y));
+    int bins[9]{}, total=0;
+    for (int j=std::max(0,cz-r);j<=std::min(grid.h-1,cz+r);++j)
+        for (int i=std::max(0,cx-r);i<=std::min(grid.w-1,cx+r);++i) {
+            const float dx=grid.x0+2*i+1-x, dz=grid.z0+2*j+1-z;
+            if (dx*dx+dz*dz>radius*radius) continue;
+            const int h=grid.span[2*(size_t(j)*grid.w+i)];
+            if (h==65535) continue;
+            ++total;
+            if (std::abs(h-base)<=4) ++bins[h-base+4];
+        }
+    if (total<24) return false;
+    for (int k=1;k<=7;++k)
+        if (bins[k]*3>=total*2 && (bins[k-1]+bins[k]+bins[k+1])*20>=total*17) return true;
+    return false;
+}
+
+// Nomad Highlands, lower lava bed. Its open cross sections at Y155 give
+// these west/east limits every eight metres, including the pillars.
+// They only contribute to the live view, never to floor or teleport picks.
+namespace nomad_basin {
+struct Span { int west, east; };
+inline constexpr Span spans[] = {
+    {237,309}, {190,338}, {193,341}, {183,363},
+    {183,363}, {193,354}, {193,354}, {184,357},
+    {184,357}, {194,354}, {193,354}, {194,363},
+    {187,363}, {193,344}, {193,340}, {237,309}
+};
+inline bool OnSheet(int site, int lo, int hi) {
+    // Both the lava bed and the landing look into the open chamber.
+    // The older five-sheet data grouped the landing with the entrance.
+    return site==2 && ((lo==122 && hi==223) || (lo==140 && hi==254) || (lo==133 && hi==435));
+}
+inline bool Near(float x,float z) {
+    return x>=180 && x<=365 && z>=9870 && z<=9998;
+}
+// The lava is at Y133 and the vault closes around Y260. Free flight
+// crosses several numbered sheets before leaving this one open volume.
+inline bool InFlightVolume(int site,float x,float y,float z) {
+    return site==2 && Near(x,z) && y>=130 && y<=264;
+}
+inline float Top(int site,int lo,int hi,float x,float z,float focus,float eye) {
+    // Keep the pillars above the landing while remaining below the entry roof.
+    if (!OnSheet(site,lo,hi) || !Near(x,z) || focus<130 || focus>156) return 0;
+    return std::min(160.f,eye-1.1f);
+}
+template<class Stamp>
+void Frame(int site,int lo,int hi,float x,float z,float reach,float cut,Stamp stamp,bool flight=false) {
+    const bool volume=flight && site==2 && Near(x,z);
+    if ((!volume && (!OnSheet(site,lo,hi) || cut>183)) || cut<133 || cut>270 ||
+        x+reach<180 || x-reach>365 || z+reach<9870 || z-reach>9998) return;
+    int row=9870;
+    for (auto span : spans) {
+        for (int wz=row+2; wz<row+8; wz+=4) {
+            if (std::fabs(wz-z)>reach) continue;
+            for (int wx=span.west+1; wx<=span.east; wx+=4) {
+                if (std::fabs(wx-x)>reach) continue;
+                // Fill the projected depth as well as the footprint, so the
+                // far wall remains visible as the camera tilts toward it.
+                for (float y=134; y<cut; y+=8) stamp(float(wx),y,float(wz));
+                stamp(float(wx),cut,float(wz));
+            }
+        }
+        row+=8;
+    }
+}
+} // namespace nomad_basin
+
+// Hidden Tomb Entry's upper hall has recessed traps and a tall central
+// aisle. Keep one slice through the walls below the side-room roof ribs.
+// Leave the raised exit and the lower passage on their own survey.
+inline float TombHallTop(int site,int lo,float focus,float eyeY) {
+    if (site!=90 || lo!=1276 || focus<1276 || focus>1281) return 0;
+    return std::min(1284.4f,eyeY-1.1f);
+}
 
 // The exclusive upper bound includes the last metre of stairs. Avoid
 // cutting across a short flight as the focus moves between its ends.
@@ -879,6 +1006,29 @@ struct Rows {
     // under the next storey. A nearest-cell lookup jumps between all three.
     // Only lock when a narrow, continuous band owns two thirds of the map.
     int walkY = 0, walkLow = 0, walkHigh = 0;
+    // A small, mostly horizontal floor immediately under another floor is
+    // one cutaway. Moving the cursor across a stair lip must not lift the
+    // entire picture through the ceiling. Keep all cells for picking.
+    int deckY = 0;
+    template<class Grid> static int DominantDeck(const Grid& grid) {
+        if (grid.w>64 || grid.h>64 || grid.hi-grid.lo>8 || grid.hi-grid.lo<4) return 0;
+        int bins[8]{}, total=0;
+        for (size_t i=0;i<grid.span.size();i+=2) {
+            if (grid.span[i]==65535) continue;
+            const int k=int(grid.span[i])-int(grid.lo);
+            if (k<0 || k>=8) return 0;
+            ++total;
+            ++bins[k];
+        }
+        if (total<64) return 0;
+        for (int k=0;k<8;++k)
+            if (bins[k]*5>=total*3) return int(grid.lo)+k;
+        return 0;
+    }
+    float DeckTop(float upperY) const {
+        if (!deckY || upperY-deckY<3.5f || upperY-deckY>6.f || raisedDeck || walkY) return 0;
+        return std::min(deckY+3.75f,upperY-1.5f);
+    }
     // Stay inside the occupied bounds and near at least one room.
     // A wider view can bridge larger gaps between rooms.
     template<class Grid>
@@ -956,6 +1106,7 @@ struct Rows {
     void Build(const Grid& grid) {
         raisedDeck = 0;
         FindWalkBand(grid);
+        deckY = DominantDeck(grid);
         if (CompactBand(grid.lo,grid.hi) && grid.hi-grid.lo >= 5) {
             unsigned heights = 0;
             for (size_t i=0; i<grid.span.size(); i+=2) {
@@ -1089,18 +1240,33 @@ struct FlightMotion {
 // Free flight owns world altitude. Floor changes only select the map
 // data and label. Prefer nearby scanned passages, with a small bias
 // toward the current floor where the two volumes overlap.
+// A flight can cross empty space between disconnected walkable areas.
+// Bound it at the dungeon perimeter regardless of the current sheet.
+template<class Dungeon>
+void LimitFlight(const Dungeon& site,float& x,float& z) {
+    x=std::clamp(x,site.minX,site.maxX);
+    z=std::clamp(z,site.minZ,site.maxZ);
+}
+
+struct FlightRange {
+    float bottom=1e9f, top=-1e9f;
+    void Include(float lo,float hi) {
+        if (hi<=lo) return;
+        bottom=std::min(bottom,lo);
+        top=std::max(top,hi);
+    }
+};
+
 struct Flight {
     bool active=false;
     float y=0;
     template<class Lookup,class Score>
-    int Track(int current,int count,Lookup lookup,Score score) {
-        float bottom=1e9f, top=-1e9f;
+    int Track(int current,int count,Lookup lookup,Score score,FlightRange range={}) {
         for (int i=0;i<count;++i) if (const auto* level=lookup(i)) {
-            bottom=std::min(bottom,float(level->lo));
-            top=std::max(top,float(level->hi));
+            range.Include(level->lo,level->hi);
         }
-        if (bottom>=top) return current;
-        y=std::clamp(y,bottom,top);
+        if (range.bottom>=range.top) return current;
+        y=std::clamp(y,range.bottom,range.top);
         const int previous=current;
         float best=1e9f;
         for (int i=0;i<count;++i) if (const auto* level=lookup(i)) {

@@ -11,6 +11,7 @@
 //     user 2026-12-10: soft like vanilla, never a strong red, never a flat tint).
 // Off unless the dev op "live hdworld 1" turns it on; no files, no drawing.
 namespace hdworld {
+#include "shroud_islands.h"
 constexpr int kTilePx = 256, kMaxLods = 12, kWorld = 10240;
 // ~144 MiB of pixels kept: two or three detail levels of a 4K screen (160 tiles each), so zooming back and forth finds them
 // ready (220 held barely one level of the 4 px/m pack: the same spot went blurry on every zoom, the user, 2026-12-12)
@@ -180,7 +181,7 @@ bool Load() {
         return false;
     }
     // (the trailing constant: how the Shroud is painted from the data; a new one, new GPU pictures after a hot reload)
-    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0002ull;
+    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0004ull;
     g_ready = true;
     if (g_log) g_log("HD world: %d detail levels, %llu pictures, %.1f MiB; zones %.1f MiB", g_lods, static_cast<unsigned long long>(tiles),
                      size.QuadPart / 1048576.0, g_runs.size() / 1048576.0);
@@ -348,13 +349,12 @@ void BuildGrown() {
     if (g_log) g_log("HD world: Shroud zones grown by %d m (seams and pockets filled)", kGrowCells * kGridM);
 }
 
-void ZoneRow(int z, int xa, int xb, uint8_t* out) {
+void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
     static std::once_flag s_grown;
     std::call_once(s_grown, BuildGrown);
     z = std::clamp(z, 0, kWorld - 1);
     const uint8_t* r = g_runs.data() + g_rowAt[z];
-    int x = 0;
-    while (x < xb) {
+    for (int x = 0; x < xb;) {
         uint16_t c = 0;
         std::memcpy(&c, r, 2);
         const int a = std::max(x, xa), b = std::min(x + c, xb);
@@ -362,6 +362,17 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out) {
         x += c, r += 3;
     }
     if (g_grown.empty()) return;
+    // Islands only undo synthetic fill. Elevated decks can also reveal terrain
+    // over normal Shroud. Keep the zone itself intact for the valley below.
+    auto reveal = [&](const auto& runs, int maxLevel) {
+        auto it = std::lower_bound(std::begin(runs), std::end(runs), z,
+                                   [](const IslandRun& run, int row) { return run.z < row; });
+        for (; it != std::end(runs) && it->z == z && it->west < xb; ++it)
+            for (int x = std::max<int>(it->west, xa); x < std::min<int>(it->east, xb); ++x)
+                raised[x-xa] = out[x-xa] <= maxLevel;
+    };
+    reveal(kIslands, 0);
+    reveal(kBridges, 1);
     const uint8_t* g = g_grown.data() + static_cast<size_t>(z / kGridM) * kGrid;
     for (int x = xa; x < xb; ++x)
         if (!out[x - xa]) out[x - xa] = g[x / kGridM];
@@ -402,15 +413,21 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
     const int W = static_cast<int>(std::ceil((tileMetres + 2 * R) / cs)) + 3, H = W;
     const int xa = std::clamp(mx0, 0, kWorld - 1), xb = std::clamp(mx0 + W * cs, xa + 1, kWorld);
     std::vector<uint8_t> zrow(static_cast<size_t>(xb - xa));
+    std::vector<uint8_t> raised(zrow.size());
     std::vector<uint32_t> sumM(static_cast<size_t>(W + 1) * (H + 1), 0), sumD(sumM.size(), 0); // integral images
+    std::vector<uint32_t> sumHigh(sumM.size(), 0);
     for (int r = 0; r < H; ++r) {
-        ZoneRow(std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1), xa, xb, zrow.data());
-        uint32_t rm = 0, rd = 0;
+        std::fill(raised.begin(), raised.end(), uint8_t(0));
+        ZoneRow(std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1), xa, xb, zrow.data(), raised.data());
+        uint32_t rm = 0, rd = 0, rh = 0;
         for (int c = 0; c < W; ++c) {
-            const uint8_t l = zrow[std::clamp(mx0 + c * cs + cs / 2, xa, xb - 1) - xa];
+            const int ix = std::clamp(mx0 + c * cs + cs / 2, xa, xb - 1) - xa;
+            const uint8_t l = zrow[ix];
+            rh += raised[ix];
             rm += l ? 1u : 0u, rd += l > flame ? 1u : 0u;
             const size_t at = static_cast<size_t>(r + 1) * (W + 1) + c + 1, up = static_cast<size_t>(r) * (W + 1) + c + 1;
             sumM[at] = sumM[up] + rm, sumD[at] = sumD[up] + rd;
+            sumHigh[at] = sumHigh[up] + rh;
         }
     }
     // The integral image covers the entire tile plus the smoothing margin.
@@ -446,6 +463,21 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             float dead = box(sumD, k0, r0, k1, r1) / n;
             const float ms = m * m * (3 - 2 * m); // (smoothstep: soft at both ends of the fade; deadly keeps its share)
             dead *= ms / m, m = ms;
+            // Keep the broad outer cloud fade, but resolve islands with a much
+            // smaller footprint. Sample in world space across tile boundaries.
+            float rim = 0.f;
+            if (sumHigh.back()) {
+                const float radius = std::max(1.f, mpp * 0.65f);
+                const int left = std::max(0, int((x - radius - mx0) / cs));
+                const int right = std::min(W, int((x + radius - mx0) / cs) + 1);
+                const int top = std::max(0, int((mz0 - z - radius) / cs));
+                const int bottom = std::min(H, int((mz0 - z + radius) / cs) + 1);
+                const float high = box(sumHigh,left,top,right,bottom) / ((right-left)*(bottom-top));
+                rim = 4.f * high * (1.f-high) * m * share;
+                const float cover = 1.f - high*high*(3.f-2.f*high);
+                dead *= cover;
+                m *= cover;
+            }
             float r = static_cast<float>(px & 0xff), g = static_cast<float>((px >> 8) & 0xff), b = static_cast<float>((px >> 16) & 0xff);
             // the ground greyed (cool), so nothing under the Shroud keeps a colour of its own
             const float grey = (r + g + b) / 3.0f, kg = 0.92f * m * share;
@@ -466,6 +498,8 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
                         sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d);
             const float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
             r += (sr - r) * a, g += (sg - g) * a, b += (sb - b) * a;
+            const float edge = 0.48f * rim;
+            r += (255.f-r)*edge, g += (225.f-g)*edge, b += (157.f-b)*edge;
             px = (alpha << 24) | (static_cast<uint32_t>(std::clamp(b, 0.0f, 255.0f)) << 16) | (static_cast<uint32_t>(std::clamp(g, 0.0f, 255.0f)) << 8) |
                  static_cast<uint32_t>(std::clamp(r, 0.0f, 255.0f));
         }

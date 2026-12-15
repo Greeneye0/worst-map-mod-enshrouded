@@ -61,18 +61,32 @@ bool Peek(const void* p, T& out) {
     SIZE_T n = 0;
     return p && ReadProcessMemory(GetCurrentProcess(), p, &out, sizeof(out), &n) && n == sizeof(out);
 }
+// One registry entry's box, and whether it looks like a base: 20..400 m across, inside the world. The height is not
+// looked at (aerospace's base, 2026-12-13, was never found while 9 bases here all passed; one odd entry, the height being
+// the likeliest, made the whole registry count as "not the registry").
+bool EntryBox(const uint8_t* reg, uint32_t i, float (&lo)[3], float (&hi)[3]) {
+    return Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0xf0, lo) && Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0x100, hi);
+}
+bool SaneBox(const float (&lo)[3], const float (&hi)[3]) {
+    const float sx = hi[0] - lo[0], sz = hi[2] - lo[2];
+    return std::isfinite(sx) && std::isfinite(sz) && sx >= 20.0f && sx <= 400.0f && sz >= 20.0f && sz <= 400.0f &&
+           lo[0] > -100.0f && hi[0] < 20000.0f && lo[2] > -100.0f && hi[2] < 20000.0f;
+}
+// The player's zone in this registry. An odd entry is passed over rather than failing the lot, as long as most entries
+// are sane (a stray pointer met while looking for the registry is not).
 bool ZoneIn(const uint8_t* reg, float px, float pz, BuildZoneBox& out) {
     uint32_t count = 0;
     if (!Peek(reg + 0x24, count) || count == 0 || count > 64) return false;
     bool found = false;
+    uint32_t sane = 0;
     for (uint32_t i = 0; i < count; ++i) {
         float lo[3], hi[3];
-        if (!Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0xf0, lo) || !Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0x100, hi)) return false;
-        const float sx = hi[0] - lo[0], sy = hi[1] - lo[1], sz = hi[2] - lo[2];
-        if (!(sx >= 20.0f && sx <= 400.0f && sz >= 20.0f && sz <= 400.0f && sy >= 20.0f && sy <= 400.0f) || !(lo[0] > -100.0f && hi[0] < 20000.0f && lo[2] > -100.0f && hi[2] < 20000.0f)) return false; // (not the registry)
+        if (!EntryBox(reg, i, lo, hi)) return false;
+        if (!SaneBox(lo, hi)) continue;
+        ++sane;
         if (!found && px >= lo[0] && px < hi[0] && pz >= lo[2] && pz < hi[2]) out = BuildZoneBox{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]}, found = true;
     }
-    return found;
+    return found && sane * 2 >= count;
 }
 uint8_t* s_world = nullptr; // the client world the registry was found in, and where
 int s_offset = 0;
@@ -99,8 +113,8 @@ bool AllZones(uint8_t* client, std::vector<BuildZoneBox>& out) {
     if (!Peek(reg + 0x24, count) || count > 64) return false;
     for (uint32_t i = 0; i < count; ++i) {
         float lo[3], hi[3];
-        if (!Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0xf0, lo) || !Peek(reg + 0x30 + static_cast<size_t>(i) * 0x130 + 0x100, hi)) return false;
-        if (!(hi[0] - lo[0] >= 20.0f && hi[0] - lo[0] <= 400.0f && hi[2] - lo[2] >= 20.0f && hi[2] - lo[2] <= 400.0f)) return false;
+        if (!EntryBox(reg, i, lo, hi)) return false;
+        if (!SaneBox(lo, hi)) continue; // (an odd entry: never photographed, so it has no photo to keep)
         out.push_back(BuildZoneBox{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
     }
     return true;
@@ -118,11 +132,8 @@ void Sweep(uint8_t* client) {
     const ULONGLONG now = GetTickCount64();
     if (now < s_next || !g_sweep.load()) return;
     s_next = now + 5000;
-    const auto set = hdworld::hdpatch::Current();
     std::vector<BuildZoneBox> zones;
-    if (!set || set->empty() || !AllZones(client, zones)) return;
-    if (static_cast<int>(zones.size()) != s_logged && g_log) g_log("Base photo: %zu base(s) in this world, %zu photo(s)", zones.size(), set->size());
-    s_logged = static_cast<int>(zones.size());
+    if (!hdworld::hdpatch::HaveWorld() || !AllZones(client, zones)) return;
     auto has = [&](const hdworld::hdpatch::Patch& q) {
         for (const BuildZoneBox& z : zones) {
             const float cx = (z.minX + z.maxX) * 0.5f, cz = (z.minZ + z.maxZ) * 0.5f, half = std::min(kMaxHalf, std::max(z.maxX - z.minX, z.maxZ - z.minZ) * 0.5f);
@@ -130,6 +141,13 @@ void Sweep(uint8_t* client) {
         }
         return false;
     };
+    static std::string s_claimed; // the world and base count the shared file was last looked at for
+    const std::string claimKey = hdworld::hdpatch::g_world + "/" + std::to_string(zones.size());
+    if (!zones.empty() && claimKey != s_claimed) s_claimed = claimKey, hdworld::hdpatch::ClaimLegacy(has); // (the photos of the shared file of before, that are this world's)
+    const auto set = hdworld::hdpatch::Current();
+    if (!set || set->empty()) return;
+    if (static_cast<int>(zones.size()) != s_logged && g_log) g_log("Base photo: %zu base(s) in this world, %zu photo(s)", zones.size(), set->size());
+    s_logged = static_cast<int>(zones.size());
     std::vector<std::pair<int, int>> gone;
     std::map<std::pair<int, int>, int> missing;
     for (const auto& q : *set) {
@@ -219,6 +237,7 @@ bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
     g_cx = (zone.minX + zone.maxX) * 0.5f, g_cz = (zone.minZ + zone.maxZ) * 0.5f;
     g_half = std::min(kMaxHalf, std::max(zone.maxX - zone.minX, zone.maxZ - zone.minZ) * 0.5f);
     g_kept = Kept{g_clean, g_lights, g_shroudOff, g_cutAuto, g_northUp, g_distChosen, g_glide, g_on, g_cutMode, g_cut, g_distMax, g_tilt, g_yaw, g_fovWant, g_dist, g_distGoal, g_panX, g_panZ};
+    g_liveInputActive = false;
     g_photo = true, g_clean = true, g_lights = false, g_distMax = 2000.0f, g_shroudOff = true;
     g_cutAuto = false, g_cutMode = 0, g_cut = 0.0f, g_northUp = true, g_yaw = 0.0f, g_tilt = 1.5699f;
     g_fov = std::max(2.0f * 0.0174533f, 2.0f * std::atan((g_half + kFeather) / kHeight)); // the zone and a margin fill the picture's height
@@ -235,6 +254,9 @@ bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
         if (g_log) g_log("Base photo: the camera hook is not there (game build changed?); no base photos this run");
         return false;
     }
+    // Measure on the render thread before settling the camera.
+    vein_surface::grab::g_photoFraction = 0.f;
+    vein_surface::grab::g_ask = 4;
     g_step = Step::Settling, g_stepTick = GetTickCount64();
     if (g_log) g_log("Base photo: started over %.0f, %.0f (%.0f m square), view angle %.2f deg, game hour %.2f (light %d)", g_cx, g_cz, g_half * 2.0f, g_fov * 57.2958f, g_hour, LightOf(g_hour));
     return true;
@@ -354,6 +376,31 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
               100.0 * covered / (static_cast<double>(n) * n), gain[0], gain[1], gain[2], offset[0], offset[1], offset[2], saved ? "saved" : !noonLight ? "not noon light (the lighting had not followed the clock), NOT saved" : hazy >= 3 ? "washed out (rain or fog), NOT saved" : "NOT saved");
 }
 
+// Why no base was found here, once a map opening (at most once a minute): the registry's entries and where the player is.
+// For players whose base is never photographed (aerospace, 2026-12-13: no "Base photo" line in the whole log).
+void LogNoZone(uint8_t* client, float px, float pz) {
+    static ULONGLONG s_last = 0, s_opening = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_log || s_opening == g_mapOpenTick || (s_last && now - s_last < 60000)) return;
+    s_last = now, s_opening = g_mapOpenTick;
+    uint8_t* world = GetClientWorld(client), *reg = nullptr;
+    const int offset = s_offset ? s_offset : 0x3f18;
+    uint32_t count = 0;
+    if (!world || !Peek(world + offset, reg) || reinterpret_cast<uintptr_t>(reg) < 0x10000 || !Peek(reg + 0x24, count)) {
+        g_log("Base photo: no build zone found at %.0f, %.0f (no base registry at client world +0x%x)", px, pz, offset);
+        return;
+    }
+    g_log("Base photo: no build zone found at %.0f, %.0f; client world +0x%x holds %u entr%s", px, pz, offset, count, count == 1 ? "y" : "ies");
+    for (uint32_t i = 0; i < count && i < 64; ++i) {
+        float lo[3], hi[3];
+        if (!EntryBox(reg, i, lo, hi)) break;
+        const float dx = px < lo[0] ? lo[0] - px : px > hi[0] ? px - hi[0] : 0.0f, dz = pz < lo[2] ? lo[2] - pz : pz > hi[2] ? pz - hi[2] : 0.0f;
+        if (dx + dz < 500.0f || !SaneBox(lo, hi)) // (the bases near, and any odd one)
+            g_log("Base photo:   %u: %.0f..%.0f, %.0f..%.0f, %.0f..%.0f (%.0f x %.0f x %.0f m)%s, %.0f m away", i, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2],
+                  hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], SaneBox(lo, hi) ? "" : " odd", std::sqrt(dx * dx + dz * dz));
+    }
+}
+
 // Every UI frame (the pass that draws), right after the live view's own turn
 void Tick(uint8_t* client) {
     if (!client || !UiDrawPassNow()) return;
@@ -370,6 +417,16 @@ void Tick(uint8_t* client) {
             return;
         }
         if (g_noon.load()) NoonTick(client);
+        if (g_step == Step::Settling) {
+            const float fraction = vein_surface::grab::g_photoFraction.load();
+            // Build uses the cropped image height and its original vertical
+            // angle. Widen only the game camera to keep metres per pixel.
+            if (fraction > 0.f && fraction < 1.f && live_view::g_fovWant == g_fov) {
+                live_view::g_fovWant = 2.f * std::atan(std::tan(g_fov*0.5f)/fraction);
+                g_stepTick = now;
+                if (g_log) g_log("Base photo: fitting full zone into %.1f%% of frame height",fraction*100.f);
+            }
+        }
         if (g_step == Step::Settling && now - g_stepTick >= kSettleMs) {
             g_seqWas = vein_surface::grab::g_resultSeq.load(), g_failWas = vein_surface::grab::g_failSeq.load();
             vein_surface::grab::g_ask = 3;
@@ -397,7 +454,7 @@ void Tick(uint8_t* client) {
     }
     const bool force = g_force.load() != 0;
     if ((!g_auto.load() && !force) || !mapOpen || now - g_mapOpenTick < kMapOpenMs || g_working.load() || live_view::g_on || g_noCamera) return;
-    if (!hdworld::g_on.load() || !hdworld::Load()) return;
+    if (!hdworld::g_on.load() || !hdworld::Load() || !hdworld::hdpatch::HaveWorld()) return; // (a photo is kept with its world)
     const float hour = g_noon.load() ? 12.0f : GameHour(client); // (noon is made for the shot)
     float px = 0, pz = 0;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
@@ -420,6 +477,7 @@ void Tick(uint8_t* client) {
         Begin(px, pz, z);
         return;
     }
+    LogNoZone(client, px, pz);
     if (force) {
         g_force = 0;
         if (g_log) g_log("Base photo: asked, but the player is in no build zone");

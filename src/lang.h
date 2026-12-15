@@ -21,7 +21,7 @@ enum class Str : int {
     AncientSpire, FlameAltarHome, FlameSanctum, NightSanctum, GemForge, AncientObelisk, WaterSource,
     FastTravelPoint, ElixirWell, CatacombsTomb, AncientVault, ShroudLair, HollowHalls, HiddenTomb,
     GoldChest, SilverChest, TownSettlement, Farmstead, SurvivorCamp, MineQuarry, CavePassage,
-    EnemyEncampment, BalefireGarrison, MainQuest, SideQuest, CompletedQuests, LoreRumor, PlayerGrave, OtherPlayers,
+    EnemyEncampment, BalefireGarrison, MainQuest, SideQuest, MissedQuests, CompletedQuests, LoreRumor, PlayerGrave, OtherPlayers,
     GoldSarcophagus, SilverSarcophagus, ChestLocked, CustomPin, MapLocation, OtherPlayer,
     TypeToSearch, MatchesFmt, HiddenFmt, FiltersFmt, AllMatchingFmt, AllNamedFmt, ZeroVisibleFmt,
     LockedTag, HiddenTag,

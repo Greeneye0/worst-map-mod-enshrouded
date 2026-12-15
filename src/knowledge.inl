@@ -235,7 +235,7 @@ bool IsUniqueSpot(size_t d) {
 }
 
 const void* DepositIcon(size_t d) {
-    if (IsUniqueSpot(d)) {
+    if (IsUniqueSpot(d) || (IsKnowledgeDeposit(d) && kOreDeposits[d].ore==kSoulsFirst)) {
         const uint8_t* icon = kKnowledgeIcon[d - kKnowledgeFirstDeposit];
         for (size_t i = 0; i < 16; ++i) {
             if (icon[i]) return icon;
@@ -1020,7 +1020,7 @@ int KnowledgeRemaining(size_t ore) {
     int n = 0;
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
-        if (kOreDeposits[d].ore == ore && !KnowledgeDone(d)) ++n;
+        if (kOreDeposits[d].ore == ore && !KnowledgeDone(d) && !MissedSoul(d)) ++n;
     }
     return n;
 }

@@ -46,29 +46,4 @@ rebuild(H,{49:(cells,levels,pin,None)},Path('../../build/hunter'),H.nb)
 
 # Preserve existing trap indices and the parallel spike wiring table.
 import struct
-data = Path('../../data/traps.bin').read_bytes()
-magic,n = struct.unpack_from('<4sI',data)
-end = 8+24*n
-tag,ns = struct.unpack_from('<4sI',data,end)
-assert magic==b'TRP1' and tag==b'SRC1' and len(data)==end+8+12*ns+4*n
-records = set(struct.iter_unpack('<B3x3f8x',data[8:end]))
-# The Hunter complex is a cave in the level index, so make_traps.py's
-# vault_v0? scan misses the doors on all three storeys.
-add = []
-for (_,nm),ps in sorted(spawn.items(),key=lambda item:item[0][1]):
-    if nm.startswith(('Prop_Door_Large_Ancient','Prop_Door_Small_Ancient','Prop_Door_Huge_Ancient')):
-        kind = 5
-    elif nm == 'Prop_Logic_Button02_Indicator':
-        kind = 11
-    else:
-        continue
-    for x,y,z in ps:
-        if not (4120<x<4335 and 1800<z<1922 and 817<y<890): continue
-        rec = struct.pack('<BB2x5f',kind,int(kind==5 and 'Logic' in nm),x,y,z,x,z)
-        key = struct.unpack('<B3x3f8x',rec)
-        if key not in records:
-            records.add(key)
-            add.append(rec)
-assert (5,4301.5,850,1869) in records and (5,4301.25,850,1840) in records
-Path('../../build/hunter/traps.bin').write_bytes(struct.pack('<4sI',magic,n+len(add))+
-    data[8:end]+b''.join(add)+data[end:]+bytes([255])*4*len(add))
+import hunter_traps  # append this site's doors to the overlay

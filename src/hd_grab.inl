@@ -10,7 +10,7 @@
 // Everything runs on the render recording thread, inside UpscaleHook, like the game's own download users.
 namespace grab {
 
-std::atomic<int> g_ask{0}; // 1: probe; 2: grab to the file; 3: the whole frame, kept in memory (the base photo)
+std::atomic<int> g_ask{0}; // 1: probe; 2: grab to the file; 3: base photo; 4: measure the safe photo area
 // the last frame asked with 3: half floats R, G, B, A, linear light. g_resultSeq goes up when one arrives, g_failSeq when not.
 std::mutex g_resultLock;
 std::vector<uint16_t> g_result;
@@ -128,12 +128,38 @@ void Save(const void* data, uint32_t w, uint32_t h) {
     if (g_log) g_log("HD grab: %ux%u pixels saved to %s", w, h, path.c_str());
 }
 
+// A base is square. Keep the original frame when it fits, otherwise
+// budget an aligned central square for all download slots together.
+struct PhotoArea { uint32_t width, height; };
+constexpr PhotoArea PhotoSize(uint32_t width, uint32_t height, uint32_t frames, uint32_t chunk) {
+    if (!width || !height || !frames || frames > 8) return {};
+    const uint64_t pixels = chunk / 4 / frames / 8;
+    if (uint64_t(width)*height <= pixels && width >= height) return {width,height};
+    uint32_t lo = 0, hi = std::min(width,height)/16;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi-lo+1)/2;
+        if (uint64_t(mid)*mid*256 <= pixels) lo = mid;
+        else hi = mid-1;
+    }
+    return {lo*16,lo*16};
+}
+static_assert(PhotoSize(2560,1440,3,268435456).width == 1440);
+static_assert(PhotoSize(3840,2160,3,268435456).height == 1664);
+static_assert(PhotoSize(1920,1080,3,268435456).width == 1920);
+static_assert(PhotoSize(3840,2160,3,0).height == 0);
+std::atomic<float> g_photoFraction{0.f};
+
 // Each frame from UpscaleHook, after the game's own upscale and before the mod's pass
 void Tick(void* scope, uint8_t* state) {
     const int ask = g_ask.exchange(0);
     if (!ask && !g_dl) return;
     if (!Find()) return;
     const What w = Look(scope, state);
+    if (ask == 4) {
+        const auto area = PhotoSize(w.width,w.height,w.frames,w.chunk);
+        if (area.height) g_photoFraction = float(area.height)/w.height;
+        return;
+    }
     if (ask) Log(w);
     if (!w.graphics) return;
     if (g_dl) { // a grab is under way: one pop a frame, then the buffer goes once its frame is through
@@ -166,7 +192,8 @@ void Tick(void* scope, uint8_t* state) {
     }
     if (ask != 2 && ask != 3) return;
     // every condition the engine does not check itself
-    const uint32_t gw = ask == 3 ? w.width : std::min<uint32_t>(static_cast<uint32_t>(std::max(16, g_askW.load())), w.width), gh = ask == 3 ? w.height : std::min<uint32_t>(static_cast<uint32_t>(std::max(16, g_askH.load())), w.height);
+    const auto area = PhotoSize(w.width,w.height,w.frames,w.chunk);
+    const uint32_t gw = ask == 3 ? area.width : std::min<uint32_t>(static_cast<uint32_t>(std::max(16, g_askW.load())), w.width), gh = ask == 3 ? area.height : std::min<uint32_t>(static_cast<uint32_t>(std::max(16, g_askH.load())), w.height);
     const uint64_t entry = static_cast<uint64_t>(gw) * gh * 8;
     const char* why = nullptr;
     if (w.format != 0x61 || !w.width || !w.height) why = "the scene colour is not the format expected";
@@ -174,6 +201,8 @@ void Tick(void* scope, uint8_t* state) {
     else if (w.image.id & (1ull << 24)) why = "the handle is a view, not an image";
     else if (w.passOpen) why = "a render pass is open here";
     else if (w.frames < 1 || w.frames > 8) why = "frames in flight out of range";
+    else if (ask == 3 && (!gh || std::fabs(float(gh)/w.height-g_photoFraction.load()) > 0.00001f))
+        why = "base capture dimensions changed or no staging space";
     else if (!w.heap || entry * w.frames > w.chunk / 4) why = "too big for a quarter of the staging chunk";
     else if (w.handlesUsed + 128 >= w.handlesMax) why = "too few dynamic buffer handles left";
     if (why) {

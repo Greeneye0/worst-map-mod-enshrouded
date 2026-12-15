@@ -16,6 +16,63 @@ struct Grid {
 
 int main(int argc, char** argv) {
     {
+        using namespace live_floor::nomad_basin;
+        assert(Top(2,140,254,353,9935,149.5f,210)==160);
+        assert(Top(2,122,223,353,9935,149.5f,210)==160);
+        assert(Top(2,133,435,353,9935,149.5f,210)==160);
+        assert(Top(2,133,435,300,9935,136,158)<158);
+        assert(!Top(2,122,237,353,9935,149,210));
+        assert(!Top(2,133,435,353,9935,201,240));
+        assert(!Top(2,133,435,410,9935,149,210));
+        bool bottom=false, pillar=false, landing=false;
+        auto sample=[&](float x,float y,float z) {
+            assert(x>=180 && x<=365 && z>=9870 && z<=9998);
+            if (std::abs(x-280)<4 && std::abs(z-9935)<4) {
+                bottom |= y==134;
+                pillar |= y==160;
+            }
+            landing |= std::abs(x-353)<4 && std::abs(z-9935)<4;
+        };
+        Frame(2,133,435,353,9935,220,160,sample);
+        assert(bottom && pillar && landing);
+        auto reject=[](float,float,float){assert(false);};
+        Frame(2,133,435,1507,10016,700,160,reject);
+        Frame(2,133,435,353,9935,220,206,reject);
+        Frame(1,133,435,353,9935,220,160,reject);
+        Frame(1,133,435,353,9935,220,206,reject,true);
+        assert(!InFlightVolume(2,280,280,9935));
+        assert(!InFlightVolume(2,1507,205,10016));
+        struct Bounds { float minX,minZ,maxX,maxZ; };
+        const Bounds bounds{180,9870,365,9998};
+        for (int i=212;i<=354;++i) {
+            float x=float(i), z=9935;
+            live_floor::LimitFlight(bounds,x,z);
+            assert(x==i && z==9935);
+        }
+        float x=170,z=10000;
+        live_floor::LimitFlight(bounds,x,z);
+        assert(x==180 && z==9998);
+        for (float y : {139.f,181.f,185.f,204.5f,240.f}) {
+            assert(InFlightVolume(2,280,y,9935));
+            bottom=false;
+            Frame(2,122,237,280,9935,220,y+2.6f,sample,true);
+            assert(bottom);
+        }
+    }
+    {
+        live_floor::RemoteLoading loading{};
+        assert(loading.Alpha(50,0)==0);
+        loading={100};
+        assert(loading.Alpha(110,1)==1 && loading.Alpha(1490,1)==1);
+        assert(loading.Alpha(1550,7)==1 && loading.Alpha(2100,7)==1);
+        assert(loading.Alpha(4300,7)==1 && loading.Alpha(4450,7)==0.5f);
+        assert(loading.Alpha(4600,8)==0 && loading.Alpha(4700,9)==0);
+        loading={100};
+        assert(loading.Alpha(9000,0)==1 && loading.Alpha(18100,0)==1 && loading.Alpha(18400,0)==0);
+        loading={100};
+        assert(loading.Alpha(18100,8)==1 && loading.Alpha(18400,9)==0);
+    }
+    {
         for (int hz : {30,60,120}) {
             live_floor::FlightMotion velocity{};
             float moved=0, rise=0;
@@ -55,6 +112,13 @@ int main(int argc, char** argv) {
         assert(flight.Track(1,2,lookup,score)==0 && flight.y==850);
         flight.y=900;
         assert(flight.Track(0,2,lookup,score)==1 && flight.y==890);
+        live_floor::FlightRange site;
+        site.Include(0,0);
+        site.Include(910,930);
+        flight.y=900;
+        assert(flight.Track(0,2,lookup,score,site)==1 && flight.y==900);
+        flight.y=940;
+        assert(flight.Track(0,2,lookup,score,site)==1 && flight.y==930);
         assert(flight.Track(1,2,lookup,[](const Grid&,float){return 1e9f;})==1);
     }
     for (float focus : {4292.f,4300.f,4310.f}) {
@@ -551,9 +615,72 @@ int main(int argc, char** argv) {
             std::puts("");
         }
     }
-    // A winding route on site 2 is below level 2 but above level 3,
-    // which is itself above level 2. Fall back to the entrance route.
-    assert(groups.at({2,0})[0].fileLevel==0);
+    // Hidden Tomb Entry: the upper hall spans a lower passage. The
+    // recessed focus is two metres below the dominant tiles.
+    const auto& tomb=groups.at({90,0});
+    // Pan from the sarcophagus across the stair lip. The sampled floor
+    // varies by six metres, but the overview must stay below the upper hall.
+    live_floor::Rows tombRows;
+    tombRows.Build(tomb[0]);
+    assert(tombRows.deckY==1271 && tombRows.DeckTop(tomb[1].lo)==1274.5f);
+    assert(!tombRows.DeckTop(1273) && !tombRows.DeckTop(1281));
+    assert(!live_floor::Rows::DominantDeck(tomb[1]));
+    Grid slope=tomb[0];
+    for (size_t i=0;i<slope.span.size();i+=2)
+        if (slope.span[i]!=65535) slope.span[i]=1269+(i/2)%7;
+    assert(!live_floor::Rows::DominantDeck(slope));
+    for (float focus : {1277.f,1279.f,1280.f})
+        for (float eye : {1319.78f,1326.4f,1332.f})
+            assert(live_floor::TombHallTop(90,tomb[1].lo,focus,eye)==1284.4f);
+    assert(live_floor::TombHallTop(90,tomb[1].lo,1279,1284)<1283);
+    assert(!live_floor::TombHallTop(90,tomb[0].lo,1279,1326));
+    assert(!live_floor::TombHallTop(90,tomb[1].lo,1294,1326));
+    assert(!live_floor::TombHallTop(89,tomb[1].lo,1279,1326));
+    assert(live_floor::LevelRoom(tomb[1],6721,1277,6513,31));
+    assert(live_floor::LevelRoom(tomb[1],6723,1277,6526,31));
+    assert(!live_floor::LevelRoom(tomb[0],6723,1277,6526,31));
+    Grid ramp{0,0,12,6,{}};
+    for (int i=0;i<72;++i) {
+        const uint16_t h=100+i%12;
+        ramp.span.insert(ramp.span.end(),{h,h});
+    }
+    assert(!live_floor::LevelRoom(ramp,12,106,6,30));
+    // The pipe and its submerged landing span two teleporter grids.
+    assert(live_floor::ConnectedSections(11) && !live_floor::ConnectedSections(10));
+    const auto& upper=groups.at({11,1});
+    const auto& lowerPart=groups.at({11,0});
+    assert(upper.size()==3 && lowerPart.size()==2);
+    const auto& drop=live_floor::floodedShafts[0];
+    float atPipe=0,atBed=0;
+    assert(live_floor::HeightAt(upper[1],3084.22f,7631.05f,atPipe) && std::abs(atPipe-drop.lip)<=2);
+    assert(live_floor::HeightAt(lowerPart[1],drop.x,drop.z,atBed) && atBed==drop.bed);
+    const auto shaftCost=[](const Grid& g,float x,float y,float z) {
+        float h=0;
+        return live_floor::HeightAt(g,x,z,h) ? std::abs(h-y) : 1e9f;
+    };
+    const std::vector<const Grid*> around{&lowerPart[0],&lowerPart[1],&upper[0],&upper[2]};
+    assert(live_floor::ShaftBelow(11,upper[1],&upper[0],around,shaftCost)==&lowerPart[1]);
+    assert(live_floor::ShaftBelow(10,upper[1],&upper[0],around,shaftCost)==&upper[0]);
+    const Grid* ordered[]={&lowerPart[0],&lowerPart[1],&upper[0],&upper[1],&upper[2]};
+    live_floor::Flight dive{};
+    int showing=3;
+    for (int height=760;height>=716;--height) {
+        dive.y=float(height);
+        showing=dive.Track(showing,5,[&](int i){return ordered[i];},
+            [&](const Grid& g,float y){return shaftCost(g,drop.x,y,drop.z);});
+        assert(dive.y==height && (showing==3 || showing==1));
+        if (height<=727) assert(showing==1);
+    }
+    // Nomad: the entrance used to share the lowest lava bed's sheet.
+    // Each adjacent pair must have direct evidence for ascending order.
+    const auto& nomad=groups.at({2,0});
+    assert(nomad.size()==6);
+    for (size_t i=0;i<nomad.size();++i) {
+        assert(nomad[i].fileLevel==int(i));
+        if (i) assert(live_floor::ClearlyBelow(nomad[i-1],nomad[i]));
+        for (size_t j=0;j<i;++j)
+            assert(!live_floor::ClearlyBelow(nomad[i],nomad[j]));
+    }
     assert(groups.at({1,0})[0].fileLevel==1);
     assert(groups.at({1,0})[1].fileLevel==2);
     assert(groups.at({49,0})[0].fileLevel==0);

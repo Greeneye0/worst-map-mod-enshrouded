@@ -199,12 +199,21 @@ bool MapHidesChest(size_t chest);
 bool DungeonPinHidden(float x, float y, float z);
 }
 
+bool DungeonEntranceType(uint32_t type) {
+    return IsSanctumType(type) || type == 0x41a86870u || type == 0xb824ea45u || // hidden tomb, catacombs
+           type == 0x549e3dbau || type == 0x4ece72ccu || type == 0x2756cf65u || // vault, halls, lair
+           type == 0xa17072beu || type == 0x98b2d65du; // spires
+}
+bool InteriorEntrance(uint32_t type, uint32_t orig) {
+    return type != 0xafce0c5fu && type != 0x454e24f2u &&
+           (DungeonEntranceType(orig) || DungeonEntranceType(type));
+}
 // A marker in another Hollow Hall than the one the map shows. The mod's chest markers go by their hall: gold and silver
 // chests in another hall can be right over or under this one's floors.
 bool MarkerInOtherHall(const uint8_t* m) {
     // The dungeon's spin view draws its own pins where they stand in 3D: the game's, at their flat-map spots, drifted
     // across it (2026-11-25)
-    if (g_liveWorldMap || halls::spin::g_on) return true;
+    if (g_liveWorldMap) return true;
     const uint32_t uid = *reinterpret_cast<const uint32_t*>(m);
     if ((uid & 0xFFFF0000u) == kChestMarkerUidPrefix) {
         const size_t chest = (uid & 0xFFFFu) - 1u;
@@ -214,7 +223,7 @@ bool MarkerInOtherHall(const uint8_t* m) {
     {
         const uint32_t type = *reinterpret_cast<const uint32_t*>(m + 0x30), orig = GetMarkerOrigTypeHash(m);
         // Keep the overworld entrance and its hover title off interior floors.
-        if (halls::MapActive() && (IsSanctumType(orig) || IsSanctumType(type))) return true;
+        if (halls::MapActive() && InteriorEntrance(type, orig)) return true;
         for (uint32_t ph : kCustomPinHashes)
             if (type == ph || orig == ph) {
                 if (halls::DungeonPinHidden(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),

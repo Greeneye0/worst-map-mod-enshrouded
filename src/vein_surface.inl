@@ -306,6 +306,12 @@ uint8_t MeshReadHook(RegionSpan* regions, void* source) {
     const uint8_t result = g_origMeshRead(regions, source);
     greeneye::Lease lease;
     if (!lease || !result) return result;
+    // Remote map streaming is independent of whether vein sight is enabled.
+    if (live_view::g_remoteFocus.load(std::memory_order_relaxed) && regions && regions->data && regions->count<=4)
+        for (uint64_t i=0;i<regions->count;++i) {
+            const auto& r=regions->data[i];
+            if (r.level==6) live_view::NoteTerrainRead(r.first,r.size);
+        }
     const State s = Snapshot();
     if (!s.enabled) return result;
     {

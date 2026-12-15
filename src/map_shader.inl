@@ -36,8 +36,8 @@ const uint8_t* MapCode(const uint8_t* const* codeSlot, const uint64_t* sizeSlot)
     }
 }
 
-#ifdef UMM_DEV_BRIDGE
-// The voxel ("brick") shading, made to work with the live view's level cut (dev build only).
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+// The voxel ("brick") shading, made to work with the live view's level cut.
 //
 // The live view cuts the world level by making the level plane the projection's near plane (map_key_panel.cpp,
 // live_view::RenderProjDetour). Everything drew right with it but the voxel world's textures: walls, floors and lava
@@ -154,7 +154,7 @@ void* Make(void* a, void* b, void* c) {
     uint8_t* desc = static_cast<uint8_t*>(Arg == 1 ? b : c);
     auto** codeSlot = reinterpret_cast<const uint8_t**>(desc + CodeAt);
     const uint8_t* code = lease && desc ? MapCode(codeSlot, reinterpret_cast<const uint64_t*>(desc + SizeAt)) : nullptr;
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     if (!code && lease && desc) {
         if (const uint8_t* fixed = BrickCode(codeSlot, reinterpret_cast<const uint64_t*>(desc + SizeAt))) {
             const uint8_t* own = *codeSlot;
@@ -196,7 +196,7 @@ void Install() {
     };
     uint8_t* fn = M.shader ? M.shaderMaker : nullptr; // (layout_table.cpp: sites[0].pattern)
     if (fn) g_orig[2] = reinterpret_cast<MakeFn>(InstallHook(fn, sites[0].detour, sites[0].length));
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     // (dev: maker A too, for the brick shader's compute modules; push rdi; push r14; sub rsp, 88h; cmp qword [rdx + 18h], 0)
     uint8_t* fnA = M.shaderMakerA;
     if (fnA) g_orig[0] = reinterpret_cast<MakeFn>(InstallHook(fnA, reinterpret_cast<void*>(&Make<0, 0x10, 0x18, 1>), 16)); // (whole instructions, 12 at least)

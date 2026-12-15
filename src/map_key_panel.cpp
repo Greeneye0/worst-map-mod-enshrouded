@@ -53,6 +53,7 @@
 #include "player_markers.h"
 #include "filter_notice.h"
 #include "chest_spawns.h"
+#include "chest_cursor.h"
 #include "chest_halls.h"
 #include "chest_loot_ids.h"
 #include "ore_deposits.h"
@@ -159,6 +160,7 @@ constexpr uint32_t kWoodChestTypeHash = 0x711fcbe5u; // the mod's own row and ma
 constexpr uint32_t kSpoilsTypeHash = 0x711fcbe6u;    // Dungeon Spoils: the Hollow Halls' end-room chests (the mod's own row)
 constexpr uint32_t kOtherPlayerTypeHash = 0x26d18a06u;
 constexpr uint32_t kTownPortalTypeHash = 0x7b0e7a11u; // the mod's own row (no game marker type): Town Portal's portals
+constexpr uint32_t kMissedQuestTypeHash = 0x9c4e7b13u; // internal status only, including legacy preset entries
 constexpr uint32_t kCompletedQuestTypeHash = 0x9c4e7b12u;
 constexpr uint32_t kLockedFastTravelTypeHash = 0x1095684fu;
 // Your waypoint's pin whose row is off: drawn as itself under this stand-in type, which no filter row lists (the
@@ -282,7 +284,11 @@ int OreDepositCount(size_t ore) {
     return ore < kOreCount ? counts[ore] : 0;
 }
 
+// Temporary exception for a single quest target. Never saved to a preset.
+void ClearExactHint();
+size_t g_revealedQuestSpot=kOreDepositCount;
 bool AnyOreEnabled() {
+    if (g_revealedQuestSpot<kOreDepositCount) return true;
     for (bool on : g_oreEnabled) if (on) return true;
     return false;
 }
@@ -498,7 +504,7 @@ volatile bool g_floorWheelEnabled = false;
 // The live view's mouse (dev prototype): while it is up the game's raw mouse input is taken (the game would turn its
 // camera, swing and block), its moves, buttons and wheel kept for the view; with the right button held the moves go
 // through to the game, whose own camera turn is the view's turn and tilt.
-volatile uint64_t g_liveTick = 0; // the last frame the live view drew
+std::atomic<uint64_t> g_liveTick{0}; // last interactive live-view frame
 volatile HWND g_liveHwnd = nullptr; // the window its raw mouse came to
 volatile LONG g_liveDx = 0, g_liveDy = 0, g_liveWheel = 0, g_liveButtons = 0, g_liveLeftDowns = 0; // buttons: 1 left, 2 right
 // ... and its keyboard and left stick: key presses are kept from the game while the view is up (W A S D would walk the
@@ -1305,6 +1311,7 @@ constexpr MarkerRowSpec kCategory0Rows[] = {
     {0x8ba7c122u, 0u, 0, "Lore Rumor (?)", umm_lang::Str::LoreRumor},
     // Lore Notes: a resource row (ore_deposits.h), read ones hidden or greyed like looted chests
     {kOreTypeHashBase + static_cast<uint32_t>(kLoreFirst), 0u, 0, kOreLabels[kLoreFirst], umm_lang::Str::CatQuests},
+    {kOreTypeHashBase + static_cast<uint32_t>(kSoulsFirst), 0u, 0, kOreLabels[kSoulsFirst], umm_lang::Str::CatQuests},
     {0x1ad8f96eu, 0u, 0, "Player Grave", umm_lang::Str::PlayerGrave},
     {kOtherPlayerTypeHash, 0u, 0, "Other Players", umm_lang::Str::OtherPlayers},
 };
@@ -1357,7 +1364,7 @@ static_assert(kUniqueCount == 3, "Unique Weapons, Unique Equipment and Collectib
 static_assert(kSummonsCount == 1, "one Fell Summoning Stone row");
 static_assert(kCosmeticCount == 1, "one Cosmetics row");
 static_assert(kMiningCount + kMaterialsCount + kPlantsCount + kBaitCount + kTreesCount + kBeaconsCount + kWaterCount +
-                  kLoreCount + kBossesCount + kUniqueCount + kSummonsCount + kNightPlantsCount + kCreaturesCount +
+                  kLoreCount + kSoulsCount + kBossesCount + kUniqueCount + kSummonsCount + kNightPlantsCount + kCreaturesCount +
                   kCosmeticCount + kGroundCount + kLatePlantsCount + kLateBaitCount + kLatePlants2Count + kSurfaceCount + kLateMaterialsCount == kOreCount,
               "every row in one category");
 
@@ -1433,9 +1440,9 @@ enum KeyPlace { kKeysMap = 0, kKeysPlay = 1, kKeysVanilla = 2 };
 bool PresetKeyGoingDown(int vk, KeyPlace place); // a key of the mod goes down with this key, in this place: kept from the game
 bool GameTextInputActive();
 bool PlayKeysFree(const uint8_t* client); // below: playing, nothing typed, no live view: the play keys act
-inline bool LiveUp() { // the live view is up (its last frame under a second ago)
-#ifdef UMM_DEV_BRIDGE
-    return GetTickCount64() - g_liveTick < 1000;
+inline bool LiveUp(uint64_t timeoutMs = 1000) {
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+    return g_liveInputActive.load() && GetTickCount64() - g_liveTick.load() < timeoutMs;
 #else
     return false;
 #endif
@@ -1468,7 +1475,7 @@ void LiveKeyLogNote(const MSG& before, const MSG* after) {
     g_liveKeyLog[i] = {GetTickCount64(), GetTickCount64() - g_liveTick, vk, kind, static_cast<uint8_t>(after->message == WM_NULL ? 1 : 0)};
 }
 #endif
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
 // A raw input message kept from the game: Windows still has to clean it up (WM_INPUT's own rule: DefWindowProc must get
 // it). The live view keeps every mouse move and key press from the game, thousands of messages; kept without the
 // clean-up, raw key events stopped arriving at all afterwards and W A S D were dead in the game until it was restarted
@@ -1553,7 +1560,7 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
             SetCursor(nullptr); // (on the window's own thread)
             msg->message = WM_NULL;
         }
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
         if ((msg->message==WM_KEYDOWN || msg->message==WM_KEYUP) &&
             TakeMapKey(static_cast<unsigned>(msg->wParam),msg->message==WM_KEYDOWN))
             msg->message=WM_NULL;
@@ -1563,13 +1570,14 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
         // on to the game untouched. (Not WM_INPUT, which is never withheld: these.)
         // (the wheel's message with them: left through at first, and "When using my scroll wheel on the prototype it is
         // still scrolling through my hotbar", the user, 2026-11-29. The view's own zoom reads the wheel from raw input.)
-        if (((msg->message >= WM_LBUTTONDOWN && msg->message <= WM_XBUTTONDBLCLK) || msg->message == WM_MOUSEHWHEEL) && GetTickCount64() - g_liveTick < 1000) {
+        if (((msg->message >= WM_LBUTTONDOWN && msg->message <= WM_XBUTTONDBLCLK) || msg->message == WM_MOUSEHWHEEL) && LiveUp()) {
             static int s_told = 0, s_toldWheel = 0;
             const bool wheelMsg = msg->message == WM_MOUSEWHEEL || msg->message == WM_MOUSEHWHEEL;
             if ((wheelMsg ? s_toldWheel : s_told) < 12 && g_log) ++(wheelMsg ? s_toldWheel : s_told), g_log("Live view: the window's mouse %s message 0x%x was kept from the game (the view is up)", wheelMsg ? "wheel" : "button", msg->message);
             msg->message = WM_NULL;
         }
-        if (msg->message == WM_INPUT && GetTickCount64() - g_liveTick >= 250) {
+        const bool takeLiveRaw = LiveUp(250);
+        if (msg->message == WM_INPUT && !takeLiveRaw) {
             // (the view is gone: the releases still owed to the presses it kept)
             RAWINPUT ri{};
             UINT size = sizeof(ri);
@@ -1591,7 +1599,7 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
                 }
             }
         }
-        if (msg->message == WM_INPUT && GetTickCount64() - g_liveTick < 250) {
+        if (msg->message == WM_INPUT && takeLiveRaw) {
             RAWINPUT ri{};
             UINT size = sizeof(ri);
             const bool got = GetRawInputData(reinterpret_cast<HRAWINPUT>(msg->lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) !=
@@ -1665,7 +1673,7 @@ LRESULT CALLBACK MapKeyWheelMsgProc(int code, WPARAM wParam, LPARAM lParam) {
                         static_cast<UINT>(-1) &&
                     ri.header.dwType == RIM_TYPEMOUSE) {
                     constexpr USHORT kDown = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_WHEEL;
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
                     if (g_liveWorldMap && g_spinTurning && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
                         g_liveHwnd=msg->hwnd;
                         InterlockedExchangeAdd(&g_liveDx,ri.data.mouse.lLastX);
@@ -1878,7 +1886,7 @@ std::string g_keySearch; // UTF-8
 struct KeySearchMatch {
     bool cat[kCategoryGroupCount]{};
     bool row[kCategoryGroupCount][kMaxCategoryRows]{};
-    std::string place[kCategoryGroupCount][kMaxCategoryRows]; // the place named so that brought the row in
+
     int any = 0;
 };
 KeySearchMatch g_keySearchMatch;
@@ -1909,7 +1917,7 @@ void UpdateKeySearchMatch() {
                     if (hash != row.typeHash && (!row.pairedHash || hash != row.pairedHash) &&
                         (!row.pairedHash2 || hash != row.pairedHash2)) continue;
                     m = true;
-                    g_keySearchMatch.place[c][r] = name;
+
                     break;
                 }
             }
@@ -2090,6 +2098,8 @@ constexpr MapKeySetting kMapKeySettings[] = {
     // The live view (dev builds for now): on / off while playing, and its own keys while it is up (the mouse drags,
     // zooms and turns it; on a controller the right stick turns it as it turns the game's camera)
     {"LiveView", "Ctrl+Shift+L, Pad:LB+Left", &MapKeys::liveView},
+#endif
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     {"LiveViewZoomIn", "PageUp, Pad:LT+A", &MapKeys::liveZoomIn},
     {"LiveViewZoomOut", "PageDown, Pad:LT+B", &MapKeys::liveZoomOut},
     {"LiveViewPanUp", "W, Up, Pad:LT+Up", &MapKeys::liveUp},
@@ -2367,12 +2377,14 @@ DrawExclusion g_hintStrip;
 // spire's diamond is ~50 px across; 16 missed clicks on it). The nearest marker wins, so crowded spots are as before.
 constexpr float kMarkerReach = 26.0f;
 char g_hoverTitleText[128]{}; // the game's hover title (MarkerTitleTextHook) and when it was asked for
+const void* g_hoverTitleOwner = nullptr;
 uint64_t g_hoverTitleTick = 0;
 DrawExclusion g_modTitleBox; // the mod's own hover title, drawn last frame (DrawMapHoverTitle)
 uint64_t g_modTitleBoxTick = 0;
 // The game's marker under the cursor (its hover title's marker, MarkerTitleTextHook), and where its icon was drawn
 // (DrawWorldMapMarkerIconHook: its square, UI px), this frame or the last; the cursor (the World Map's frame)
 const uint8_t* g_hoveredGameMarker = nullptr;
+bool g_titleOnly = false; // A native label overlapping the player arrow is never an interaction target.
 extern uint8_t* g_blankedPin; // a place pin whose id is away while the game builds its card (HideRumorsInner)
 extern uint32_t g_blankedId;
 bool IsBlankedMore(const uint8_t* m);
@@ -2387,6 +2399,7 @@ float g_mapCursor[2]{};
 // The marker the game shows its hover title for, this frame or the last (some, a rumor's "?", are drawn away from their
 // marker's own spot and not through the icon hook: no icon square to test). Its spot.
 bool GameTitledMarker(int32_t& x, int32_t& z) {
+    if (g_titleOnly) return false;
     if (!g_hoveredGameMarker || GetTickCount64() - g_hoveredGameMarkerTick > 150ULL) return false;
     __try {
         x = *reinterpret_cast<const int32_t*>(g_hoveredGameMarker + 0x14);
@@ -2406,6 +2419,7 @@ bool QuestPinHovered() {
     }
 }
 bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
+    if (g_titleOnly) return false;
     const uint64_t now = GetTickCount64();
     if (!g_hoveredGameMarker || !g_mapCursorIn || now - g_hoveredGameMarkerTick > 150ULL || now - g_hoveredIconTick > 150ULL)
         return false;
@@ -2419,8 +2433,18 @@ bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
         if (ModIconHovered()) return false;
         reach *= 0.6f;
     }
-    if (std::fabs(g_mapCursor[0] - g_hoveredIcon[0]) + std::fabs(g_mapCursor[1] - g_hoveredIcon[1]) > reach)
-        return false;
+    const float dx = std::fabs(g_mapCursor[0] - g_hoveredIcon[0]), dy = std::fabs(g_mapCursor[1] - g_hoveredIcon[1]);
+    if (dx + dy > reach) {
+        // Chests are round. A click on the rim used to become a terrain
+        // teleport, even while the game was showing the chest title.
+        __try {
+            const auto type = *reinterpret_cast<const uint32_t*>(g_hoveredGameMarker + 0x30);
+            if (type != kGoldChestTypeHash && type != kSilverChestTypeHash && type != kWoodChestTypeHash) return false;
+            const bool titled = g_titleAsked == g_hoveredGameMarker && now - g_titleAskedTick < 100;
+            const float radius = titled ? std::max(28.f, reach * 1.25f) : reach + 3.f;
+            if (dx*dx + dy*dy > radius*radius) return false;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
     __try {
         if (x) *x = *reinterpret_cast<const int32_t*>(g_hoveredGameMarker + 0x14);
         if (z) *z = *reinterpret_cast<const int32_t*>(g_hoveredGameMarker + 0x24);
@@ -2435,8 +2459,8 @@ bool GameIconUnderCursor(int32_t* x = nullptr, int32_t* z = nullptr) {
 // (GameIconUnderCursor), else its own icon with a known height (NoteModHoverPosition). 0 when neither (a waypoint has
 // no height). Game thread only (the map's frame).
 bool ModIconHeight(double* xyz);
+bool g_equipmentHovered = false;
 bool ModIconKeepOff(); // a chest: land beside it
-bool SpinView(); // the dungeon map's 3D view is up (halls::spin::g_on)
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS) // (the live view: dev, and the base photos in every build)
 namespace live_view {
 bool OpenFromMap(int floorNumber);
@@ -2457,18 +2481,19 @@ bool SpinGroundSpot(double* xyz); // the ground under the cursor in the 3D view 
 // The game's marker under the cursor as a teleport target: not the shown dungeon's own entrance marker (on its dungeon map
 // it sits at the bottom floor's height, so a teleport onto floor 10 of a spire went to floor 1, 2026-12-03)
 bool ShownDungeonEntrance(const uint8_t* m); // below
+bool SpreadBlocksMapInput();
+const char* CursorChestTarget(double* xyz);
+int ObjectiveTeleport(const uint8_t* m, double* xyz);
 bool GameIconTarget() { return GameIconUnderCursor() && !ShownDungeonEntrance(g_hoveredGameMarker); }
 extern "C" __declspec(dllexport) int MapHoveredIcon(double* xyz) {
     if (!xyz) return 0;
-    if (SpinView()) {
-        if (ModIconHeight(xyz)) return ModIconKeepOff() ? 4 : 1;
-        return SpinGroundSpot(xyz) ? 1 : 3;
-    }
+    if (g_equipmentHovered && ModIconHeight(xyz)) return ModIconKeepOff() ? 4 : 1;
     // a Return Beacon on the dungeon map (1), or a teleport pad (2: land beside it, not on it; Embervale Teleport before
     // 1.1.14 takes only 1, so it keeps the plain spot there)
     if (halls::HoveredBeacon(xyz)) return halls::HoveredSpotKeepOff() ? 2 : 1;
     if (GameIconTarget()) {
         __try {
+            if (const int target = ObjectiveTeleport(g_hoveredGameMarker, xyz)) return target;
             const int64_t x = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x10);
             const int64_t y = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x18);
             const int64_t z = *reinterpret_cast<const int64_t*>(g_hoveredGameMarker + 0x20);
@@ -2484,7 +2509,8 @@ extern "C" __declspec(dllexport) int MapHoveredIcon(double* xyz) {
             return 0;
         }
     }
-    return ModIconHeight(xyz) ? (ModIconKeepOff() ? 4 : 1) : 0;
+    if (ModIconHeight(xyz)) return ModIconKeepOff() ? 4 : 1;
+    return CursorChestTarget(xyz) ? 4 : 0;
 }
 // Embervale Teleport: the name of the pin MapHoveredIcon gives (UTF-8, in the game's language), for its notice
 // ("Preparing your teleport to Return Beacon 2..."). 0 when that pin has no name here.
@@ -2495,7 +2521,7 @@ extern "C" __declspec(dllexport) int MapHoveredIconName(char* out, int capacity)
     const int got = MapHoveredIcon(xyz);
     if (got == 0 || got == 3) return 0; // (4, a chest, has its name)
     const char* name = nullptr;
-    if (SpinView()) name = ModIconHeight(xyz) ? ModIconName() : nullptr; // (the ghost pin: no name)
+    if (g_equipmentHovered && ModIconHeight(xyz)) name = ModIconName();
     else if (halls::HoveredBeacon(xyz)) name = halls::HoveredBeaconName();
     else if (GameIconTarget()) {
         name = GetTickCount64() - g_hoverTitleTick < 150ULL && g_hoverTitleText[0] ? g_hoverTitleText : nullptr;
@@ -2504,7 +2530,8 @@ extern "C" __declspec(dllexport) int MapHoveredIconName(char* out, int capacity)
         if (const int d = DungeonOfMarker(g_hoveredGameMarker); d >= 0 && g_mapFrameClient)
             if (s_title = DungeonTitle(g_mapFrameClient, d); !s_title.empty()) name = s_title.c_str();
     }
-    else name = ModIconName();
+    else if (ModIconHeight(xyz)) name = ModIconName();
+    else if (got == 4) name = CursorChestTarget(xyz);
     if (!name || !*name) return 0;
     std::snprintf(out, static_cast<size_t>(capacity), "%s", name);
     return 1;
@@ -2594,6 +2621,7 @@ void SetLocatorExclusions(uint8_t* client, uint8_t* mapState) {
     for (DrawExclusion& e : g_locators) e.active = false;
     for (DrawExclusion& e : g_locatorKeep) e.active = false;
     g_arrowBox.active = false;
+    g_arrowHovered = false;
     g_locatorKeepTick = GetTickCount64();
     float zoom = 0.0f, ox = 0.0f, oy = 0.0f, worldH = 0.0f;
     if (!client || !LevelMapView(mapState, zoom, ox, oy, worldH)) return;
@@ -3287,6 +3315,7 @@ bool IsFilterEnabled(FilterEntry* entries, size_t count, uint32_t typeHash) {
     if (typeHash == kSpoilsTypeHash) return g_spoilsEnabled;
     if (typeHash == kOtherPlayerTypeHash) return g_otherPlayersEnabled;
     if (typeHash == kTownPortalTypeHash) return g_townPortalsEnabled;
+    if (typeHash == kMissedQuestTypeHash) return false;
     if (typeHash == kCompletedQuestTypeHash) return false; // finished quests are never shown
     if (IsOreHash(typeHash)) return g_oreEnabled[OreIndexOf(typeHash)];
     for (size_t i = 0; i < count; ++i) {
@@ -3300,7 +3329,7 @@ bool IsFilterEnabled(FilterEntry* entries, size_t count, uint32_t typeHash) {
 void ApplyFilterChange(uint8_t* client, uint32_t typeHash, bool enable) {
     if (typeHash == kGoldChestTypeHash || typeHash == kSilverChestTypeHash || typeHash == kWoodChestTypeHash ||
         typeHash == kSpoilsTypeHash || typeHash == kOtherPlayerTypeHash || typeHash == kTownPortalTypeHash ||
-        typeHash == kCompletedQuestTypeHash || IsOreHash(typeHash)) {
+        typeHash == kCompletedQuestTypeHash || typeHash == kMissedQuestTypeHash || IsOreHash(typeHash)) {
         return;
     }
     uint8_t disableFlag = enable ? 0 : 1;
@@ -4598,6 +4627,7 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
         g_lootJoinDaySec = g_lootDaySec = -1.0;
         g_worldHostState = -1; // the last world's answer does not hold here
         g_worldHostRecheck = true;
+        ClearExactHint();
         GetPrivateProfileStringA(name, "Looted", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
         const char* t = text.data();
         size_t idx = 0;
@@ -5436,6 +5466,8 @@ uint32_t GetQuestFilterHashForMarkerId(uint32_t id08, bool activeObjectiveOnly) 
                              [&] { return GetQuestFilterHashForMarkerIdUncached(id08, activeObjectiveOnly); });
 }
 
+bool QuestMissed(const uint8_t* quest);
+bool MissedSoul(size_t d);
 uint32_t GetQuestFilterHashForMarkerIdUncached(uint32_t id08, bool activeObjectiveOnly) {
     if (id08 == 0u) return 0u;
     const uint8_t* quest = nullptr;
@@ -5452,12 +5484,14 @@ uint32_t GetQuestFilterHashForMarkerIdUncached(uint32_t id08, bool activeObjecti
         }
     }
     if (!quest) return 0u;
+    if (QuestMissed(quest)) return kMissedQuestTypeHash;
     // 0x141205680 (IsMainQuest): quest->category (+0x18) >= 0x64 (100)
     uint64_t questCat = *reinterpret_cast<const uint64_t*>(quest + 0x18);
     return (questCat >= 0x64ULL) ? 0xa7cadc08u : 0xc52e92e5u;
 }
 
 // The id of the quest pin (a marker of type 0xafce0c5f of its own) of the quest that names a place's marker id, or 0:
+bool GameShowsMarker(uint8_t vis35);
 // the quests' pins by quest, gathered every 2 s from the marker arrays
 uint32_t QuestPinIdForPlaceInner(uint8_t* client, uint32_t placeId) {
     static std::unordered_map<const void*, uint32_t> pins;
@@ -5473,7 +5507,7 @@ uint32_t QuestPinIdForPlaceInner(uint8_t* client, uint32_t placeId) {
             if (!base || count == 0 || count > 10000) continue;
             for (uint64_t i = 0; i < count; ++i) {
                 const uint8_t* m = base + i * 0xA0;
-                if (GetMarkerOrigTypeHash(m) != 0xafce0c5fu) continue;
+                if (GetMarkerOrigTypeHash(m) != 0xafce0c5fu || !GameShowsMarker(m[0x35])) continue;
                 uint32_t id = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
                 if (!id) id = *reinterpret_cast<const uint32_t*>(m + 0x08);
                 if (const void* q = id ? g_getQuestByMarkerId(id) : nullptr) pins.emplace(q, id);
@@ -5485,7 +5519,6 @@ uint32_t QuestPinIdForPlaceInner(uint8_t* client, uint32_t placeId) {
     auto it = pins.find(q);
     return it != pins.end() && it->second != placeId ? it->second : 0u;
 }
-bool GameShowsMarker(uint8_t vis35);
 // A quest pin the game keeps hidden that sits on a place of the same quest (Follow The Melody's pin 13 m from the
 // Sunken Ancient City): the game draws only the place, as the quest's "!" with the place's card. Shown by Show All it
 // lay on the place and named it after the quest (2026-11-14). Places gathered every 2 s from the marker arrays.
@@ -5683,9 +5716,19 @@ bool GameShowsMarker(uint8_t vis35) {
 
 // Not discovered yet: Hidden (0x10) or only a Hint (0x11); 2 Visible and 3 Completed are discovered (the game's
 // knowledge_query_mapmarker_visibility_state: the marker's own completed / visible / hint knowledge queries)
-bool MarkerNotDiscovered(uint8_t vis35) {
+constexpr bool MarkerNotDiscovered(uint8_t vis35) {
     return vis35 == 0x10u || vis35 == 0x11u;
 }
+
+// Only a visited location with a separate active pin may keep its place icon.
+constexpr bool KeepQuestPlace(uint8_t visibility, bool explored, bool separateActivePin, bool placeShown) {
+    return placeShown && separateActivePin && explored && !MarkerNotDiscovered(visibility);
+}
+static_assert(!KeepQuestPlace(0x11, true, true, true));  // hint inside explored terrain
+static_assert(!KeepQuestPlace(0x12, false, true, true)); // revealed remotely
+static_assert(!KeepQuestPlace(0x12, true, false, true)); // hidden or stale quest pin
+static_assert(!KeepQuestPlace(0x12, true, true, false)); // location filter off
+static_assert(KeepQuestPlace(0x12, true, true, true));
 
 uint32_t ClassifyQuestOrRumorMarkerUncached(uint32_t id08, uint8_t vis35);
 
@@ -5698,7 +5741,8 @@ uint32_t ClassifyQuestOrRumorMarker(uint32_t id08, uint8_t vis35) {
 
 uint32_t ClassifyQuestOrRumorMarkerUncached(uint32_t id08, uint8_t vis35) {
     if (id08 == 0u) return 0u;
-    if (uint32_t activeQ = GetQuestFilterHashForMarkerId(id08, true)) return activeQ;
+    if (uint32_t activeQ = GetQuestFilterHashForMarkerId(id08, true))
+        return activeQ==kMissedQuestTypeHash ? 0u : activeQ;
     if (g_isLoreRumorMarkerId && IsLoreRumorIdCached(id08)) {
         // A rumor about something already found (its lore entry is found) is done and hidden, as the game drops it
         // (a found Cosmetic Item Location kept its "?")
@@ -5706,8 +5750,8 @@ uint32_t ClassifyQuestOrRumorMarkerUncached(uint32_t id08, uint8_t vis35) {
     }
     if (const auto* quest = g_getQuestByMarkerId ? static_cast<const uint8_t*>(g_getQuestByMarkerId(id08)) : nullptr) {
         if (QuestFinished(quest)) return kCompletedQuestTypeHash;
-        // A missed quest: the game hides its pins (the world has it done), the mod shows them under its quest's row
-        if (QuestMissed(quest)) return *reinterpret_cast<const uint64_t*>(quest + 0x18) >= 0x64ULL ? 0xa7cadc08u : 0xc52e92e5u;
+        // The world has already completed this quest. Keep its pins out of every map view.
+        if (QuestMissed(quest)) return 0u;
         // Not this marker's open objective, but the game shows it (a side quest's search area, like Cat Search at
         // the Alchemist Tower, or a Customization quest's): under its quest's row, as vanilla. Reported by secretroff.
         if (!GameShowsMarker(vis35)) return 0u;
@@ -5780,6 +5824,22 @@ bool IsMarkerExplored(uint8_t* client, const uint8_t* m, uint32_t origHash) {
 // knows of in land still fogged). Reported by secretroff.
 bool IsMarkerShownForExploredPins(uint8_t* client, const uint8_t* m, uint32_t origHash) {
     return GameShowsMarker(m[0x35]) || IsMarkerExplored(client, m, origHash);
+}
+
+struct EquipmentItem {
+    uint32_t marker, item, loca;
+    float x, y, z;
+    uint8_t icon[16];
+    const char* name;
+    const char* blockSource = nullptr;
+};
+#include "unique_equipment.h"
+struct EquipmentPin { const EquipmentItem* gear; int x, z, found; };
+std::vector<EquipmentPin> g_equipmentPins;
+const EquipmentItem* EquipmentFor(uint32_t id) {
+    if (id) for (const auto& gear : kEquipmentItems) if (gear.marker == id) return &gear;
+    if (id) for (const auto& gear : kBuildingBlocks) if (gear.marker == id) return &gear;
+    return nullptr;
 }
 
 // The waypoint stand-in's own type: the locked Fast Travel look is still a Fast Travel Point
@@ -5991,6 +6051,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
         DevPerf(PerfSyncLoop1, qLoop);
         qLoop = DevQpc();
         g_rumorSpots.clear();
+        g_equipmentPins.clear();
         auto noteRumor = [&](const uint8_t* rm) {
             g_rumorSpots.emplace_back(*reinterpret_cast<const int32_t*>(rm + 0x14), *reinterpret_cast<const int32_t*>(rm + 0x24));
         };
@@ -6019,7 +6080,20 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
             const bool gameRumorSwapOff = !M.rumors || client[M.rumorSwapOff] != 0;
             // (rowOn: the place's own row. Off, the "?" goes with the place, as on the game's own map: Ancient Vault
             // off hid the Sunken Ancient City's "?", 2026-11-14)
+            auto equipment = [&](bool rowOn) {
+                const auto* gear = subpinQuestHash || g_modOff ? nullptr : EquipmentFor(savedId08);
+                if (!gear) return false;
+                allowSubpinId = false; // retain the entrance but suppress its native rumor card
+                if (rowOn && revealedForPinMode && rumorFilterOn && GameShowsMarker(m[0x35]) && !gameRumorSwapOff) {
+                    for (const auto& p : g_equipmentPins) if (p.gear->item == gear->item) return true;
+                    g_equipmentPins.push_back({gear, *reinterpret_cast<const int32_t*>(m + 0x14),
+                                              *reinterpret_cast<const int32_t*>(m + 0x24), LoreRumorFound(client, savedId08)});
+                    addCountForHash(0x8ba7c122u);
+                }
+                return true;
+            };
             auto isSubpinRumor = [&](bool rowOn) {
+                if (equipment(rowOn)) return false;
                 return rowOn && GameShowsMarker(m[0x35]) && !subpinQuestHash && rumorFilterOn && !gameRumorSwapOff &&
                        g_isLoreRumorMarkerId && savedId08 != 0u && IsLoreRumorIdCached(savedId08) &&
                        LoreRumorFound(client, savedId08) != 1 &&
@@ -6031,7 +6105,12 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
             // its own icon while its row is on. Turned into the quest's pin it lay under that one and was gone: a Night
             // Sanctum inside a quest's search circle (reported by Ykses, 2026-11-13)
             auto questAsPin = [&](bool rowOn) {
-                const bool ownPin = subpinQuestOn && QuestPinIdForPlace(client, savedId08) != 0u;
+                // A rumor can reveal a place long before the player visits it.
+                const uint32_t pin = subpinQuestOn ? QuestPinIdForPlace(client, savedId08) : 0u;
+                const bool ownPin = pin && GetQuestFilterHashForMarkerId(pin, true) == subpinQuestHash;
+                const bool explored = ownPin && IsPositionExploredByCharacter(client,
+                    *reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24));
+                const bool keepPlace = KeepQuestPlace(m[0x35], explored, ownPin, rowOn && revealedForPinMode);
 #ifdef UMM_DEV_BRIDGE
                 if (ownPin && g_log) {
                     static std::unordered_map<const uint8_t*, int> s_seen;
@@ -6041,11 +6120,11 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                         s_seen[m] = state;
                         g_log("Map: quest place with its own quest pin: type %08x at %d,%d, its row %s, revealed %d -> %s", origHash,
                               *reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24),
-                              rowOn ? "on" : "off", revealedForPinMode, rowOn && revealedForPinMode ? "own icon" : "quest pin");
+                              rowOn ? "on" : "off", revealedForPinMode, keepPlace ? "own icon" : "quest pin");
                     }
                 }
 #endif
-                return subpinQuestOn && !(ownPin && rowOn && revealedForPinMode);
+                return subpinQuestOn && !keepPlace;
             };
 
             if (origHash == 0xa17072beu) {
@@ -6095,6 +6174,11 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                              : (effHash == 0xc52e92e5u)            ? sideQuestFilterOn
                              : (effHash == kCompletedQuestTypeHash) ? false // finished: never shown
                                                                    : rumorFilterOn;
+                if ((effHash == 0x8ba7c122u || effHash == kCompletedQuestTypeHash) && equipment(true)) {
+                    applyMarkerVisibility(m, origHash, savedId08, false);
+                    arr0Sig = (arr0Sig ^ computeMarkerKey(m)) * 0x100000001b3ULL;
+                    continue;
+                }
                 if (showPin && !GameShowsMarker(m[0x35]) &&
                     HiddenPinOnQuestPlace(client, savedId08, *reinterpret_cast<const int32_t*>(m + 0x14),
                                           *reinterpret_cast<const int32_t*>(m + 0x24)))
@@ -6111,9 +6195,10 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                 // A main quest's area circle (Plains For First Base): like the quest's own pin, with Main Quest while
                 // the quest is on, hidden once it is done or before it begins
                 const bool areaQuestActive = IsActiveQuestArea(savedId08, m[0x35]);
-                applyMarkerVisibility(m, origHash, savedId08, areaQuestActive && mainQuestFilterOn && revealedForPinMode);
+                const auto areaRow = ClassifyQuestOrRumorMarker(savedId08, m[0x35]);
+                applyMarkerVisibility(m, origHash, savedId08, areaQuestActive && IsFilterEnabled(filterEntries,filterCount,areaRow) && revealedForPinMode);
                 arr0Sig = (arr0Sig ^ computeMarkerKey(m) ^ *reinterpret_cast<uint32_t*>(m + 0x30)) * 0x100000001b3ULL;
-                if (revealedForPinMode && areaQuestActive) addCountForHash(0xa7cadc08u);
+                if (revealedForPinMode && areaQuestActive) addCountForHash(areaRow);
                 continue;
             }
             if (origHash == 0x813080bcu) {
@@ -6295,7 +6380,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
             outCounts[q] = static_cast<int>(TownPortalCount());
         } else if (IsOreHash(queryHashes[q])) {
             const size_t ore = OreIndexOf(queryHashes[q]);
-            outCounts[q] = (ore == kLoreFirst || ore == kBossesFirst || ore == kCosmeticFirst ||
+            outCounts[q] = (ore == kLoreFirst || ore == kSoulsFirst || ore == kBossesFirst || ore == kCosmeticFirst ||
                             (ore >= kUniqueFirst && ore < kUniqueFirst + kUniqueCount))
                                ? KnowledgeRemaining(ore)
                                : OreDepositCount(ore);
@@ -6449,7 +6534,7 @@ DWORD PadFilterState(DWORD r, DWORD user, XINPUT_STATE* st) {
                                                   inp::PadHideMask(g_padChords[3].Get(), pad) |
                                                   inp::PadHideMask(g_padChords[4].Get(), pad) |
                                                   inp::PadHideMask(g_padChords[5].Get(), pad)
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
                                                   | inp::PadHideMask(g_padLiveChords[0].Get(), pad) |
                                                   (LiveUp()
                                                        ? inp::PadHideMask(g_padLiveChords[11].Get(), pad) | inp::PadHideMask(g_padLiveChords[1].Get(), pad) | inp::PadHideMask(g_padLiveChords[2].Get(), pad) |
@@ -6472,9 +6557,9 @@ DWORD PadFilterState(DWORD r, DWORD user, XINPUT_STATE* st) {
         g_dungeonFromPin = false;
         back = XINPUT_GAMEPAD_B;
     }
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     // The live view up: the left stick slides the view, the character stays
-    if (GetTickCount64() - g_liveTick < 250) {
+    if (LiveUp(250)) {
         InterlockedExchange(&g_liveStickX, g.sThumbLX), InterlockedExchange(&g_liveStickY, g.sThumbLY);
         InterlockedExchange(&g_liveStickRY, g.sThumbRY);
         g.sThumbLX = g.sThumbLY = g.sThumbRY = 0;
@@ -7579,7 +7664,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
                                      : 0u;
             if (savedId08 == 0u) savedId08 = *reinterpret_cast<uint32_t*>(m + 0x08);
 
-            uint32_t filterHash = (origHash == 0xafce0c5fu)
+            uint32_t filterHash = ((origHash == 0xafce0c5fu || origHash == 0x454e24f2u))
                                       ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
                                       : NormalizeFilterTypeHash(origHash);
             if (filterHash == 0u || GameNeverShowsPlace(savedId08)) continue;
@@ -7674,6 +7759,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
     // 2b. Ore deposits (Mining), from the voxel world data
     for (size_t d = 0; d < kOreDepositCount; ++d) {
         const OreDeposit& dep = kOreDeposits[d];
+        if (dep.ore==kSoulsFirst && MissedSoul(d)) continue;
         if (nearestRow && OreHash(dep.ore) != nearestRow) continue;
         bool isFilterOn = g_oreEnabled[dep.ore];
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) {
@@ -8120,7 +8206,7 @@ bool HideRowTargetAt(uint8_t* client, int32_t wx, int32_t wz, float maxDist, uin
             if (d2 > best) continue;
             uint32_t savedId08 = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
             if (savedId08 == 0u) savedId08 = *reinterpret_cast<const uint32_t*>(m + 0x08);
-            uint32_t fh = origHash == 0xafce0c5fu ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
+            uint32_t fh = (origHash == 0xafce0c5fu || origHash == 0x454e24f2u) ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
                                                   : NormalizeFilterTypeHash(origHash);
             // A place an active quest or a lore rumor points to shows as a "?" with that row, though its own is off
             // (a cave passage, an enemy encampment): that row is the one to hide, as the map draws it
@@ -8209,7 +8295,7 @@ bool ShowJournalTargetRowInner(uint8_t* client, uint8_t* mapState, float wx, flo
             const float dz = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)) - wz;
             uint32_t savedId08 = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
             if (savedId08 == 0u) savedId08 = *reinterpret_cast<const uint32_t*>(m + 0x08);
-            uint32_t fh = origHash == 0xafce0c5fu ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
+            uint32_t fh = (origHash == 0xafce0c5fu || origHash == 0x454e24f2u) ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
                                                   : NormalizeFilterTypeHash(origHash);
             // A place a quest or an unread lore rumor points to is drawn as that "!" / "?" (Follow the Melody's Cave
             // Passage): that row, not the place's own (the map rule in the minimap's and World Map's marker pass)
@@ -8735,11 +8821,6 @@ void QuickLocate(uint8_t* client, uint8_t* mapState, uint32_t row, const std::st
 
 #include "knowledge.inl"
 #include "creature_live.inl"
-namespace halls {
-namespace spin {
-extern bool g_on; // dungeon_spin.inl
-}
-}
 #include "regions.inl"
 #include "levels.inl"
 #include "hd_pool.inl"
@@ -8752,6 +8833,27 @@ void DrawUnderRing(void* widget); // the mod's icons from over the player's ring
 #include "hall_pan_clamp.inl"
 #include "map_shader.inl"
 #include "cursor_position.inl"
+
+const char* CursorChestTarget(double* xyz) {
+    double cursor[2];
+    if (g_modOff || g_liveWorldMap || !g_mapFrameClient || !g_mapCursorIn ||
+        !MapCursorSpot(cursor) || SpreadBlocksMapInput()) return nullptr;
+    const size_t c = ChestNearCursor(cursor[0], cursor[1], g_cursorZoom, [](size_t i) {
+        const auto& sp = kChestSpawns[i];
+        if (IsClam(i) || !ChestRowEnabled(i) || (!ChestsOnThisMap() && !FindPickedChest(i)) ||
+            (!g_lootedChestMode && IsChestCurrentlyCleared(i)) || halls::MapHidesChest(i) ||
+            RegionHidesAt(sp.px1, sp.pz1)) return false;
+        return g_pinRevealMode != PinRevealMode::ExploredOnly ||
+               IsPositionExploredByCharacter(g_mapFrameClient, sp.px1, sp.pz1);
+    });
+    if (c == kTotalChestCount) return nullptr;
+    const auto& sp = kChestSpawns[c];
+    xyz[0] = sp.px1 + sp.px0 / 65536.0;
+    xyz[1] = sp.py1 + sp.py0 / 65536.0;
+    xyz[2] = sp.pz1 + sp.pz0 / 65536.0;
+    return umm_lang::T(IsWoodChest(c) ? umm_lang::Str::WoodChest :
+                       IsGoldChest(c) ? umm_lang::Str::GoldChest : umm_lang::Str::SilverChest);
+}
 
 // The message's plate width, for placing it beside the minimap
 float FilterNoticeWidth(float rootW) {
@@ -8784,6 +8886,7 @@ void DrawFilterNotice(void* widgetRaw, const float* rootRect, bool onHud = false
                  TextAlignV::Center, nullptr, 0.9f);
 }
 #include "chest_silhouette.inl"
+namespace live_view { extern std::atomic<bool> g_remoteFocus; void NoteTerrainRead(const int32_t* first, const uint32_t* size); }
 #include "vein_sight.inl"
 bool LocalPlayerY(uint8_t* client, float& y);
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
@@ -9014,6 +9117,7 @@ uint64_t g_modHoverTitleTick = 0;
 bool GameTitleReplaced(const void* m); // with the title hook
 bool HoveredMarkerFilteredOut(const void* m); // with the title hook
 // the name of the quest whose place pin is under the cursor, drawn by the mod (HideRumorsInner)
+bool g_gameQuestHover = false; // Native quest or rumor card, identified by the enlarged pin.
 char g_questTitle[160]{};
 uint64_t g_questTitleTick = 0;
 const uint8_t* g_questTitleFor = nullptr;
@@ -9027,11 +9131,13 @@ bool ModHoverTitleShowing();
 void* g_hoverTitleWidget = nullptr; // the World Map overlay's root this frame: the mod's titles' panels go in it
 // The hover names asked for this frame: drawn last (FlushMapHoverTitles), after every icon pass, or the icons drawn
 // after them (the Wooden Chests, the portals) showed over the name (2026-11-12)
+std::string CollectibleQuestSubtitle(size_t spot);
 struct PendingTitle {
     float x, y;
     std::string name;
     int kind; // 0 the mod's own icon, 1 a game marker's title, 2 a quest pin's (its card covered)
     size_t chest = kTotalChestCount;
+    size_t spot = kOreDepositCount;
 };
 std::vector<PendingTitle> g_pendingTitles;
 std::string ChestStatus(size_t index) {
@@ -9059,6 +9165,7 @@ struct ModHoverIcon {
     bool keepOff = false; // a chest: land beside it (MapHoveredIcon 2), a teleport onto its spot put you inside it
 } g_modHoverIcon;
 void NoteModHoverIcon(float sx, float sy) {
+    g_equipmentHovered = false;
     g_modHoverIcon.sx = sx, g_modHoverIcon.sy = sy, g_modHoverIcon.tick = GetTickCount64(), g_modHoverIcon.hasWorld = false;
     g_modHoverIcon.hasHeight = false, g_modHoverIcon.keepOff = false;
 }
@@ -9085,7 +9192,7 @@ extern bool g_spreadDrawingRing;
 void DrawMapHoverTitle(float x, float y, const char* name, bool gameTitle) {
     // the game's icon is over the mod's: its title (not a quest's "!": it is hovered anywhere in its circle, and its
     // spot is its diamond's tip, where an icon beside it sits; FlushMapHoverTitles picks between them)
-    if (!GetUiAssets() || !name || !*name || (!gameTitle && !QuestPinHovered() && GameIconUnderCursor())) return;
+    if (!GetUiAssets() || !name || !*name || (!gameTitle && !g_equipmentHovered && !QuestPinHovered() && GameIconUnderCursor())) return;
     // A marker's menu is open and the cursor is on its column: the pins behind it get no name (their names came
     // through over Send Ping / Remove Marker, 2026-11-12)
     // (with any marker's menu open, no name at all: one put by a quest's card ran over the menu, 2026-11-12)
@@ -9100,6 +9207,11 @@ void DrawMapHoverTitle(float x, float y, const char* name, bool gameTitle) {
     if (!gameTitle) g_modHoverTitleTick = GetTickCount64(), g_modHoverIcon.name = name;
     const int kind = !gameTitle ? 0 : name == g_questTitle ? 2 : 1;
     if (g_pendingTitles.size() < 4) g_pendingTitles.push_back({x, y, name, kind});
+}
+void QueueDepositTitle(float x,float y,const char* name,size_t spot) {
+    const auto count=g_pendingTitles.size();
+    DrawMapHoverTitle(x,y,name);
+    if (g_pendingTitles.size()>count) g_pendingTitles.back().spot=spot;
 }
 void DrawChestHover(float x, float y, size_t index, const char* name, bool game = false) {
     const size_t before = g_pendingTitles.size();
@@ -9127,6 +9239,26 @@ void FlushMapHoverTitles() {
     }
 #endif
     auto render = [](float x, float y, const PendingTitle& title, float minimum = 0.0f) {
+        if (title.spot<kOreDepositCount) {
+            const auto subtitle=CollectibleQuestSubtitle(title.spot);
+            const auto* root=g_overlayRootRect;
+            if (!subtitle.empty() && subtitle!=title.name && root[2]>150 && root[3]>110) {
+                const float headingW=umm_lang::TextWidth(title.name.c_str())*2.05f;
+                const float subtitleW=umm_lang::TextWidth(subtitle.c_str())*1.42f;
+                const float width=std::min(root[2]-20.f,32.f+std::max(headingW,subtitleW));
+                const float left=std::clamp(x-6.f,root[0]+8.f,root[0]+root[2]-width-8.f);
+                const float top=std::clamp(y-40.f,root[1]+6.f,root[1]+root[3]-86.f);
+                g_modTitleBox={true,left,top,left+width,top+80.f};
+                g_modTitleBoxTick=GetTickCount64();
+                if (g_hoverPanels) DrawFramedBoxAbs(g_hoverTitleWidget,left,top,width,80.f,0xff15191au,0.96f,0xff6c8c96u,0.6f,6.f);
+                const float scale=std::min(1.f,(width-32.f)/std::max(1.f,std::max(headingW,subtitleW)));
+                DrawLabelAbs(left+16,top+5,width-32,38,title.name.c_str(),0xffffffffu,1.f,
+                    TextAlignH::Left,TextAlignV::Center,nullptr,1.45f*scale);
+                DrawLabelAbs(left+16,top+42,width-32,30,subtitle.c_str(),0xffa3deffu,1.f,
+                    TextAlignH::Left,TextAlignV::Center,nullptr,scale);
+                return;
+            }
+        }
         DrawMapHoverTitleNow(x, y, title.name.c_str(), minimum);
         const auto status = ChestStatus(title.chest);
         if (status.empty()) return;
@@ -9225,6 +9357,7 @@ void DrawSpoilsHover(size_t c, float x, float y) {
                  TextAlignV::Center, nullptr, 1.25f);
 }
 
+size_t g_hoveredDepositSpot = kOreDepositCount;
 uint32_t g_hoveredDepositRow = 0u; // the row of the mod's icon under the cursor (a lore note, an ore, ...), or 0
 // (any of the mod's icons with its name up: lore notes and collectibles like the Ripped Alchemist's Wall Hanging have no
 // row here)
@@ -9329,9 +9462,18 @@ void EndIconSpreadIfStale() {
     if (g_iconSpread.active && GetTickCount64() - g_iconSpread.lastFrame > 250) EndIconSpread();
 }
 
+int EquipmentFloor(const EquipmentItem& e, int site);
+bool EquipmentDeposit(size_t index, int site) {
+    if (site < 0 || !IsUniqueSpot(index)) return false;
+    for (const auto& p : g_equipmentPins)
+        if (p.gear->item == kKnowledgeSpots[index-kKnowledgeFirstDeposit].knowledge &&
+            EquipmentFloor(*p.gear,site) >= 0) return true;
+    return false;
+}
 void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState,
                           bool haveCursor, float mx, float my, int maxIcons) {
     g_hoveredDepositRow = 0u;
+    g_hoveredDepositSpot = kOreDepositCount;
     g_iconSpreadHover.on = false;
     g_spreadDrawingRing = false;
     if (!widgetRaw || !mapState || !AnyOreEnabled()) return;
@@ -9348,6 +9490,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     if (g_skipDraws) {
         if (GetTickCount64() - s_hover.tick < 150ULL) {
             g_hoveredDepositRow = s_hover.row;
+            g_hoveredDepositSpot = s_hover.spot;
             if (s_hover.name) {
                 NoteModHoverIcon(s_hover.x, s_hover.y);
                 if (s_hover.spot < kOreDepositCount) {
@@ -9355,7 +9498,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
                     if (kOreDeposits[s_hover.spot].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
                 }
                 if (s_hover.hasWorld) g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = s_hover.wx, g_modHoverIcon.wz = s_hover.wz;
-                DrawMapHoverTitle(s_hover.x + s_hover.half + 10.0f, s_hover.y, s_hover.name);
+                QueueDepositTitle(s_hover.x + s_hover.half + 10.0f, s_hover.y, s_hover.name, s_hover.spot);
             }
         }
         return;
@@ -9421,12 +9564,16 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         if (g_oreEnabled[o] && !kOreAreaColors[o]) mode[o] = CreatureOffWorldMap(o) ? 2 : 1;
     static std::array<uint8_t, kOreCount> previous{};
     static std::vector<uint32_t> picked, active;
-    if (previous != mode || picked != g_findPickedDeposits) {
+    static size_t previousReveal=kOreDepositCount;
+    if (g_revealedQuestSpot<kOreDepositCount && g_oreEnabled[kOreDeposits[g_revealedQuestSpot].ore] &&
+        !(g_lootedChestMode==0 && KnowledgeGrayed(g_revealedQuestSpot))) g_revealedQuestSpot=kOreDepositCount;
+    if (previous != mode || picked != g_findPickedDeposits || previousReveal!=g_revealedQuestSpot) {
+        previousReveal=g_revealedQuestSpot;
         active.clear();
         for (uint32_t i = 0; i < kOreDepositCount; ++i) {
             const auto d = s_scatter[i];
             const auto show = mode[kOreDeposits[d].ore];
-            if (show == 1 || (show == 2 && FindPickedDeposit(d))) active.push_back(i);
+            if (d==g_revealedQuestSpot || show == 1 || (show == 2 && FindPickedDeposit(d))) active.push_back(i);
         }
         previous = mode;
         picked = g_findPickedDeposits;
@@ -9443,6 +9590,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     for (uint32_t i : active) {
         const size_t d = s_scatter[i];
         const OreDeposit& dep = kOreDeposits[d];
+        if (dep.ore==kSoulsFirst && MissedSoul(d)) continue;
         const uint8_t pass = s_depPass[d];
         const float sx = originX + dep.x * zoom + (pass == 2 ? StackSide(d) * size * 0.7f : 0.0f);
         const float sy = originY + (mapWorldH - dep.z) * zoom;
@@ -9486,7 +9634,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         // A lore note read / a boss defeated: the check mark; hidden or greyed like looted chests while it stays so (a
         // boss that came back keeps its check mark, not greyed)
         const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
-        if (done && g_lootedChestMode == 0) return false;
+        if (done && g_lootedChestMode == 0 && d!=g_revealedQuestSpot) return false;
         const bool outside = OutsideFocusedRegion(dep.x, dep.z); // Map Key > Region
         if ((outside && g_regionOutsideHide) || halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d))) return false; // or another Hollow Hall
         if (pass == 0) {
@@ -9541,9 +9689,9 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     for (const PointDep& pd : pointDeps) {
         const size_t d = pd.d;
         const OreDeposit& dep = kOreDeposits[d];
-        if (pd.sy < top + kMapBannerBottom) continue;
+        if (pd.sy < top + kMapBannerBottom || EquipmentDeposit(d,halls::g_mapDungeon)) continue;
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) continue;
-        if (KnowledgeDone(d) && KnowledgeGrayed(d) && g_lootedChestMode == 0) continue;
+        if (d!=g_revealedQuestSpot && KnowledgeDone(d) && KnowledgeGrayed(d) && g_lootedChestMode == 0) continue;
         if ((OutsideFocusedRegion(dep.x, dep.z) && g_regionOutsideHide) || halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d)))
             continue;
         points.push_back({static_cast<uint32_t>(d), pd.sx, pd.sy});
@@ -9759,9 +9907,9 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         }
         if (g_iconSpreadHover.on && g_iconSpreadHover.sx == hoveredSx && g_iconSpreadHover.sy == hoveredSy)
             g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = g_iconSpreadHover.wx, g_modHoverIcon.wz = g_iconSpreadHover.wz;
-        DrawMapHoverTitle(hoveredSx + half + 10.0f, hoveredSy, hoveredName);
+        QueueDepositTitle(hoveredSx + half + 10.0f, hoveredSy, hoveredName, depositNamed ? hovered : kOreDepositCount);
         s_hover.name = hoveredName, s_hover.x = hoveredSx, s_hover.y = hoveredSy, s_hover.half = half;
-        if (depositNamed && hovered < kOreDepositCount) s_hover.spot = hovered;
+        if (depositNamed && hovered < kOreDepositCount) g_hoveredDepositSpot = s_hover.spot = hovered;
         s_hover.hasWorld = g_modHoverIcon.hasWorld, s_hover.wx = g_modHoverIcon.wx, s_hover.wz = g_modHoverIcon.wz;
     }
 }
@@ -9996,6 +10144,93 @@ void DrawStackedPinsCard(void* widgetRaw, uint8_t* mapState) {
 // resources; looted ones hidden or greyed like the others, with the check mark once looted here; a name on hover.
 // On the dungeon map the gold and silver chests too: its floor plan is drawn over the game's own markers. A hall has
 // few enough chests to draw them all, so none is thinned there.
+// The journal owns collection state. The same item can have multiple rumor IDs.
+int EquipmentFloor(const EquipmentItem& e, int site) {
+    if (site < 0 || !halls::OnDungeonFloor(e.x, e.y, e.z, site)) return -1;
+    int part = -1, level = 0;
+    halls::PlaceLevel(site, e.x, e.y, e.z, part, level);
+    return halls::LevelsBelow(site, part) + level;
+}
+bool SameEquipmentSpot(const EquipmentItem& e, float x, float y, float z) {
+    return std::fabs(x-e.x)<0.02f && std::fabs(y-e.y)<0.02f && std::fabs(z-e.z)<0.02f;
+}
+// The native gold/silver marker can have a wider hit box than the equipment badge.
+// Match its actual chest, including height, so nearby containers keep their own names.
+bool EquipmentContainer(const EquipmentItem& e, const void* marker) {
+    if (!marker) return false;
+    const auto uid = *static_cast<const uint32_t*>(marker);
+    const size_t c = (uid & 0xffffu) - 1u;
+    if ((uid & 0xffff0000u) != kChestMarkerUidPrefix || c >= kTotalChestCount) return false;
+    const auto& sp = kChestSpawns[c];
+    return SameEquipmentSpot(e,sp.px1+sp.px0/65536.f,sp.py1+sp.py0/65536.f,sp.pz1+sp.pz0/65536.f);
+}
+bool EquipmentChest(float x, float y, float z, int site) {
+    return std::any_of(g_equipmentPins.begin(),g_equipmentPins.end(),[&](const EquipmentPin& p) {
+        const auto& e = *p.gear;
+        return SameEquipmentSpot(e,x,y,z) && (site < 0 ? e.blockSource != nullptr : EquipmentFloor(e,site)>=0);
+    });
+}
+std::string EquipmentTitle(const EquipmentPin& p, int delta) {
+    char raw[256]{};
+    std::string title = ReadLocaText(p.gear->loca, raw, sizeof(raw)) ?
+        CleanMarkerTitle(raw, std::strlen(raw), p.gear->name) : p.gear->name;
+    if (p.gear->blockSource && *p.gear->blockSource) title += std::string(" - ") + p.gear->blockSource;
+    if (p.found >= 0) title += p.found ? " - Collected" : " - Uncollected";
+    if (delta) title += delta > 0 ? " (above)" : " (below)";
+    return title;
+}
+void DrawEquipmentBadge(void* w, const EquipmentPin& p, float x, float y, float r, int delta) {
+    const float a = delta ? 0.78f : 1.f;
+    DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,0xff3cc8ffu,a);
+    r -= 2.f;
+    DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,0xff10121bu,a);
+    DrawIconRectAbs(w,p.gear->icon,x-r,y-r,r*2,r*2,0xffffffffu,a);
+    if (p.found == 1) DrawAssetRectAbs(w,kCheckmarkPrimitive,x+r-10,y+r-10,15,15,0xff80ff80u,1.f);
+    if (delta) {
+        const float cy = y + (delta > 0 ? -r : r);
+        DrawAssetRectAbs(w,kCirclePrimitive,x-8,cy-8,16,16,0xff10121bu,1.f);
+        DrawLabelAbs(x-9,cy-9,18,18,delta > 0 ? "^" : "v",0xff3cc8ffu,1.f,TextAlignH::Center);
+    }
+}
+void DrawEquipmentMap(void* w, const float* rect, uint8_t* state, bool cursor, float mx, float my) {
+    float zoom, ox, oy, wh;
+    g_equipmentHovered = false;
+    if (g_modOff || g_liveWorldMap || !LevelMapView(state,zoom,ox,oy,wh)) return;
+    const int site = halls::MapActive() ? halls::g_mapDungeon : -1;
+    const float radius = site >= 0 ? 16.f : 14.f;
+    for (const auto& p : g_equipmentPins) {
+        const auto& e = *p.gear;
+        int delta = 0;
+        if (site >= 0) {
+            const int floor = EquipmentFloor(e,site);
+            if (floor < 0) continue;
+            delta = floor - halls::LevelsBelow(site,halls::g_mapFloor) - halls::g_mapLevel;
+        }
+        float nx = 0.f, nz = 0.f;
+        const bool exact = site >= 0 || e.blockSource;
+        if (site < 0 && RegionHidesAt(exact ? int(e.x) : p.x,exact ? int(e.z) : p.z)) continue;
+        if (!exact) {
+            MarkerNudgeAt(p.x,p.z,nx,nz);
+        }
+        const float x = ox + (exact ? e.x*zoom : (p.x+nx)*zoom+26.f);
+        const float y = oy + (wh-(exact ? e.z : p.z+nz))*zoom - (exact ? 0.f : 22.f);
+        if (x < rect[0] || x > rect[0]+rect[2] || y < rect[1]+114 || y > rect[1]+rect[3]) continue;
+        DrawEquipmentBadge(w,p,x,y,radius,delta);
+        const float hitRadius = site >= 0 ? radius + 5.f : radius;
+        if (cursor && !g_drawExclusion.active && !SpreadBlocksMapInput() && !StackListShowing() &&
+            (mx-x)*(mx-x)+(my-y)*(my-y) <= hitRadius*hitRadius) {
+            // The badge is drawn at a displaced entrance on the overworld.
+            // Teleport needs the loot position, including the dungeon floor.
+            NoteModHoverIcon(x,y);
+            NoteModHoverPosition(e.x,e.y,e.z);
+            g_modHoverIcon.keepOff = true;
+            g_modHoverIcon.name = EquipmentTitle(p,delta);
+            g_equipmentHovered = true;
+            const std::string title = g_modHoverIcon.name;
+            DrawMapHoverTitle(x+radius+8,y,title.c_str(),false);
+        }
+    }
+}
 void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState, bool haveCursor,
                          float mx, float my) {
     if (!widgetRaw || !client || !mapState) return;
@@ -10048,6 +10283,7 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
         const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
         const float sx = originX + x * zoom, sy = originY + (mapWorldH - z) * zoom;
         if (sx < left - size || sx > right + size || sy < top - size || sy > bottom + size) continue;
+        if (EquipmentChest(x,sp.py1+sp.py0/65536.f,z,dungeonMap ? halls::g_mapDungeon : -1)) continue;
         const bool cleared = IsChestCurrentlyCleared(c);
         if (cleared && g_lootedChestMode == 0) continue;
         const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll &&
@@ -11662,7 +11898,6 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
 bool s_lmbRmbWas = false;
 uint64_t g_spinPivotTick = 0; // the spin view last turned: its pivot's mark shows, and fades out after
 // The spin view's pins (step 2: you and the chests on the level shown; no stems, nothing hidden behind walls yet)
-void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked, bool padClick);
 uint64_t g_spinPinHoverTick = 0; // a pin of the spin view under the cursor (its name shows; a click is the pin's)
 // The ground under the cursor in the spin view (no pin there): where a new pin would stand. A ghost pin shows it (the
 // user, 2026-11-25: "an intuitive way ... to visually see what x, y, z the marker is going at", no numbers to read),
@@ -11674,7 +11909,6 @@ struct SpinGround {
     uint64_t tick = 0;
 } g_spinGround;
 bool g_spinGroundMenu = false; // a click on the ground: its menu opens on the next frame
-bool SpinView() { return halls::spin::g_on && halls::MapActive() && GetTickCount64() - halls::g_mapFrameTick < 300ULL; }
 bool SpinGroundSpot(double* xyz) {
     if (!g_spinGround.has || GetTickCount64() - g_spinGround.tick > 150ULL) return false;
     xyz[0] = g_spinGround.x, xyz[1] = g_spinGround.y, xyz[2] = g_spinGround.z;
@@ -11884,6 +12118,9 @@ void RestorePinsKey() {
     *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(k.uiCtx) + 0x6ce8) = k.saved;
     if (k.drawList) *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(k.drawList) + 0x35214) = k.savedDl;
 }
+#include "quest_card.inl"
+namespace altar_menu {void ResetConfirmation(); void DrawWarning(void*,const float*,const uint8_t*);}
+
 struct MapPinsKey {
     explicit MapPinsKey(const uint8_t* widgetRaw, uint16_t key = kMapPinsKey) {
         PinsKeySaved& k = g_pinsKey;
@@ -11912,7 +12149,7 @@ bool EmbeddedCloseReady() {
 void ToggleDungeonMap() {
     halls::g_mapOverworld = !halls::g_mapOverworld;
     g_worldMapOpenCenterFrames = 2;
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     if (g_liveWorldMap) live_view::StopEmbedded();
     else if (halls::MapActive() && g_dungeonView==3 && !g_dungeonFromPin &&
              halls::VaultAt(halls::g_mapPx,halls::g_mapPy,halls::g_mapPz)==halls::g_mapDungeon)
@@ -11984,10 +12221,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         const bool restoreDungeon = g_screenBeforeMap == 1 && g_dungeonMaps && halls::MapActive() &&
                                     !g_pendingExit && g_dungeonView != 0;
         if (restoreDungeon && g_dungeonView == 3 && !g_liveWorldMap) {
-#ifdef UMM_DEV_BRIDGE
-            if (!live_view::OpenFromMap(-1))
-#endif
-                halls::spin::Enter(halls::g_mapPx,halls::g_mapPy,halls::g_mapPz);
+            if (!live_view::OpenFromMap(-1)) RememberDungeonView(2);
         }
         // In an Ancient Spire (you mostly come to it by its teleport, onto its top): the overworld first, the spire's
         // floors one click or Ctrl+D away (the user, 2026-11-14)
@@ -12064,9 +12298,14 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         g_pendingExit = 0;
     }
     g_dungeonMapUp = halls::MapActive();
-    if (!g_dungeonView && g_dungeonMapUp && !halls::spin::g_on) RememberDungeonView(2);
+    if (!g_dungeonView && g_dungeonMapUp) RememberDungeonView(2);
     // "Dungeon Map" picked in a dungeon pin's menu: its map, its whole plan in view
     g_mapSubMenu = mapState[0xf8];
+    if(!g_mapSubMenu) altar_menu::ResetConfirmation();
+    RefreshHints();
+#ifdef UMM_DEV_BRIDGE
+    CheckObjectiveOnUiThread(client);
+#endif
     if (!halls::MapActive()) g_dungeonFromPin = false; // (left it by its button or key)
     if (g_escToOverworld) {
         g_escToOverworld = false;
@@ -12076,7 +12315,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (g_log) g_log("Map: Esc on a dungeon map opened from its pin: back to the overworld");
     }
     if (const int d = g_openDungeonMap.exchange(-1); d >= 0) {
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
         // Leave a previous live scene once when navigating to a pin.
         // Keep the origin flag for Esc, independent of later 3D toggles.
         if (g_liveWorldMap) live_view::StopEmbedded();
@@ -12126,7 +12365,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     }
     if (halls::g_mapRefit) { // the floor buttons: the new floor centred and fitted
         halls::g_mapRefit = false;
-        if (halls::MapActive() && !halls::spin::g_on) g_worldMapOpenCenterFrames = 2;
+        if (halls::MapActive()) g_worldMapOpenCenterFrames = 2;
     }
     if (g_worldMapOpenCenterFrames > 0) {
         --g_worldMapOpenCenterFrames;
@@ -12476,7 +12715,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         halls::DrawPoolTest(root.raw, rootRect);
 #endif
         // (KeepDungeonInView: moving the view from here fought the game's own drag and zoom; not used)
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
         if (g_liveWorldMap && !halls::MapActive()) live_view::StopEmbedded();
 #endif
         hall_pan::Update(mapState, rootRect); // the game's pan clamp: the hall's box on a dungeon map
@@ -12517,7 +12756,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     }
                 }
             }
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
             if (g_liveWorldMap && UiDrawPass(root.raw))
                 live_view::DrawEmbedded(client,root.raw,mx,my,haveCursor,rootRect);
             if (g_liveWorldMap) HideFlatWaypoint(mapState);
@@ -12686,7 +12925,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawRefilledChestsOnMap(root.raw, rootRect, client, mapState);
         UMM_FN_LAP(PerfMapChecks);
         g_markerChecks = false;
-        if ((g_woodChestEnabled || halls::MapActive()) && (ChestsOnThisMap() || !g_findPickedChests.empty()) && !g_liveWorldMap && !halls::spin::g_on) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my);
+        if ((g_woodChestEnabled || halls::MapActive()) && (ChestsOnThisMap() || !g_findPickedChests.empty()) && !g_liveWorldMap) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my);
+        DrawEquipmentMap(root.raw, rootRect, mapState, haveCursor, mx, my);
+        DrawExactHint(root.raw,client,mapState,rootRect,haveCursor,mx,my);
         UMM_FN_LAP(PerfMapWood);
         DrawGraveHeightsOnMap(root.raw, rootRect, client, mapState);
         if (g_townPortalsEnabled) DrawTownPortalsOnMap(root.raw, rootRect, mapState, haveCursor, mx, my); // Town Portal's open portals
@@ -12694,27 +12935,36 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         UMM_FN_LAP(PerfMapGravesPortalsFind);
         pinsKey.Restore();
         // a quest's place pin under the cursor: the quest's name on the tooltip panel (its card blanked: HideRumorsInner)
-        if (g_questTitleFor && g_questTitleFor == g_hoveredGameMarker && GetTickCount64() - g_questTitleTick < 150ULL && g_questTitle[0])
+        // Quest search circles cover other pins. A direct icon hover already
+        // queued its title for this pass and owns the tooltip until we leave it.
+        const bool hoverHandled = !g_pendingTitles.empty() || g_equipmentHovered ||
+                                  DrawObjectiveCard(client, root.raw, rootRect, mapState);
+        if (!hoverHandled && g_questTitleFor && g_questTitleFor == g_hoveredGameMarker && GetTickCount64() - g_questTitleTick < 150ULL && g_questTitle[0])
             DrawMapHoverTitle(g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, g_hoveredIcon[1], g_questTitle, true);
         // A place the mod shows as itself that has an unread rumor (the Sunken Ancient City, which a quest also names:
         // its "?" drew nothing): the rumor's line under its name, as the game's own card has it (2026-11-14)
-        if (g_hoveredGameMarker && GetTickCount64() - g_hoveredGameMarkerTick < 150ULL && !g_drawExclusion.active &&
+        if (!hoverHandled && g_hoveredGameMarker && GetTickCount64() - g_hoveredGameMarkerTick < 150ULL && !g_drawExclusion.active &&
             GetTickCount64() - g_modHoverTitleTick > 150ULL && !StackListShowing()) { // (not under a mod icon's name: A Final Haven on the city)
             const uint8_t* hm = g_hoveredGameMarker;
             const uint32_t orig = GetMarkerOrigTypeHash(hm);
             // ... and a place drawn as a quest's "!" or a rumor's "?" (Cavern Curiosities): the game's card for it is plain
             // text the mod's icons showed through (2026-11-14): its name and that line on the mod's panels instead
-            const bool asPin = orig != 0u && orig != 0xafce0c5fu && *reinterpret_cast<const uint32_t*>(hm + 0x30) == 0xafce0c5fu;
+            const bool nativeCard = g_hoverPanels && g_gameQuestHover && g_mapCursorIn &&
+                                    !SpreadBlocksMapInput() && !halls::MapActive();
+            // The game restores a place's original marker type between drawing passes.
+            const bool asPin = orig != 0u && orig != 0xafce0c5fu &&
+                               (nativeCard || *reinterpret_cast<const uint32_t*>(hm + 0x30) == 0xafce0c5fu);
             if (orig != 0u && orig != 0xafce0c5fu && (*reinterpret_cast<const uint32_t*>(hm + 0x30) == orig || asPin)) {
                 uint32_t id = IsSlotSaved(hm) ? *reinterpret_cast<const uint32_t*>(hm + 0x4c) : 0u;
                 if (!id) id = hm == g_blankedPin ? g_blankedId : *reinterpret_cast<const uint32_t*>(hm + 0x08);
+                static const uint8_t* s_lineMarker = nullptr;
                 static uint32_t s_lineId = 0;
                 static int s_lineLang = -1;
                 static bool s_lineAsPin = false;
                 static char s_line[256]{};
                 static std::string s_name;
-                if (id != s_lineId || asPin != s_lineAsPin || s_lineLang != static_cast<int>(umm_lang::Current())) {
-                    s_lineId = id, s_lineAsPin = asPin, s_lineLang = static_cast<int>(umm_lang::Current());
+                if (hm != s_lineMarker || id != s_lineId || asPin != s_lineAsPin || s_lineLang != static_cast<int>(umm_lang::Current())) {
+                    s_lineMarker = hm, s_lineId = id, s_lineAsPin = asPin, s_lineLang = static_cast<int>(umm_lang::Current());
                     char line[240]{};
                     s_line[0] = 0;
                     s_name.clear();
@@ -12736,36 +12986,27 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         s_name = CleanMarkerTitle(t.utf8, t.len, "");
                     }
                 }
-                // A place drawn as a quest / rumor pin, the cursor on its diamond: the game's card is at a fixed spot beside
-                // it (measured: its name 74 right of the pin's middle and 15 up, the line under it 28 down). The same two
-                // lines there on the mod's panels, over the game's text, so they read above the icons as every pin's name
-                // does. (Elsewhere in its circle the game puts its card elsewhere: left as it is; the mod's copy stood
-                // beside it, 2026-11-14)
-                // (the card hangs off the pin's search circle, its radius at +0x28 / +0x2c in metres: past its right
-                // edge by ~17, its name ~4 under the spot, the line ~48 under it; it moved with the zoom as the circle
-                // does, 2026-11-14)
-                float zoomNow = 0.0f, oxNow = 0.0f, oyNow = 0.0f, whNow = 0.0f;
-                const float radius = std::max(*reinterpret_cast<const float*>(hm + 0x28), *reinterpret_cast<const float*>(hm + 0x2c));
-                if (asPin && s_line[0] && g_hoverTitleText[0] && radius > 0.5f && radius < 5000.0f &&
-                    LevelMapView(mapState, zoomNow, oxNow, oyNow, whNow) && zoomNow > 0.0f) {
-                    const float spotX = oxNow + static_cast<float>(*reinterpret_cast<const int32_t*>(hm + 0x14)) * zoomNow;
-                    const float spotY = oyNow + (whNow - static_cast<float>(*reinterpret_cast<const int32_t*>(hm + 0x24))) * zoomNow;
-                    const float cardX = spotX + radius * zoomNow + 17.0f;
-#ifdef UMM_DEV_BRIDGE
-                    static uint64_t lgK = 0;
-                    if (g_log && GetTickCount64() - lgK > 700)
-                        lgK = GetTickCount64(), g_log("Map: quest card for %p: spot %.0f,%.0f radius %.1f m (+28 %.1f, +2c %.1f) zoom %.3f -> %.0f px; icon at %.0f,%.0f half %.1f",
-                                                      hm, spotX, spotY, radius, *reinterpret_cast<const float*>(hm + 0x28),
-                                                      *reinterpret_cast<const float*>(hm + 0x2c), zoomNow, radius * zoomNow, g_hoveredIcon[0],
-                                                      g_hoveredIcon[1], g_hoveredIcon[2]);
-#endif
-                    // The game's own card stays (the mod's copy never lined up with it). Its area, fixed beside the pin, takes
-                    // none of the mod's pins (the user: no pins over it): from past the circle's edge, as wide as its name in
-                    // the large font, from above the spot down past its second line (it sat 21 above to 4 under the spot by
-                    // zoom, its line 44 lower)
-                    (void)cardX;
+                // Keep both native lines and the quest glyph. Draw only the backing,
+                // above our pins but below the game's CrosshairWindow (0x0a80).
+                // The search circle scales with zoom while the text stays in UI units.
+                if (asPin && nativeCard && s_line[0]) {
+                    float zoom, ox, oy, wh;
+                    const float radius = std::max(*reinterpret_cast<const float*>(hm + 0x28), *reinterpret_cast<const float*>(hm + 0x2c));
+                    if (radius > 0.5f && radius < 5000.f && LevelMapView(mapState, zoom, ox, oy, wh) && zoom > 0) {
+                        const float circle = radius * zoom;
+                        const float x = g_hoveredIcon[0] + circle + 17.f;
+                        const float y = g_hoveredIcon[1];
+                        const float line = umm_lang::TextWidth(s_line + 2);
+                        // Rumors can promote the objective text to the large heading
+                        // even when the underlying place has a shorter name.
+                        const float title = std::max(line, umm_lang::TextWidth(s_name.c_str()));
+                        const float width = std::max(2.02f * title, 36.f + 1.25f * line);
+                        MapPinsKey backing(root.raw, kMapPinsKey + 1);
+                        DrawFramedBoxAbs(root.raw, x - 14.f, y - 49.f, width + 32.f, 108.f,
+                                         0xff15191au, 0.93f, 0xff6c8c96u, 0.45f, 6.f);
+                    }
                 }
-                if (s_line[0] && !asPin) {
+                if (s_line[0] && !asPin && !EquipmentFor(id)) {
                     const float x = g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, y = g_hoveredIcon[1] + 40.0f;
                     // the line drawn at this scale is ~1.62x TextWidth (measured on the user's screen); the panel is the
                     // text's width with 18 on each side
@@ -12791,15 +13032,18 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         }
 #endif
         // a hidden quest / rumor pin under the cursor (the game shows nothing for it): its own title on the panel
-        if (g_questPinNamed && g_questPinNamed == g_hoveredGameMarker && GetTickCount64() - g_hoverTitleTick < 150ULL && g_hoverTitleText[0] &&
+        if (!hoverHandled && g_questPinNamed && g_questPinNamed == g_hoveredGameMarker && GetTickCount64() - g_hoverTitleTick < 150ULL && g_hoverTitleText[0] &&
             !(g_questTitleFor == g_hoveredGameMarker && GetTickCount64() - g_questTitleTick < 150ULL))
             DrawMapHoverTitle(g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, g_hoveredIcon[1], g_hoverTitleText, true);
         // the game's hover title, drawn by the mod on its tooltip panel (the game's own is left empty: MarkerTitleTextHook).
-        // Only while the cursor is on the icon itself: the game keeps a marker hovered well past its icon (a Gold Chest's
-        // 11 px icon stays hovered to 17 px and more), so its name stayed up off the icon and took turns with a mod
-        // icon's name beside it (izisot, rakeri1, 1.3.51)
-        if (g_hoveredGameMarker && GameTitleReplaced(g_hoveredGameMarker) && !ModHoverTitleShowing() &&
-            GameIconUnderCursor() && !HoveredMarkerFilteredOut(g_hoveredGameMarker) && GetTickCount64() - g_hoverTitleTick < 150ULL &&
+        // The native hover extends beyond the clickable diamond. Only extend the
+        // plate there while the game is still requesting this exact marker's text.
+        const bool nativeTitle = g_hoverPanels && g_mapCursorIn && !g_gameQuestHover &&
+                                 g_hoverTitleOwner == g_hoveredGameMarker && g_titleAsked == g_hoveredGameMarker &&
+                                 GetTickCount64() - g_titleAskedTick < 100 &&
+                                 !ModIconHovered();
+        if (!hoverHandled && !g_equipmentHovered && g_hoveredGameMarker && GameTitleReplaced(g_hoveredGameMarker) && !ModHoverTitleShowing() &&
+            (GameIconUnderCursor() || nativeTitle) && !HoveredMarkerFilteredOut(g_hoveredGameMarker) && GetTickCount64() - g_hoverTitleTick < 150ULL &&
             g_hoverTitleText[0]) {
             const auto uid = *reinterpret_cast<const uint32_t*>(g_hoveredGameMarker);
             const size_t chest = (uid & 0xffff0000u) == kChestMarkerUidPrefix ? (uid & 0xffffu) - 1u : kTotalChestCount;
@@ -12826,7 +13070,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         const bool padClick = g_mapCursorIn && !g_settingsOpen && !g_findDialogOpen &&
             !(mx >= g_lastPanelX && mx <= g_lastPanelX+g_lastPanelW && my >= g_lastPanelY && my <= g_lastPanelY+g_lastPanelH) &&
             !KeyIsDown(VK_CONTROL) && !KeyIsDown(VK_SHIFT) && !KeyIsDown(VK_MENU);
-        if (!g_liveWorldMap && !halls::spin::g_on && map_pings::count) {
+        if (!g_liveWorldMap && map_pings::count) {
             float zoom,ox,oy,worldH;
             if (LevelMapView(mapState,zoom,ox,oy,worldH)) {
                 auto* hit=map_pings::DrawMap(root.raw,[&](const auto& p,float& x,float& y) {
@@ -12841,9 +13085,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
         }
         halls::g_clickedPad = -1;
-        if (!g_liveWorldMap && !halls::spin::g_on && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
-        if (!g_liveWorldMap && !halls::spin::g_on) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
-        DrawSpinPins(root.raw, rootRect, client, haveCursor, mx, my, clicked, padClick);
+        if (!g_liveWorldMap && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
+        if (!g_liveWorldMap) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
         if (halls::g_clickedPad >= 0) {
             FollowMapPad(mapState,halls::g_clickedPad);
             clicked = false;
@@ -12852,6 +13095,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawStackedPinsCard(root.raw, mapState); // (over every icon)
         FlushMapHoverTitles(); // over every icon
         UMM_FN_LAP(PerfMapTail);
+        if(g_mapSubMenu==3) altar_menu::DrawWarning(root.raw,rootRect,*reinterpret_cast<uint8_t**>(mapState+0x542e8));
         g_drawExclusion.active = false; // the Map Key and the rest draw as usual
         // In a Hollow Hall: a button between the dungeon's map and the overworld's (centred on the hall's entrance)
         if (halls::g_mapDungeon >= 0) {
@@ -12927,7 +13171,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                  TextAlignH::Center, TextAlignV::Center);
                     if (isHovered(x, ry, sb, sb)) ClearMapViewClickLatch(mapState);
                     if (clicked && h) {
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
                         if (g_liveWorldMap) live_view::StepEmbedded(dir);
                         else
 #endif
@@ -12939,7 +13183,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 DrawLabelAbs(rx + sb + gap, ry, lw, sb, text, key_style::kText, 0.95f, TextAlignH::Center, TextAlignV::Center);
                 if (isHovered(rx + sb + gap, ry, lw, sb)) ClearMapViewClickLatch(mapState);
                 stepButton(rx + sb + gap + lw + gap, "+", canUp, +1);
-                if (!halls::spin::g_on && isHovered(rx,ry,rowW,sb)) {
+                if (isHovered(rx,ry,rowW,sb)) {
                     const char* hint="Ctrl + mouse wheel to change floors";
                     const float width=umm_lang::TextWidth(hint)*1.5f+26;
                     const float left=std::min(rx+rowW+10,rootRect[0]+rootW-width-4);
@@ -12947,73 +13191,38 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     DrawLabelAbs(left,ry,width,sb,hint,0xffffffffu,1,TextAlignH::Center,TextAlignV::Center);
                 }
             }
-            // The spin view (every dungeon floor with full-detail areas): [3D] beside the button, back with it or Esc
-            const auto spinSet = halls::MapActive() ? halls::MapDetails() : nullptr;
-            const bool canSpin = g_liveWorldMap || spinSet != nullptr;
-            // (another floor picked while the view is up: that floor's areas, or back to the flat map)
-            if (canSpin && halls::spin::g_on && halls::spin::g_set != spinSet) {
-                float px = 0.0f, pz = 0.0f;
-                GetHudPlayerWorldPos(client, px, pz);
-                halls::spin::Enter(px, halls::g_mapPy, pz);
-            }
-            if (!canSpin && halls::spin::g_on) halls::spin::Leave();
-            if (canSpin) {
-                const char* text = (g_liveWorldMap || halls::spin::g_on) ? "2D" : "3D";
-                const float sw = 54.0f, sx3 = bx + bw + 8.0f;
+            // Experimental live view. A failed camera leaves the 2D plan in place.
+            if (halls::MapActive()) {
+                const char* text = g_liveWorldMap ? "2D" : "3D (Experimental)";
+                const float sw = g_liveWorldMap ? 54.f : 1.25f * umm_lang::TextWidth(text) + 38.f, sx3 = bx + bw + 8.f;
                 const bool h3 = isHovered(sx3, by, sw, bh);
-                DrawKeyButtonAbs(root.raw, sx3, by, sw, bh, h3, halls::spin::g_on);
+                DrawKeyButtonAbs(root.raw, sx3, by, sw, bh, h3, g_liveWorldMap);
                 DrawLabelAbs(sx3, by, sw, bh, text, h3 ? key_style::kActiveText : key_style::kText, h3 ? 1.0f : 0.92f,
                              TextAlignH::Center, TextAlignV::Center);
                 if (h3) ClearMapViewClickLatch(mapState);
-                if ((clicked && h3) || (g_spinEsc && halls::spin::g_on)) {
-#ifdef UMM_DEV_BRIDGE
-                    if (g_liveWorldMap) { live_view::StopEmbedded(); RememberDungeonView(2); g_worldMapOpenCenterFrames=2; }
-                    else
-#endif
-                    if (halls::spin::g_on) { halls::spin::Leave(); RememberDungeonView(2); }
-                    else {
-                        float px = 0.0f, pz = 0.0f, py = halls::g_mapPy;
-                        const bool havePosition = GetHudPlayerWorldPos(client, px, pz);
-                        bool live = false;
-#ifdef UMM_DEV_BRIDGE
-                        if (havePosition)
-                            live = live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel);
-#endif
-                        if (!live) halls::spin::Enter(px, py, pz);
-                        if (live || halls::spin::g_on) RememberDungeonView(3);
+                if (clicked && h3) {
+                    if (g_liveWorldMap) {
+                        live_view::StopEmbedded();
+                        RememberDungeonView(2);
+                        g_worldMapOpenCenterFrames = 2;
+                    } else if (live_view::OpenFromMap(halls::LevelsBelow(halls::g_mapDungeon, halls::g_mapFloor) + halls::g_mapLevel)) {
+                        RememberDungeonView(3);
                     }
                 }
-                // [Reset View] beside it while the view is up: its turn, tilt and zoom as they start
-                if (halls::spin::g_on) {
-                    const char* rt = umm_lang::T(umm_lang::Str::ResetView);
-                    const float rw = umm_lang::TextWidth(rt) + 28.0f, rx3 = sx3 + sw + 8.0f;
-                    const bool hr = isHovered(rx3, by, rw, bh);
-                    DrawKeyButtonAbs(root.raw, rx3, by, rw, bh, hr, false);
-                    DrawLabelAbs(rx3, by, rw, bh, rt, hr ? key_style::kActiveText : key_style::kText, hr ? 1.0f : 0.92f, TextAlignH::Center,
-                                 TextAlignV::Center);
-                    if (hr) ClearMapViewClickLatch(mapState);
-                    if (clicked && hr) {
-                        float px = 0.0f, pz = 0.0f;
-                        GetHudPlayerWorldPos(client, px, pz);
-                        halls::spin::ResetView(px, halls::g_mapPy, pz);
-                    }
-                }
-                // the game's own markers sit at their flat-map spots: all hidden while the view is up (regions.inl
-                // MarkerInOtherHall), the pin lists rebuilt when it comes or goes
+                // Rebuild pin lists on both transitions.
                 static bool s_spinWas = false;
-                if (s_spinWas != (g_liveWorldMap || halls::spin::g_on)) {
-                    s_spinWas = g_liveWorldMap || halls::spin::g_on;
+                if (s_spinWas != g_liveWorldMap) {
+                    s_spinWas = g_liveWorldMap;
                     g_bridgeRefreshMap = true;
                 }
                 g_spinEsc = false;
                 // the mouse over the view (not over the mod's panels or the buttons above): the view's
-                static float s_mx = 0.0f, s_my = 0.0f;
                 static bool s_drag = false;
                 const float vTop = rootRect[1] + 114.0f, vBottom = rootRect[1] + rootH - 150.0f;
                 const bool overPanel = mx >= g_lastPanelX && mx <= g_lastPanelX + g_lastPanelW && my >= g_lastPanelY &&
                                        my <= g_lastPanelY + g_lastPanelH;
                 const bool overButtons = my < by + bh + 50.0f && std::fabs(mx - (rootRect[0] + rootW * 0.5f)) < 520.0f;
-                const bool inView = (g_liveWorldMap || halls::spin::g_on) && haveCursor && my > vTop && my < vBottom && !overPanel && !overButtons &&
+                const bool inView = (g_liveWorldMap) && haveCursor && my > vTop && my < vBottom && !overPanel && !overButtons &&
                                     !g_settingsOpen && !g_findDialogOpen;
                 const bool lmb = focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
                 const bool rmb = focused && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
@@ -13022,104 +13231,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                          mapState[0xf8] != 3)
                     s_drag = true; // (a left press on a pin is a click on it, not a drag of the view)
                 s_lmbRmbWas = lmb || rmb;
-                if (halls::spin::g_on && UiDrawPassNow()) {
-                    // (once a frame: the UI is built four times a frame, and the passes that don't draw ate the wheel)
-                    const long wheel = InterlockedExchange(&g_spinWheel, 0);
-                    // Turning (right-drag): the pointer is hidden and held where the drag began (the user, 2026-11-25:
-                    // "disable the pointer when rotating"), so a turn is never stopped by the screen's edge; the drag
-                    // is read from how far the pointer got from that spot each frame
-                    static POINT s_anchor{};
-                    static bool s_turning = false;
-                    const bool turning = s_drag && rmb;
-                    float dx = mx - s_mx, dy = my - s_my;
-                    if (turning) {
-                        POINT p{};
-                        GetCursorPos(&p);
-                        if (!s_turning) {
-                            s_anchor = p;
-                            halls::spin::AnchorPivot(rootRect[0], vTop, rootRect[0] + rootW, vBottom); // the ground at the middle
-                        }
-                        g_spinPivotTick = GetTickCount64();
-                        RECT rc{};
-                        const float perPx = foreground && GetClientRect(foreground, &rc) && rc.right > 0 ? rootW / static_cast<float>(rc.right) : 1.0f;
-                        dx = static_cast<float>(p.x - s_anchor.x) * perPx, dy = static_cast<float>(p.y - s_anchor.y) * perPx;
-                        if (p.x != s_anchor.x || p.y != s_anchor.y) SetCursorPos(s_anchor.x, s_anchor.y);
-                    }
-                    s_turning = turning;
-                    g_spinTurning = turning;
-                    halls::spin::Input(s_drag && lmb, turning, dx, dy, inView ? wheel : 0);
-                    // W A S D: the view moves as the flat map does under those keys ("WASD should move the 3d map like
-                    // it does the 2d map", the user, 2026-11-25), up the screen, down, left and right whichever way the
-                    // view is turned, at the same pace on screen at any zoom. Not while typing, in a menu of the map, or
-                    // with Ctrl, Alt or the Windows key held (Ctrl+D, Ctrl+Z: the map's own keys; Win+Shift+S, a screenshot, moved the
-                    // map: the user, 2026-11-26).
-                    {
-                        static std::chrono::steady_clock::time_point s_last{};
-                        const auto nowT = std::chrono::steady_clock::now();
-                        const float dt = std::min(0.1f, std::chrono::duration<float>(nowT - s_last).count());
-                        s_last = nowT;
-                        const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-                        if (focused && !TypingNow() && !g_settingsOpen && mapState[0xf8] == 0 && !down(VK_CONTROL) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN)) {
-                            constexpr float kPace = 900.0f; // root units a second
-                            const float right = (down('D') ? 1.0f : 0.0f) - (down('A') ? 1.0f : 0.0f);
-                            const float up = (down('W') ? 1.0f : 0.0f) - (down('S') ? 1.0f : 0.0f);
-                            if (right != 0.0f || up != 0.0f) {
-                                const float len = std::hypot(right, up);
-                                halls::spin::Input(true, false, -right / len * kPace * dt, up / len * kPace * dt, 0); // (as a drag)
-                            }
-                        }
-                    }
-                }
-                if (!halls::spin::g_on) g_spinTurning = g_liveWorldMap && s_drag && rmb && !g_settingsOpen && !g_findDialogOpen;
-                // C (Recenter): the view's middle back on you (the game's own recenter moves the flat map under it)
-                {
-                    static bool s_cWas = false;
-                    const bool cDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.hallRecenter);
-                    if (halls::spin::g_on && cDown && !s_cWas) {
-                        float px = 0.0f, pz = 0.0f, py = halls::spin::g_cam.h0;
-                        if (GetHudPlayerWorldPos(client, px, pz)) {
-                            halls::spin::SurfaceY(px, pz, py);
-                            halls::spin::g_cam.tx = px, halls::spin::g_cam.tz = pz, halls::spin::g_cam.h0 = py;
-                        }
-                    }
-                    s_cWas = cDown;
-                }
-                if (UiDrawPassNow()) s_mx = mx, s_my = my;
-                // A marker's menu open (opened on a pin of the view), or a pin under the cursor: the clicks are the
-                // game's and the pin's; else nothing of the map under the view is clicked
-                // A click on the ground (pressed and let go in place, on no pin): the game's menu for that spot, opened
-                // on the next frame (this frame's input has run)
-                {
-                    static bool s_was = false, s_mine = false;
-                    static float s_at[2]{};
-                    static uint64_t s_since = 0;
-                    if (g_spinGroundMenu) {
-                        g_spinGroundMenu = false;
-                        if (g_spinGround.tick && GetTickCount64() - g_spinGround.tick < 500) OpenSpinGroundMenu(mapState, g_spinGround);
-                    }
-                    const bool mods = (GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000) ||
-                                      (GetAsyncKeyState(VK_SHIFT) & 0x8000);
-                    if (UiDrawPassNow()) {
-                        if (lmb && !s_was) {
-                            s_mine = halls::spin::g_on && inView && !mods && g_spinGround.has &&
-                                     GetTickCount64() - g_spinPinHoverTick >= 200 && mapState[0xf8] == 0 &&
-                                     *reinterpret_cast<const uint64_t*>(mapState + 0x542e8) == 0;
-                            s_at[0] = mx, s_at[1] = my, s_since = GetTickCount64();
-                        }
-                        if (!lmb && s_was && s_mine) {
-                            s_mine = false;
-                            if (std::fabs(mx - s_at[0]) + std::fabs(my - s_at[1]) < 5.0f && GetTickCount64() - s_since < 400)
-                                g_spinGroundMenu = true;
-                        }
-                        s_was = lmb;
-                    }
-                }
+                g_spinTurning = g_liveWorldMap && s_drag && rmb && !g_settingsOpen;
                 const bool menuUp = mapState[0xf8] == 3 || mapState[0xf8] == 4 || *reinterpret_cast<const uint64_t*>(mapState + 0x542e8) != 0;
-                const bool pinHover = GetTickCount64() - g_spinPinHoverTick < 200;
                 if (g_liveWorldMap && inView && !menuUp) ClearMapViewClickLatch(mapState);
-                g_spinMouse = !menuUp && (inView || (halls::spin::g_on && s_drag) || (g_liveWorldMap && g_spinTurning));
-                g_spinUp = halls::spin::g_on && !menuUp;
-                if (halls::spin::g_on && !menuUp && !pinHover) ClearMapViewClickLatch(mapState);
+                g_spinMouse = !menuUp && (inView || (g_liveWorldMap && g_spinTurning));
             } else {
                 g_spinMouse = g_spinUp = g_spinTurning = false;
             }
@@ -13151,11 +13266,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                 int32_t cx = 0, cz = 0;
                 const bool inCircle = !onGameIcon && zoom > 0.0f && !g_hoveredDepositRow &&
                     RumorCircleAt(client, (mx - ox) / zoom, worldH - (my - oy) / zoom, kMarkerReach / zoom, cx, cz);
-                if (zoom > 0.0f && (onGameIcon ? HideRowTargetAt(client, hx, hz, 1.0f, 0u, target)
+                // A single revealed target has no enabled filter to hide.
+                const bool dismissed = g_exactHovered || (g_hoveredDepositRow &&
+                    DismissCollectible(g_hoveredDepositSpot, g_revealedQuestSpot));
+                if(dismissed) ClearExactHint();
+                if (dismissed || (zoom > 0.0f && (onGameIcon ? HideRowTargetAt(client, hx, hz, 1.0f, 0u, target)
                                     : inCircle ? HideRowTargetAt(client, cx, cz, 1.0f, 0u, target)
                                                : HideRowTargetAt(client, static_cast<int32_t>((mx - ox) / zoom),
-                        static_cast<int32_t>(worldH - (my - oy) / zoom), kMarkerReach / zoom, g_hoveredDepositRow, target))) {
-                    HideClickedRow(client, mapState, target, padHideRow ? "controller" : "Alt+click");
+                        static_cast<int32_t>(worldH - (my - oy) / zoom), kMarkerReach / zoom, g_hoveredDepositRow, target)))) {
+                    if (!dismissed) HideClickedRow(client, mapState, target, padHideRow ? "controller" : "Alt+click");
                     ClearMapViewClickLatch(mapState); // no menu, no waypoint
                     g_panelClickLatch = true;
                     g_findClosingFrames = std::max(g_findClosingFrames, 8);
@@ -13345,7 +13464,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         }
         g_panelCurrentlyHovered = panelHovered;
         EnsureMapKeyWheelHook(foreground);
-        g_floorWheelEnabled = !g_liveWorldMap && halls::MapActive() && !halls::spin::g_on && !panelHovered && !g_keySearchFocused &&
+        g_floorWheelEnabled = !g_liveWorldMap && halls::MapActive() && !panelHovered && !g_keySearchFocused &&
             !g_findDialogOpen && !g_settingsOpen && !OtherPanelOverMap() &&
             (halls::FloorCount(halls::g_mapDungeon)>1 || halls::LevelCount(halls::g_mapDungeon,halls::g_mapFloor)>1);
         g_mapKeyWheelCapture = (panelHovered && !settingsHovered && scrollMax > 0.0f) || g_findDialogOpen;
@@ -13853,9 +13972,13 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     const bool caretOn = ownFocus && (now / 530) % 2 == 0;
                     if (KeySearching() || caretOn) {
                         std::string shown = g_keySearch + (caretOn ? "_" : "");
+                        // Keep the result count anchored, independent of the blinking caret.
                         if (g_keySearch.size() >= 3 && findHere) {
-                            const auto counted = shown + "  (" + std::to_string(g_keyMatchCount) + ")";
-                            if (umm_lang::TextWidth(counted.c_str()) * kFilterRowFontScale * 1.15f < tw) shown = counted;
+                            const auto countText = "(" + std::to_string(g_keyMatchCount) + ")";
+                            const auto full = g_keySearch + "_  " + countText;
+                            if (umm_lang::TextWidth(full.c_str()) * kFilterRowFontScale * 1.35f < tw)
+                                DrawLabelAbs(tx, by, tw, bh, countText.c_str(), kTextMuted, 1.0f, TextAlignH::Right,
+                                             TextAlignV::Center, nullptr, kFilterRowFontScale);
                         }
                         DrawLabelAbs(tx, by, tw, bh, shown.c_str(), kActiveText, 1.0f, TextAlignH::Left,
                                      TextAlignV::Center, nullptr, kFilterRowFontScale);
@@ -14099,32 +14222,25 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                     iconTint, rowOn ? 1.0f : 0.40f, rowOn ? 1.15f : 0.7f);
                             }
 
-                            char rowText[192]{};
-                            if (count > 0) {
-                                std::snprintf(rowText, sizeof(rowText), "%s (%d)", RowText(rowSpec), count);
-                            } else {
-                                std::snprintf(rowText, sizeof(rowText), "%s", RowText(rowSpec));
-                            }
-                            // Brought in by a place's name: which one ("Lore Note (12): Song of the ...")
-                            if (KeySearching() && !g_keySearchMatch.place[c][r].empty()) {
-                                const size_t used = std::strlen(rowText);
-                                std::snprintf(rowText + used, sizeof(rowText) - used, ": %s",
-                                              g_keySearchMatch.place[c][r].c_str());
-                            }
+                            // Place names match searches but never replace the row label.
+                            const std::string label = RowText(rowSpec);
+                            const std::string suffix = count > 0 ? " (" + std::to_string(count) + ")" : "";
+                            std::string rowText = label + suffix;
                             uint32_t textCol = rowOn ? 0xffd6e6eeu : kOffText; // #eee6d6 parchment
                             if (rowOn && rowSpec.typeHash == kGoldChestTypeHash) {
                                 textCol = 0xff78dcffu;
                             }
-                            // a name too long for the row (the constructs' "Ancient G.A.R.D. Construct (Dozer)") is
-                            // drawn smaller instead of running under the ON / OFF badge
-                            const float labelW = kPanelW - 46.0f - rowRight - OnOffBadgeWidth() - LockSlotWidth();
-                            // (TextWidth runs ~15% short of the drawn text: long names ran under the lock and ON / OFF)
-                            const float textW = umm_lang::TextWidth(rowText) * kFilterRowFontScale * 1.35f;
-                            const float rowFont = textW > labelW
-                                ? std::max(kFilterRowFontScale * 0.55f, kFilterRowFontScale * labelW / textW)
-                                : kFilterRowFontScale;
+                            const float labelW = rowLockX - panelX - 59.0f;
+                            const auto width = [&] { return umm_lang::TextWidth(rowText.c_str()) * 1.35f; };
+                            constexpr float minFont = kFilterRowFontScale * 0.90f;
+                            if (width() * minFont > labelW) {
+                                size_t cols = umm_lang::Columns(label);
+                                while (cols > 2 && width() * minFont > labelW)
+                                    rowText = umm_lang::TruncateColumns(label, --cols) + suffix;
+                            }
+                            const float rowFont = std::clamp(labelW / std::max(1.f,width()),minFont,kFilterRowFontScale);
                             DrawLabelAbs(panelX + 52.0f, py + curY, labelW, kItemRowH,
-                                rowText, textCol, rowOn ? 0.96f : 0.75f,
+                                rowText.c_str(), textCol, rowOn ? 0.96f : 0.75f,
                                 TextAlignH::Left, TextAlignV::Center, nullptr, rowFont);
 
                             DrawFilterLockAbs(anchor.raw, panelX + kPanelW - rowRight, py + curY, kItemRowH, rowLocked,
@@ -16066,10 +16182,6 @@ void GetHudPlayerFacingDirs(uint8_t* client, float playerX, float playerZ,
 // you and everyone in this hall with you, each a triangle in their colour facing their way, the others named
 bool KnowledgeDone(size_t d);   // knowledge.inl
 bool KnowledgeGrayed(size_t d);
-#ifdef UMM_DEV_BRIDGE
-bool g_devSpinPlayerOn = false; // dev: a stand-in for your position in the spin view (map op spinplayer "x y z" / "off")
-float g_devSpinPlayer[3]{};
-#endif
 // Your arrow as a dotted outline: where you are, on another floor than the one the dungeon map shows
 void DrawDottedPlayerArrow(void* widget, float sx, float sy, float faceDirX, float faceDirZ, uint32_t ownColor) {
     const float fx = faceDirX, fy = -faceDirZ, qx = -fy, qy = fx;
@@ -16099,286 +16211,6 @@ void DrawDottedPlayerArrow(void* widget, float sx, float sy, float faceDirX, flo
     }
 }
 
-void DrawSpinPins(void* widget, const float* rootRect, uint8_t* client, bool haveCursor, float mx, float my, bool clicked, bool padClick) {
-    if (!halls::spin::g_on || !widget || !client || !UiDrawPassNow()) return;
-    // The pin under the cursor (the nearest within its own size): its name beside it, and it is the mod's "icon under
-    // the cursor" for the rest of the map's code: a click opens the game's marker menu on it (Send Ping, Set as
-    // Waypoint: OpenModIconMenu, at its own spot), Embervale Teleport's Shift + hold goes to it (MapHoveredIcon), and
-    // Ctrl + click marks a chest looted or not ("pins can't be interacted with in 3d mode", the user, 2026-11-25)
-    struct Hover {
-        float d2 = 1e9f, sx = 0, sy = 0, x = 0, y = 0, z = 0;
-        std::string name;
-        size_t chest = kTotalChestCount;
-        bool beacon = false; // a Return Beacon: Embervale Teleport lands beside it too
-    } hover;
-    const auto over = [&](float psx, float psy, float half) {
-        if (!haveCursor) return false;
-        const float dx = mx - psx, dy = my - psy, d2 = dx * dx + dy * dy;
-        return std::fabs(dx) <= half + 3.0f && std::fabs(dy) <= half + 3.0f && d2 < hover.d2 ? (hover.d2 = d2, true) : false;
-    };
-    const float left = rootRect[0], top = rootRect[1] + 114.0f;
-    const float right = rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
-    const float bottom = rootRect[1] + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f) - 150.0f;
-    if (!halls::spin::g_set) return;
-    const halls::spin::DrawKey key(widget, halls::spin::kPinsKey); // over the picture
-    halls::spin::DrawTraps3D(widget, left, top, right, bottom);
-    halls::DrawMapBeacons(widget, rootRect, nullptr, haveCursor, mx, my, clicked, padClick); // (teleporters, numbered beacons, the legend)
-    float sx = 0.0f, sy = 0.0f;
-    if (ChestsOnThisMap() || !g_findPickedChests.empty()) {
-        const bool allChests = ChestsOnThisMap(); // (else Find's picks only)
-        const void* icons[3] = {GetIconRefForType(client, kGoldChestTypeHash), GetIconRefForType(client, kSilverChestTypeHash),
-                                GetIconRefForType(client, kWoodChestTypeHash)};
-        for (size_t c = 0; c < kTotalChestCount; ++c) {
-            if (!allChests && !FindPickedChest(c)) continue;
-            const ChestSpawn& sp = kChestSpawns[c];
-            const float x = sp.px1 + sp.px0 / 65536.0f, y = sp.py1 + sp.py0 / 65536.0f, z = sp.pz1 + sp.pz0 / 65536.0f;
-            if (!halls::spin::Covers(x, z)) continue;
-            halls::spin::g_ownQuery = true;
-            const bool hidden = !ChestRowEnabled(c) || halls::MapHidesChest(c);
-            halls::spin::g_ownQuery = false;
-            if (hidden) continue;
-            const bool cleared = IsChestCurrentlyCleared(c);
-            if (cleared && g_lootedChestMode == 0) continue;
-            float ground = y;
-            if (!halls::spin::SurfaceY(x, z, ground) || !halls::spin::Shown(x, z)) continue; // (over empty space: nothing to stand on)
-            if (!halls::spin::ToScreen(left, top, right, bottom, x, ground + 0.6f, z, sx, sy)) continue;
-            const bool wood = IsWoodChest(c);
-            const void* icon = wood ? icons[2] : IsGoldChest(c) ? icons[0] : icons[1];
-            if (!icon) continue;
-            const float size = 20.0f, half = size * 0.5f;
-            DrawAssetRectAbs(widget, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u,
-                             cleared ? 0.35f : 0.6f);
-            const uint32_t tint = wood ? kWoodChestTint : IsGoldChest(c) ? 0xff3cc8ffu : 0xffd9d9d9u;
-            DrawIconRectAbs(widget, icon, sx - half, sy - half, size, size, tint, cleared ? 0.55f : 1.0f);
-            if (cleared || g_chestLootStates[c].everLooted)
-                DrawAssetRectAbs(widget, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
-            if (over(sx, sy, half)) {
-                hover.sx = sx, hover.sy = sy, hover.x = x, hover.y = y, hover.z = z, hover.chest = c;
-                const UiText& t = GetChestSubtypeTitle(sp.subtype);
-                hover.name.assign(t.utf8 ? t.utf8 : "", t.utf8 ? t.len : 0);
-            }
-        }
-    }
-    // The game's own markers the filters show (beacons, places, your custom pins, graves): each where it stands, on
-    // the drawn surface, with its own icon (the game draws none in this view: its pins sit at flat-map spots). A slot's
-    // type (+0x30) is what the mod's sync left it showing as (0: its filter row is off).
-    {
-        const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
-        int drawn = 0;
-        for (const size_t off : kArrays) {
-            uint8_t* base = *reinterpret_cast<uint8_t**>(client + off);
-            const uint64_t count = *reinterpret_cast<uint64_t*>(client + off + 8);
-            if (!base || count == 0 || count > 10000) continue;
-            for (uint64_t i = 0; i < count && drawn < 400; ++i) {
-                const uint8_t* m = base + i * 0xA0;
-                const uint32_t prefix = *reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u;
-                if (prefix == kChestMarkerUidPrefix || prefix == kModIconMarkerUidPrefix) continue; // (the chests: above)
-                const uint32_t type = *reinterpret_cast<const uint32_t*>(m + 0x30);
-                const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
-                const float z = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x20)) / 4294967296.0);
-                if (!halls::spin::Covers(x, z)) continue;
-                if (halls::MapBeaconAt(x, z)) continue; // (the dungeon's own beacons: their numbered badges, DrawMapBeacons)
-                // (a dungeon of several levels: only the markers of the level shown; one without a height stays)
-                {
-                    const float y = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x18)) / 4294967296.0);
-                    const bool several = halls::FloorCount(halls::g_mapDungeon) > 1 || halls::LevelCount(halls::g_mapDungeon, halls::g_mapFloor) > 1;
-                    if (several && y > 1.0f && (y < halls::g_mapLo - 2.0f || y > halls::g_mapHi + 2.0f)) continue;
-                    halls::LevelPos at(x, z);
-                    if (y > 1.0f && halls::OffMapLevel(y)) continue; // (levels share heights: the one it stands on)
-                }
-#ifdef UMM_DEV_BRIDGE
-                {
-                    static uint64_t s_log = 0;
-                    static int s_n = 0;
-                    if (GetTickCount64() - s_log > 4000) s_log = GetTickCount64(), s_n = 0;
-                    if (s_n++ < 12 && g_log)
-                        g_log("Dev: spin marker array %zx #%llu at %.0f %.0f type %08x orig %08x icon %p", off, static_cast<unsigned long long>(i), x, z,
-                              type, GetMarkerOrigTypeHash(m), GetIconRefForType(client, type ? type : GetMarkerOrigTypeHash(m)));
-                }
-#endif
-                if (!type || type == 0xafce0c5fu) continue; // (off, or a quest / rumor area: no single spot)
-                float y = 0.0f;
-                const bool onGround = halls::spin::SurfaceY(x, z, y) && halls::spin::Shown(x, z);
-                const bool inView = onGround && halls::spin::ToScreen(left, top, right, bottom, x, y + 0.8f, z, sx, sy);
-#ifdef UMM_DEV_BRIDGE
-                {
-                    static uint64_t s_log2 = 0;
-                    if (GetTickCount64() - s_log2 > 4000 && g_log) {
-                        s_log2 = GetTickCount64();
-                        g_log("Dev: spin marker %08x at %.0f %.0f: ground %d y %.1f, in view %d at %.0f %.0f", type, x, z, onGround, y, inView, sx, sy);
-                    }
-                }
-#endif
-                if (!inView) continue;
-                // (its own type's icon first: a stand-in type the mod shows it as, a locked fast travel point's, drew nothing)
-                const void* icon = GetIconRefForType(client, GetMarkerOrigTypeHash(m));
-                if (!icon) icon = GetIconRefForType(client, type);
-                if (!icon) continue;
-                const float size = 30.0f, half = size * 0.5f;
-                DrawAssetRectAbs(widget, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, 0.6f);
-                DrawIconRectAbs(widget, icon, sx - half, sy - half, size, size, 0xffffffffu, 1.0f);
-                ++drawn;
-                if (over(sx, sy, half) && g_getMarkerTitleText) {
-                    hover.sx = sx, hover.sy = sy, hover.x = x, hover.y = y, hover.z = z, hover.chest = kTotalChestCount;
-                    UiText t{};
-                    g_getMarkerTitleText(&t, const_cast<uint8_t*>(m));
-                    hover.name = CleanMarkerTitle(t.utf8, t.len, "");
-                }
-            }
-        }
-    }
-    // The mod's own pin rows (Return Beacons, ores, plants, lore notes, bosses...: the deposit table DrawOreDepositsOnMap
-    // draws on the flat map), by the same rules: the row on, the fog's pin mode, read / beaten ones hidden or greyed, the
-    // floor shown; each on the drawn surface, with its row's icon and its check mark
-    {
-        const float x0 = halls::spin::g_set->minX, z0 = halls::spin::g_set->minZ;
-        const float x1 = halls::spin::g_set->maxX, z1 = halls::spin::g_set->maxZ;
-        int drawn = 0;
-        for (size_t d = 0; d < kOreDepositCount && drawn < 300; ++d) {
-            const OreDeposit& dep = kOreDeposits[d];
-            if (dep.x < x0 || dep.z < z0 || dep.x >= x1 || dep.z >= z1 || !halls::spin::Covers(dep.x, dep.z)) continue;
-            if (!g_oreEnabled[dep.ore] || kOreAreaColors[dep.ore] != 0 || (CreatureOffWorldMap(dep.ore) && !FindPickedDeposit(d))) continue;
-            const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dep.x, dep.z);
-            if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
-            const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
-            if (done && g_lootedChestMode == 0) continue;
-            halls::spin::g_ownQuery = true;
-            const bool hidden = halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d));
-            halls::spin::g_ownQuery = false;
-            if (hidden) continue;
-            float y = 0.0f;
-            if (!halls::spin::SurfaceY(dep.x, dep.z, y) || !halls::spin::Shown(dep.x, dep.z)) continue;
-            if (!halls::spin::ToScreen(left, top, right, bottom, dep.x, y + 0.6f, dep.z, sx, sy)) continue;
-            const void* icon = DepositIcon(d);
-            if (!icon) continue;
-            const float size = 22.0f, half = size * 0.5f, alpha = done ? 0.6f : 1.0f;
-            DrawAssetRectAbs(widget, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, 0.55f * alpha);
-            DrawIconRectAbs(widget, icon, sx - half, sy - half, size, size, (unexplored || done) ? 0xff8c9296u : 0xffffffffu, alpha);
-            if (checked)
-                DrawAssetRectAbs(widget, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f * alpha, 1.12f);
-            ++drawn;
-            if (over(sx, sy, half)) {
-                hover.sx = sx, hover.sy = sy, hover.x = dep.x, hover.y = dep.topY, hover.z = dep.z, hover.chest = kTotalChestCount, hover.beacon = dep.ore == kBeaconsFirst;
-                const char* name = OreName(dep.ore);
-                hover.name = name ? name : "";
-            }
-        }
-    }
-    if (hover.d2 < 1e8f && !hover.name.empty()) {
-        g_spinPinHoverTick = GetTickCount64();
-        DrawAssetRectAbs(widget, kSoftGlowPrimitive, hover.sx - 20.0f, hover.sy - 20.0f, 40.0f, 40.0f, 0xffc6effcu, 0.45f);
-        NoteModHoverIcon(hover.sx, hover.sy);
-        g_modHoverIcon.name = hover.name;
-        g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = hover.x, g_modHoverIcon.wz = hover.z;
-        NoteModHoverPosition(hover.x, hover.y, hover.z);
-        g_modHoverIcon.keepOff = hover.chest < kTotalChestCount || hover.beacon; // a chest or beacon: Embervale Teleport lands beside it
-        DrawChestHover(hover.sx + 24.0f, hover.sy, hover.chest, hover.name.c_str());
-        // Ctrl + click on a chest: looted / not looted
-        if (clicked && hover.chest < kTotalChestCount && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
-            halls::spin::g_ownQuery = true;
-            ToggleChestClearedNearWorldPos(hover.x, hover.z, 1.5f);
-            halls::spin::g_ownQuery = false;
-        }
-    }
-    // The ghost pin: on the ground under the cursor while no pin is under it (not over the mod's panel, the buttons at
-    // the top, a menu, or while the view is being turned)
-    g_spinGround.has = false;
-    if (hover.d2 >= 1e8f && haveCursor && !g_spinTurning && my > top + 110.0f && my < bottom && !g_settingsOpen && !g_findDialogOpen &&
-        !(mx >= g_lastPanelX && mx <= g_lastPanelX + g_lastPanelW && my >= g_lastPanelY && my <= g_lastPanelY + g_lastPanelH)) {
-        float gx = 0.0f, gy = 0.0f, gz = 0.0f, gsx = 0.0f, gsy = 0.0f;
-        if (halls::spin::Pick(left, top, right, bottom, mx, my, gx, gy, gz) &&
-            halls::spin::ToScreen(left, top, right, bottom, gx, gy, gz, gsx, gsy)) {
-            g_spinGround = {true, gx, gy, gz, gsx, gsy, GetTickCount64()};
-            // a ring lying on the ground (flattened by the tilt), a thin stem, and a faint pin over it
-            const float squash = std::max(0.25f, std::sin(halls::spin::g_cam.pitch));
-            const float rw = 30.0f, rh = rw * squash;
-            DrawAssetRectAbs(widget, kCirclePrimitive, gsx - rw * 0.5f - 1.5f, gsy - rh * 0.5f - 1.5f, rw + 3.0f, rh + 3.0f, 0xff0a0e10u, 0.35f);
-            DrawAssetRectAbs(widget, kCirclePrimitive, gsx - rw * 0.5f, gsy - rh * 0.5f, rw, rh, 0xfffcefc6u, 0.28f);
-            DrawAssetRectAbs(widget, kCirclePrimitive, gsx - 2.5f, gsy - 2.5f * squash, 5.0f, 5.0f * squash, 0xffffffffu, 0.8f);
-            const float stem = 26.0f;
-            DrawSolidRectAbs(widget, gsx - 1.0f, gsy - stem, 2.0f, stem, 0xfffcefc6u, 0.55f);
-            if (const void* pin = GetIconRefForType(client, kCustomPinHashes[0]))
-                DrawIconRectAbs(widget, pin, gsx - 13.0f, gsy - stem - 24.0f, 26.0f, 26.0f, 0xffffffffu, 0.6f);
-            // the floor it is on, in a dungeon of several
-            if (halls::LevelTotal(halls::g_mapDungeon, halls::g_mapFloor) > 1) {
-                char text[48];
-                std::snprintf(text, sizeof(text), "%s %d", umm_lang::T(umm_lang::Str::Floor), halls::LevelNumberAt(halls::g_mapDungeon, gy) + 1);
-                DrawLabelAbs(gsx + 18.0f, gsy - stem - 20.0f, 160.0f, 20.0f, text, 0xffc6effcu, 0.85f, TextAlignH::Left, TextAlignV::Center);
-            }
-        }
-    }
-    // The pivot's mark while the view turns (a faint ring and a dot at the view's middle, where the ground it turns
-    // round is), fading out over half a second after
-    if (const uint64_t since = GetTickCount64() - g_spinPivotTick; since < 700) {
-        const float a = since < 200 ? 1.0f : 1.0f - static_cast<float>(since - 200) / 500.0f;
-        const float cx = (left + right) * 0.5f, cy = (top + bottom) * 0.5f;
-        DrawAssetRectAbs(widget, kCirclePrimitive, cx - 13.0f, cy - 13.0f, 26.0f, 26.0f, 0xffffffffu, 0.10f * a);
-        DrawAssetRectAbs(widget, kCirclePrimitive, cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, 0xff101010u, 0.45f * a);
-        DrawAssetRectAbs(widget, kCirclePrimitive, cx - 2.5f, cy - 2.5f, 5.0f, 5.0f, 0xffffffffu, 0.75f * a);
-    }
-    // You: your arrow in your own colour, facing your way (turned with the view), standing on the ground. On another
-    // level than the one shown ("if the player is below or above the current point in the map on another floor, can we
-    // indicate that", the user, 2026-11-25; the flat map's dotted arrow): the dotted arrow at your true height, over or
-    // under this level, a dotted line straight down or up to the spot of this level you are over or under (a ring on
-    // the ground there), and a chip beside the arrow: up or down, and the floor you are on.
-    float px = 0.0f, pz = 0.0f, py = 0.0f;
-    bool havePlayer = GetHudPlayerWorldPos(client, px, pz) && LocalPlayerY(client, py);
-#ifdef UMM_DEV_BRIDGE
-    if (g_devSpinPlayerOn) px = g_devSpinPlayer[0], py = g_devSpinPlayer[1], pz = g_devSpinPlayer[2], havePlayer = true;
-#endif
-    if (havePlayer && halls::NearDungeon(px, pz, halls::g_mapDungeon)) {
-        float camDirX = 0.0f, camDirZ = 1.0f, faceX = 0.0f, faceZ = 1.0f;
-        GetHudPlayerFacingDirs(client, px, pz, camDirX, camDirZ, faceX, faceZ);
-        if (g_minimapArrowCamera) faceX = camDirX, faceZ = camDirZ; // (Settings > Player Arrow > Camera)
-        const float yaw = halls::spin::g_cam.yaw, tilt = std::max(0.3f, std::sin(halls::spin::g_cam.pitch));
-        float dirX = faceX * std::cos(yaw) - faceZ * std::sin(yaw), dirZ = (faceX * std::sin(yaw) + faceZ * std::cos(yaw)) * tilt;
-        if (const float len = std::hypot(dirX, dirZ); len > 0.001f) dirX /= len, dirZ /= len;
-        const uint32_t own = minimap_players::ColorFor(*reinterpret_cast<uint32_t*>(client + M.uiPlayerId));
-        float ground = py;
-        const bool hasGround = halls::spin::SurfaceY(px, pz, ground);
-        // (as halls::PlayerOnShownFloor)
-        halls::LevelPos at(px, pz);
-        int placeFloor = -1, placeLevel = 0;
-        halls::PlaceLevel(halls::g_mapDungeon, px, py, pz, placeFloor, placeLevel);
-        const bool shown = (halls::g_mapFloor < 0 || placeFloor == halls::g_mapFloor) &&
-                           (halls::LevelCount(halls::g_mapDungeon, halls::g_mapFloor) < 2 || placeLevel == halls::g_mapLevel);
-        if (shown) {
-            if (halls::spin::ToScreen(left, top, right, bottom, px, ground + 0.3f, pz, sx, sy))
-                DrawPlayerTriangle(widget, sx, sy, dirX, dirZ, 1.25f, own, own, 1.0f);
-        } else {
-            const bool up = py > (halls::g_mapLo + halls::g_mapHi) * 0.5f;
-            float ax = 0.0f, ay = 0.0f, gx = 0.0f, gy = 0.0f;
-            halls::spin::ToScreen(left, top, right, bottom, px, py, pz, ax, ay);
-            // (far over or under the view: the arrow stays at its edge)
-            ax = std::max(left + 30.0f, std::min(right - 30.0f, ax)), ay = std::max(top + 30.0f, std::min(bottom - 30.0f, ay));
-            if (hasGround && halls::spin::ToScreen(left, top, right, bottom, px, ground, pz, gx, gy)) {
-                const float squash = std::max(0.25f, std::sin(halls::spin::g_cam.pitch));
-                DrawAssetRectAbs(widget, kCirclePrimitive, gx - 12.0f, gy - 12.0f * squash, 24.0f, 24.0f * squash, 0xff0a0e10u, 0.5f);
-                DrawAssetRectAbs(widget, kCirclePrimitive, gx - 9.0f, gy - 9.0f * squash, 18.0f, 18.0f * squash, own, 0.55f);
-                DrawAssetRectAbs(widget, kCirclePrimitive, gx - 5.0f, gy - 5.0f * squash, 10.0f, 10.0f * squash, 0xff0a0e10u, 0.6f);
-                const float len = std::hypot(ax - gx, ay - gy);
-                for (float m = 8.0f; m < len - 16.0f; m += 8.0f) {
-                    const float x = gx + (ax - gx) * m / len, y = gy + (ay - gy) * m / len;
-                    DrawAssetRectAbs(widget, kCirclePrimitive, x - 2.6f, y - 2.6f, 5.2f, 5.2f, 0xff0a0e10u, 0.5f);
-                    DrawAssetRectAbs(widget, kCirclePrimitive, x - 1.6f, y - 1.6f, 3.2f, 3.2f, own, 0.95f);
-                }
-            }
-            DrawDottedPlayerArrow(widget, ax, ay, dirX, dirZ, own);
-            // the chip: an arrow up or down and your floor
-            char text[48];
-            std::snprintf(text, sizeof(text), "%s %d", umm_lang::T(umm_lang::Str::Floor), halls::LevelNumberAt(halls::g_mapDungeon, py) + 1);
-            const float h = 24.0f, w = 30.0f + umm_lang::TextWidth(text) * 1.35f + 10.0f, x0 = ax + 20.0f, y0 = ay - h * 0.5f;
-            DrawFramedBoxAbs(widget, x0, y0, w, h, 0xff0a0e10u, 0.92f, own, 0.6f, 6.0f);
-            const float cx = x0 + 15.0f, tTop = y0 + 5.0f, triH = 8.0f, stemH = 6.0f;
-            for (int k = 0; k < static_cast<int>(triH); ++k) {
-                const float half = 0.5f + 5.5f * (k + 0.5f) / triH; // narrow at the tip
-                DrawSolidRectAbs(widget, cx - half, up ? tTop + k : tTop + stemH + triH - 1.0f - k, half * 2.0f, 1.0f, 0xffd8c85au, 0.95f);
-            }
-            DrawSolidRectAbs(widget, cx - 1.5f, up ? tTop + triH : tTop, 3.0f, stemH, 0xffd8c85au, 0.95f);
-            DrawLabelAbs(x0 + 28.0f, y0, w - 32.0f, h, text, 0xffffffffu, 0.95f, TextAlignH::Left, TextAlignV::Center);
-        }
-    }
-}
 
 void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState) {
     if (!halls::MapActive() || !widget || !client) return;
@@ -17930,7 +17762,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 if (savedId08 == 0u) savedId08 = *reinterpret_cast<uint32_t*>(m + 0x08);
                 const uint32_t markerState = static_cast<uint32_t>(m[0x34]);
 
-                uint32_t normHash = (origHash == 0xafce0c5fu)
+                uint32_t normHash = ((origHash == 0xafce0c5fu || origHash == 0x454e24f2u))
                                         ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
                                         : NormalizeFilterTypeHash(origHash);
                 if (normHash == 0u || GameNeverShowsPlace(savedId08)) continue;
@@ -17997,7 +17829,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
                 if (!markerType) continue;
 
-                const bool useMuted = isCleared || (normHash == 0x8ba7c122u);
+                const bool useMuted = isCleared || normHash == 0x8ba7c122u;
                 const void* iconRef = markerType + (useMuted ? 0x2c : 0x1c);
                 const auto* iconBytes = static_cast<const uint64_t*>(iconRef);
                 if (iconBytes[0] == 0 && iconBytes[1] == 0) {
@@ -18132,7 +17964,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
 
         UMM_LAP(PerfMmChests);
         // 2c. Ore deposits (Mining), under everything else (only in the UI pass that draws: they are only drawn)
-        if (!vanillaData && AnyOreEnabled() && !g_skipDraws) {
+        if (!vanillaData && (AnyOreEnabled() || GetTickCount64()<chest_glow::g_markersUntil) && !g_skipDraws) {
             // Lore notes, bosses and mining / materials deposits nearby get the chests' height caret (many notes are in
             // cellars, crypts, towers; ores in caves and on cliffs)
             float knowPlayerY = 0.0f;
@@ -18150,7 +17982,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             for (const uint32_t nd : s_nearDeps) {
                 const size_t d = nd;
                 const OreDeposit& dep = kOreDeposits[d];
-                if (!g_oreEnabled[dep.ore] || CreatureSpawnHidden(dep.ore)) continue;
+                if ((!g_oreEnabled[dep.ore] && d!=g_revealedQuestSpot && !chest_glow::PulsingQuestSpot(d)) || CreatureSpawnHidden(dep.ore)) continue;
+                if (dep.ore==kSoulsFirst && MissedSoul(d)) continue;
                 float dxMeters = dep.x - playerX;
                 float dzMeters = dep.z - playerZ;
                 if (std::abs(dxMeters) > preReach || std::abs(dzMeters) > preReach) continue;
@@ -18169,7 +18002,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
                 // read / defeated: the check mark; hidden or greyed like looted chests (not a boss that came back)
                 const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
-                if (done && g_lootedChestMode == 0) continue;
+                if (done && g_lootedChestMode == 0 && d!=g_revealedQuestSpot) continue;
                 int8_t heightDir = 0;
                 // Plants and bait too (Gleam Root grows on lake beds, 15 m and more under the bank: asked 2026-11-18),
                 // from 6 m: a patch's height is its highest plant, and patches spread over slopes
@@ -19255,6 +19088,7 @@ std::atomic<uint64_t> g_focusTick{0};
 // Keep the proximity check for other views (including Town Portal).
 std::atomic<int64_t> g_focusOrigin[3];
 std::atomic<bool> g_remoteFocus{false};
+std::atomic<bool> g_basinFocus{false};
 // A remote map can be the only thing keeping a distant region loaded.
 // Hold its focus across short stalls. Closing the map still releases it
 // immediately through g_on. Read the published tick before the clock.
@@ -19786,12 +19620,13 @@ void* MesherDetour(void* mesher, const int64_t* focus, void* params, void* d) {
         if (MesherParamCopy(params, s_param) && (g_mesherFocus & 2)) params = s_param;
         // Extend detail only on the map view. Keep a fixed radius while panning
         // so the mesher doesn't rebuild the whole perimeter on each zoom tick.
-        if (mapped && g_remoteFocus.load()) {
+        const bool basin = g_basinFocus.load();
+        if (mapped && (basin || g_remoteFocus.load())) {
             if (params != s_param) std::memcpy(s_param,params,sizeof(s_param));
             float radii[3];
             std::memcpy(radii,s_param,sizeof(radii));
             if (radii[0]>0 && radii[0]<=radii[1] && radii[1]<=radii[2] && radii[2]<1000) {
-                radii[0]=std::max(radii[0],80.f);
+                radii[0]=std::max(radii[0],basin ? 120.f : 80.f);
                 radii[1]=std::max(radii[1],208.f);
                 radii[2]=std::max(radii[2],256.f);
                 std::memcpy(s_param,radii,sizeof(radii));
@@ -20235,6 +20070,18 @@ struct RemoteSite {
     float panX=0,panZ=0,height=0;
 };
 RemoteSite remoteSite;
+live_floor::RemoteLoading remoteLoading;
+std::atomic<unsigned> remoteReads{0};
+void NoteTerrainRead(const int32_t* first, const uint32_t* size) {
+    // Level-six mesh addresses are in half metres. Ignore work in the
+    // player's own scene and the outer rings of the streaming radius.
+    for (int i=0;i<3;++i) {
+        const double focus=g_focusAt[i].load(std::memory_order_relaxed)/4294967296.0;
+        const double lo=first[i]*0.5;
+        if (lo>focus+48 || lo+size[i]*0.5<focus-48) return;
+    }
+    remoteReads.fetch_add(1,std::memory_order_relaxed);
+}
 // The farthest the wheel and the controller zoom out (dev: live "zmax <m>"). 200 m until 2026-11-29; measured that day
 // in a Hollow Hall, straight down and tilted 45 degrees, at 40, 110, 200, 350 and 600 m: the floors lit at every one
 // (evidence\live-view-level-cut\zoom-range). A whole hall fits at about 350 m; past 400 m the rooms are specks.
@@ -20578,12 +20425,16 @@ bool HookCamera() {
 // direction the camera looks along (see toScreen below: depth = x * view[2] + y * view[6] + z * view[10]).
 float g_lookX = 0.0f, g_lookZ = 1.0f, g_rightX = 1.0f, g_rightZ = 0.0f;
 struct MapPanBounds {
-    const halls::DetailLevel* floor=nullptr;
+    const halls::Dungeon* site=nullptr;
     float originX=0, originZ=0;
     void Limit(float& dx,float& dz) const {
-        if (!floor) return;
+        if (!site) {
+            dx=ClampPan(dx,remoteSite.panX);
+            dz=ClampPan(dz,remoteSite.panZ);
+            return;
+        }
         float x=originX+dx,z=originZ+dz;
-        floor->rows.LimitFocus(*floor,g_dist,x,z);
+        live_floor::LimitFlight(*site,x,z);
         if (x!=originX+dx || z!=originZ+dz) {
             dx=x-originX;
             dz=z-originZ;
@@ -20601,8 +20452,8 @@ void Pan(float forward, float right) {
     g_floorFollow = g_manualFloor < 0;
     const float fx = -g_rightZ, fz = g_rightX;
     // (right of forward on the ground: the screen's right, by the sign of the view matrix's first row, set in DrawInner)
-    float x=ClampPan(g_panX + fx * forward + g_rightX * right,remoteSite.panX);
-    float z=ClampPan(g_panZ + fz * forward + g_rightZ * right,remoteSite.panZ);
+    float x=g_panX + fx * forward + g_rightX * right;
+    float z=g_panZ + fz * forward + g_rightZ * right;
     // Apply before publishing to the camera, including on a fast drag.
     panBounds.Limit(x,z);
     g_panX=x;
@@ -20685,7 +20536,7 @@ void RawReadGuarded(LPVOID data, UINT got) {
         const uint64_t gap = GetTickCount64() - g_liveTick;
         const bool mapKey = ri->header.dwType==RIM_TYPEKEYBOARD &&
             TakeMapKey(ri->data.keyboard.VKey,!(ri->data.keyboard.Flags&RI_KEY_BREAK));
-        if (mapKey || (g_on && g_blankInput && !g_leaving.load() && gap < 1000)) BlankRaw(ri);
+        if (mapKey || (g_blankInput && !g_leaving.load() && LiveUp())) BlankRaw(ri);
         else {
             // (dev: a mouse press the game is given within 5 s of the view's last frame, and why: "when i click in the
             // prototype my character acts. like I hear myself shooting my wand or swinging pickaxe", the user, 2026-11-29)
@@ -21203,7 +21054,9 @@ void LeanFit(float ax, float h0, float az, bool inDungeon, uint8_t* gameClient, 
         const int x0 = static_cast<int>(std::floor(ax - reach)), x1 = static_cast<int>(std::floor(ax + reach));
         const int stride = reach > 80.0f ? 3 : 2;
         float gx = 0.0f, gz = 0.0f;
-        for (int round = 0; round < 4; ++round) {
+        // Keep the usual clearance and ceiling probes even on a flat deck.
+        const bool levelRoom=storey && g_cutAuto && live_floor::LevelRoom(*storey,ax,h0,az,reach);
+        for (int round = 0; !levelRoom && round < 4; ++round) {
             double sxx = 0.0, sxz = 0.0, szz = 0.0, sxh = 0.0, szh = 0.0;
             int count = 0;
             for (int zc = z0; zc <= z1; zc += stride) {
@@ -21517,6 +21370,11 @@ bool OpenFromMap(int floorNumber) {
     if (g_photo || !HookCamera() || !HookRawImport()) return false;
     ResetMouse();
     remoteSite=target;
+    remoteLoading={};
+    if (target.site>=0) {
+        remoteLoading.start=GetTickCount64();
+        remoteLoading.reads=remoteReads.load();
+    }
     g_panX=target.panX;
     g_panZ=target.panZ;
     g_panY=g_panYGoal=target.height;
@@ -21726,11 +21584,13 @@ bool g_tpSpent = false;      // this press has fired or was called off: the key 
 float g_tpX = 0.0f, g_tpY = 0.0f;
 int g_tpAsked = 0;           // (dev: how the last ask went: copies that took it, -1 no Embervale Teleport)
 double g_tpTarget[3] = {}; // where the hold in progress goes: taken as it starts
+bool g_tpChest = false;
 bool g_tpPin = false;      // ... a pin (Embervale Teleport lands beside it, as from the map), else a spot of ground
 char g_tpName[128] = "", g_tpPlace[160] = ""; // the pin's name and the dungeon's, for Embervale Teleport's notices
 bool g_tpLeaving = false;   // a teleport was taken: the view goes once the key and the mouse are let go
 uint64_t g_tpLeaveTick = 0; // ... and have been for a moment
-int AskTeleport(double x, double y, double z, bool pin) {
+int AskTeleport(double x, double y, double z, bool pin, bool chest) {
+    using ExportChest = int (*)(double, double, double, const char*, const char*);
     using Export = int (*)(double, double, double);
     using ExportPin = int (*)(double, double, double, int);
     using ExportLive = int (*)(double, double, double, int, const char*, const char*);
@@ -21744,6 +21604,12 @@ int AskTeleport(double x, double y, double z, bool pin) {
             auto fn = reinterpret_cast<Export>(GetProcAddress(module.hModule, "MapTeleportRequestAt"));
             auto fnPin = reinterpret_cast<ExportPin>(GetProcAddress(module.hModule, "MapTeleportRequestPin"));
             auto fnLive = reinterpret_cast<ExportLive>(GetProcAddress(module.hModule, "MapTeleportRequestLive"));
+            auto fnChest = reinterpret_cast<ExportChest>(GetProcAddress(module.hModule, "MapTeleportRequestLiveChest"));
+            if (chest && fnChest) {
+                if (took < 0) took = 0;
+                if (fnChest(x, y, z, g_tpName, g_tpPlace) == 1) ++took;
+                continue;
+            }
             if (!fnLive && (pin ? !fnPin : !fn)) continue;
             if (took < 0) took = 0;
             if ((fnLive ? fnLive(x, y, z, pin ? 1 : 0, g_tpName, g_tpPlace) : pin ? fnPin(x, y, z, 1) : fn(x, y, z)) == 1) ++took;
@@ -22140,6 +22006,7 @@ void DrawInner(uint8_t* client, void* w) {
     panBounds={};
     const halls::DetailLevel* selected = nullptr;
     float roomTop = 0;
+    float deckTop = 0;
     const halls::DetailLevel* floorBelow = nullptr;
     const halls::DetailLevel* floorAbove = nullptr;
     std::vector<const halls::DetailLevel*> backgroundFloors;
@@ -22203,9 +22070,20 @@ void DrawInner(uint8_t* client, void* w) {
             if (requestedFloor>=0 || g_plan) g_flight={};
             if (g_flight.active) {
                 const int current=std::clamp(mine+g_floorShift,0,total-1);
+                // Split vault sections have their own floor lists. Include
+                // every section when computing the flight altitude range.
+                live_floor::FlightRange range;
+                if (halls::SplitParts(dHere)) {
+                    for (int i=0;i<halls::FloorCount(dHere);++i) {
+                        const auto& band=halls::FloorRec(dHere,i);
+                        range.Include(band.x,band.y);
+                        if (auto levels=halls::DetailLevels(dHere,i))
+                            for (const auto& lv:*levels) range.Include(lv.lo,lv.hi);
+                    }
+                }
                 g_manualFloor=g_flight.Track(current,total,storey,[&](const auto& lv,float y) {
                     return halls::LevelScore(lv,px+(g_glide?g_glideX:g_panX),y,pz+(g_glide?g_glideZ:g_panZ));
-                });
+                },range);
                 g_floorShift=g_manualFloor-mine;
                 g_floorFollow=g_followOn=false;
             }
@@ -22234,6 +22112,16 @@ void DrawInner(uint8_t* client, void* w) {
                 g_floorShift = at - mine;
                 g_floorFollow = g_followOn = g_floorKeep = false;
             }
+            // Follow passages on foot and in flight. A mouse drag across
+            // a flat deck must not pick the next floor through an opening.
+            const auto stableTop = [&](const halls::DetailLevel* here, const halls::DetailLevel* above) {
+                if (!here || !above || !g_liveWorldMap || g_flight.active || g_photo || g_plan ||
+                    !g_cutAuto || !g_leanOn || g_cutMode!=1 || here->hi!=above->lo) return 0.f;
+                return here->rows.DeckTop(above->lo);
+            };
+            const int current = std::clamp(mine + g_floorShift,0,total-1);
+            if (g_floorFollow && g_curLeft && current+1<total && stableTop(storey(current),storey(current+1)))
+                g_floorFollow = g_followOn = false;
             if (g_floorFollow && !g_glide) {
                 static uint64_t s_followTick = 0;
                 if (const uint64_t tick = GetTickCount64(); tick - s_followTick > 120) {
@@ -22294,7 +22182,7 @@ void DrawInner(uint8_t* client, void* w) {
                 stopSite = dHere;
                 stopPart = section;
             }
-            if (selected && (at != start || (requestedFloor >= 0 && shown != mine && g_floorSlid != shown && !g_floorKeep))) {
+            if (!g_flight.active && selected && (at != start || (requestedFloor >= 0 && shown != mine && g_floorSlid != shown && !g_floorKeep))) {
                 const float fromX = g_glide ? g_glideX : g_panX, fromZ = g_glide ? g_glideZ : g_panZ;
                 if (at != start) stops[start] = {fromX, fromZ};
                 float tx = fromX, tz = fromZ;
@@ -22347,6 +22235,7 @@ void DrawInner(uint8_t* client, void* w) {
                     if (other && n > shown && !floorAbove) floorAbove = other;
                     backgroundFloors.push_back(other);
                 }
+                floorBelow=live_floor::ShaftBelow(dHere,*selected,floorBelow,backgroundFloors,halls::LevelScore);
             }
             if (selected) {
                 selectedPart = halls::SplitParts(dHere) ? std::max(0, part) : 0;
@@ -22358,13 +22247,12 @@ void DrawInner(uint8_t* client, void* w) {
                     ++selectedPart;
                 }
             }
-            // Keep the selected floor in reach when panning past its perimeter.
-            // Do not move the camera on a floor step or during a focus glide.
-            if (selected && g_liveWorldMap) {
-                // Constrain the destination so glides can still cross gaps.
-                panBounds={selected,px,pz};
+            // Both 3D modes can cross walls and voids. Floor selection
+            // controls the displayed slice, never horizontal travel.
+            if (g_flight.active || g_liveWorldMap) {
+                panBounds={&halls::g_dungeons[dHere],px,pz};
                 if (g_glide) panBounds.Limit(g_glideX,g_glideZ);
-                else panBounds.Limit(g_panX,g_panZ);
+                panBounds.Limit(g_panX,g_panZ);
             } else if (selected && g_manualFloor >= 0 && !g_glide && !g_floorAnchorOn) {
                 const float pad = std::min(10.0f, g_dist * 0.12f);
                 g_panX = std::clamp(g_panX, selected->x0 - px - pad, selected->x0 + 2*selected->w - px + pad);
@@ -22402,8 +22290,7 @@ void DrawInner(uint8_t* client, void* w) {
                 goal*=1.f-weight;
             }
             if (g_flight.active) {
-                // A floor step uses the same landing as normal navigation.
-                // Adopt its height once, then resume free movement there.
+                // Explicit floor buttons can change height without a sideways snap.
                 if (at!=start) {
                     g_flight.y=py+goal;
                     g_velocity={};
@@ -22411,6 +22298,8 @@ void DrawInner(uint8_t* client, void* w) {
                 goal=g_flight.y-py;
                 occupiedBelow=0;
             }
+            deckTop=stableTop(selected,floorAbove);
+            if (deckTop) goal=selected->rows.deckY-py;
             g_panYGoal = goal;
         } else {
             g_flight={};
@@ -22431,7 +22320,7 @@ void DrawInner(uint8_t* client, void* w) {
             if (!reveal && !g_photo && g_leanOn)
                 poolCut = Window::CutWeight(px+g_panX,pz+g_panZ);
         }
-        if (!g_flight.active && selected && g_cutMode==1 && g_cutAuto && g_leanOn && !g_plan && !g_photo && !reveal) {
+        if (!deckTop && !g_flight.active && selected && g_cutMode==1 && g_cutAuto && g_leanOn && !g_plan && !g_photo && !reveal) {
             const float x=px+g_panX,z=pz+g_panZ,base=py+g_panYGoal;
             const bool compact=live_floor::CompactBand(selected->lo,selected->hi);
             if (compact)
@@ -22522,13 +22411,17 @@ void DrawInner(uint8_t* client, void* w) {
     // Keep the climb above the corridor even when looking straight
     // along it. A plane rising only along Z hits the sealed deck first.
     const auto eyeCoord=[&](int i) { return -(view[i]*view[12]+view[i+1]*view[13]+view[i+2]*view[14]); };
-    const auto gallery=!g_flight.active && adjustCut && g_cutAuto && g_leanOn && !g_photo && !reveal && !room_cut::Active()
+    const bool survey=!g_flight.active && adjustCut && g_cutAuto && g_leanOn && !g_photo && !reveal && !room_cut::Active();
+    const float basinTop=survey ? live_floor::nomad_basin::Top(cutSite,selected->lo,selected->hi,
+            px+g_panX,pz+g_panZ,g_feetY,eyeCoord(4)) : 0.f;
+    const float hallTop=survey ? (basinTop ? basinTop : deckTop ? std::min(deckTop,eyeCoord(4)-1.1f) :
+        live_floor::TombHallTop(cutSite,selected->lo,g_feetY,eyeCoord(4))) : 0.f;
+    const auto gallery=survey
         ? live_floor::spire_deck::Gallery(cutSite,selected->lo,selected->rows.raisedDeck,g_feetY,
                                          eyeCoord(0),eyeCoord(4),eyeCoord(8))
         : live_floor::spire_deck::GalleryCut{};
-    if (g_flight.active) {
-        // A level slice travels with the focus. Surveyed roof and ramp
-        // corrections would otherwise drag it back to the walking plane.
+    if (g_flight.active || hallTop) {
+        // Flight and fixed-height hall slices both need a horizontal plane.
         AcquireSRWLockExclusive(&g_leanLock);
         g_leanGX=g_leanGZ=g_leanLift=g_westRise=0;
         ReleaseSRWLockExclusive(&g_leanLock);
@@ -22541,7 +22434,8 @@ void DrawInner(uint8_t* client, void* w) {
                                           g_feetY,g_cutHeight+LeanNow().lift,trim)
         : trim;
     g_wallTrim = autoTrim - g_cutOffset;
-    if (gallery.top) g_wallTrim=g_feetY+g_cutHeight-gallery.top-g_cutOffset;
+    if (hallTop) g_wallTrim=g_feetY+g_cutHeight-hallTop-g_cutOffset;
+    else if (gallery.top) g_wallTrim=g_feetY+g_cutHeight-gallery.top-g_cutOffset;
     else if (roomTop>0 && adjustCut && g_leanOn) {
         const float eyeY=-(view[4]*view[12]+view[5]*view[13]+view[6]*view[14]);
         const float top=std::min(roomTop,eyeY-1.1f);
@@ -22569,14 +22463,19 @@ void DrawInner(uint8_t* client, void* w) {
     const float viewY = py + g_panY; // (the height the view stands on: your feet, or the floor shown)
     // (what is in reach: round the view's middle, which the pan moves away from you)
     const float fx = px + g_panX, fz = pz + g_panZ;
-    g_focusAt[0].store(static_cast<int64_t>(static_cast<double>(fx) * 4294967296.0));
-    g_focusAt[1].store(static_cast<int64_t>(static_cast<double>(viewY) * 4294967296.0));
-    g_focusAt[2].store(static_cast<int64_t>(static_cast<double>(fz) * 4294967296.0));
+    // Keep the basin bed and upper galleries resident together. Only the
+    // renderer uses this centre. Movement, picking and pins follow the wisp.
+    const bool basinFlight=g_flight.active && live_floor::nomad_basin::InFlightVolume(d,fx,viewY,fz);
+    const bool basin=basinFlight || basinTop>0;
+    g_focusAt[0].store(static_cast<int64_t>((basin ? 274.0 : fx) * 4294967296.0));
+    g_focusAt[1].store(static_cast<int64_t>((basin ? 172.0 : viewY) * 4294967296.0));
+    g_focusAt[2].store(static_cast<int64_t>((basin ? 9935.0 : fz) * 4294967296.0));
     if (remote) {
         g_focusOrigin[0].store(int64_t(px*4294967296.0));
         g_focusOrigin[1].store(int64_t(py*4294967296.0));
         g_focusOrigin[2].store(int64_t(pz*4294967296.0));
     }
+    g_basinFocus.store(basin);
     g_remoteFocus.store(remote);
     g_focusTick.store(GetTickCount64());
     g_fillInDungeon = d >= 0;
@@ -22658,9 +22557,9 @@ void DrawInner(uint8_t* client, void* w) {
     // the pin nearest the pointer (its name is drawn at the end)
     const uint8_t* hoverMarker = nullptr;
     float hoverD = 26.0f * 26.0f, hoverX = 0.0f, hoverY = 0.0f, hoverW[3] = {};
-    bool hoverPin = false;
+    bool hoverPin = false, hoverChest = false;
     char hoverName[128] = "";
-    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz, const uint8_t* custom=nullptr) {
+    const auto hover = [&](float hx, float hy, const char* name, float wx, float wy, float wz, const uint8_t* custom=nullptr, bool chest=false) {
         if (live_floor::Excluded(d,wx,wy,wz)) return;
         const float d = (hx - g_curX) * (hx - g_curX) + (hy - g_curY) * (hy - g_curY);
         // An icon's invisible halo must not steal a ground click.
@@ -22668,10 +22567,20 @@ void DrawInner(uint8_t* client, void* w) {
         if (g_liveWorldMap && d>radius*radius) return;
         if (d >= hoverD || !name || !name[0] || g_curRight) return;
         hoverMarker=custom;
+        hoverChest=chest;
         hoverD = d, hoverX = hx, hoverY = hy;
         hoverPin = true, hoverW[0] = wx, hoverW[1] = wy, hoverW[2] = wz;
         std::snprintf(hoverName, sizeof(hoverName), "%s", name);
     };
+    // Project the loot itself, even when the rumor points at another floor.
+    if (d >= 0 && !g_modOff) for (const auto& pin : g_equipmentPins) {
+        const auto& e = *pin.gear;
+        const int floor = EquipmentFloor(e,d);
+        if (floor < 0 || live_floor::Excluded(d,e.x,e.y,e.z) || !toScreen(e.x,e.y+0.6f,e.z,sx,sy)) continue;
+        const int delta = g_floorShown < 0 ? 0 : floor-g_floorShown;
+        DrawEquipmentBadge(w,pin,sx,sy,17.f,delta);
+        hover(sx,sy,EquipmentTitle(pin,delta).c_str(),e.x,e.y,e.z);
+    }
     // the chests
     const void* icons[3] = {GetIconRefForType(client, kGoldChestTypeHash), GetIconRefForType(client, kSilverChestTypeHash),
                             GetIconRefForType(client, kWoodChestTypeHash)};
@@ -22679,6 +22588,7 @@ void DrawInner(uint8_t* client, void* w) {
         const ChestSpawn& sp = kChestSpawns[c];
         const float x = sp.px1 + sp.px0 / 65536.0f, y = sp.py1 + sp.py0 / 65536.0f, z = sp.pz1 + sp.pz0 / 65536.0f;
         if (!inRange(x, y, z) || !ChestRowEnabled(c)) continue;
+        if (EquipmentChest(x,y,z,d)) continue;
         // (in a Hollow Hall: its own chests only. The halls lie through each other in the same rock, and the hall next
         // door's end room showed 200 m west with its pins: "the top area is another hollow halls dungeon", the user,
         // 2026-11-29)
@@ -22695,17 +22605,18 @@ void DrawInner(uint8_t* client, void* w) {
                         cleared ? 0.55f : 1.0f);
         if (cleared || g_chestLootStates[c].everLooted)
             DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
-        hover(sx, sy, LiveChestName(c), x, y, z);
+        hover(sx, sy, LiveChestName(c), x, y, z, nullptr, true);
     }
     // the Map Key's resource rows that are on (ore, plants, bait, materials, creatures, notes): each deposit's icon
     {
         int shown = 0;
         for (size_t i = 0; i < kOreDepositCount && shown < 400; ++i) {
             const OreDeposit& dp = kOreDeposits[i];
-            if (dp.ore >= kOreCount || !g_oreEnabled[dp.ore] || dp.ore == kBeaconsFirst) continue;
+            if (dp.ore==kSoulsFirst && MissedSoul(i)) continue;
+            if (dp.ore >= kOreCount || (!g_oreEnabled[dp.ore] && i!=g_revealedQuestSpot) || dp.ore == kBeaconsFirst) continue;
             // (as the minimap and the 3D map show them: no area rows, no creature rows that are off, the fog's pin
             // mode, read notes and beaten bosses hidden or greyed with their check mark)
-            if (kOreAreaColors[dp.ore] != 0 || CreatureSpawnHidden(dp.ore)) continue;
+            if (kOreAreaColors[dp.ore] != 0 || CreatureSpawnHidden(dp.ore) || EquipmentDeposit(i,d)) continue;
             const float x = static_cast<float>(dp.x) + 0.5f, y = static_cast<float>(dp.topY), z = static_cast<float>(dp.z) + 0.5f;
             if (!inRange(x, y, z)) continue;
             const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dp.x, dp.z);
@@ -22840,6 +22751,26 @@ void DrawInner(uint8_t* client, void* w) {
             toolX += sb + gap;
             button(toolX, sb, "+", g_cutOffset < 6, 12, false);
             toolX += sb + gap;
+        }
+        if (remote && remoteLoading.start) {
+            const auto now=GetTickCount64();
+            [[maybe_unused]] const auto before=remoteLoading.fade;
+            const float alpha=remoteLoading.Alpha(now,remoteReads.load());
+#ifdef UMM_DEV_BRIDGE
+            if (!before && remoteLoading.fade && g_log)
+                g_log("Remote map loading %llu ms, terrain last read %llu ms",now-remoteLoading.start,
+                      remoteLoading.last ? remoteLoading.last-remoteLoading.start : 0ull);
+#endif
+            if (alpha>0) {
+                const float x=viewport[0]+viewport[2]*0.5f-140.f;
+                const float y=ry-(g_flight.active ? 88.f : 54.f);
+                DrawFramedBoxAbs(w,x,y,280,42,0xff191717u,0.95f*alpha,0xff4986a0u,0.9f*alpha,5);
+                DrawLabelAbs(x,y,280,36,"Loading 3D map...",0xffdcf6ffu,alpha,TextAlignH::Center,TextAlignV::Center);
+                const float u=0.5f-0.5f*std::cos(float((now-remoteLoading.start)%1800)*0.003490659f);
+                DrawSolidRectAbs(w,x+14,y+35,252,2,0xff4986a0u,0.47f*alpha);
+                for (int i=-5;i<=5;++i)
+                    DrawSolidRectAbs(w,x+34+208*u+i*4,y+35,4,2,0xff77dfffu,alpha*(1.f-std::abs(i)/6.f));
+            }
         }
         if (canFly) {
             if (g_flight.active) {
@@ -23170,6 +23101,7 @@ void DrawInner(uint8_t* client, void* w) {
                 g_cutOffset = g_uiOver == 13 ? 0.0f : g_cutOffset + (g_uiOver == 12 ? 1.0f : -1.0f);
             } else if (g_uiOver == 14) {
                 g_flight={!g_flight.active,viewY};
+                if (g_flight.active) g_glide=g_floorAnchorOn=false;
                 g_velocity={};
                 g_manualFloor=g_floorShown;
                 g_floorFollow=g_followOn=false;
@@ -23207,8 +23139,9 @@ void DrawInner(uint8_t* client, void* w) {
                 g_menu = false;
                 if (tick - g_lastClickTick < 400 && haveSpot) {
                     g_glide = true;
-                    g_glideX = ClampPan(spotX - px,remoteSite.panX);
-                    g_glideZ = ClampPan(spotZ - pz,remoteSite.panZ);
+                    g_glideX = spotX - px;
+                    g_glideZ = spotZ - pz;
+                    panBounds.Limit(g_glideX,g_glideZ);
                 }
             } else if (pingHit) {
                 pingHit->hidden=true;
@@ -23375,7 +23308,7 @@ void DrawInner(uint8_t* client, void* w) {
                     // 2026-11-29: the chest stood at 3519, 1025, 1968 and the ask, read a second later as the hold
                     // ran out, went to 3508, 1023, 1964.)
                     if (hoverPin || onGround) {
-                        g_tpStart = now, g_tpX = g_curX, g_tpY = g_curY, g_tpPin = hoverPin;
+                        g_tpStart = now, g_tpX = g_curX, g_tpY = g_curY, g_tpPin = hoverPin, g_tpChest = hoverPin && hoverChest;
                         g_tpWatchUntil = now + 6000;
                         std::snprintf(g_tpName, sizeof(g_tpName), "%s", hoverPin ? hoverName : "");
                         std::snprintf(g_tpPlace, sizeof(g_tpPlace), "%s", d >= 0 ? DungeonTitle(client, d).c_str() : "");
@@ -23387,7 +23320,7 @@ void DrawInner(uint8_t* client, void* w) {
                 } else if (std::fabs(g_curX - g_tpX) + std::fabs(g_curY - g_tpY) > 16.0f) {
                     g_tpStart = 0, g_tpSpent = true;
                 } else if (now - g_tpStart >= 1000) {
-                    g_tpAsked = AskTeleport(g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_tpPin);
+                    g_tpAsked = AskTeleport(g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_tpPin, g_tpChest);
                     if (g_log) g_log("Live view: teleport asked to %.1f %.1f %.1f (%s; the ground under the pointer now %.1f %.1f %.1f, pointer %.0f %.0f): %s", g_tpTarget[0], g_tpTarget[1], g_tpTarget[2], g_tpPin ? "pin" : "spot", spotX, spotY, spotZ, g_curX, g_curY, g_tpAsked > 0 ? "taken by Embervale Teleport" : g_tpAsked == 0 ? "not taken (busy or paused)" : "no Embervale Teleport with that export loaded");
                     g_tpStart = 0, g_tpSpent = true;
                     // ("when a teleport is started, leave the map view", the user, 2026-11-29: the view goes off, the
@@ -23441,9 +23374,11 @@ void StopEmbedded() {
     if (!g_liveWorldMap) return;
     g_tpStart = g_tpLeaveTick = 0;
     g_tpHold = g_tpSpent = g_tpLeaving = false;
+    g_basinFocus.store(false);
     g_remoteFocus.store(false);
     panBounds={};
     remoteSite={};
+    remoteLoading={};
     g_flightKeys=false;
     g_liveWorldMap=g_on=false;
     g_liveEsc=false;
@@ -23483,7 +23418,7 @@ void DrawEmbedded(uint8_t* client,void* w,float mx,float my,bool haveCursor,cons
     else g_velocity={};
     // Use the native World toggle once. Keep rendering until the game
     // changes screens so no intermediate flat map is visible.
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     if (g_liveEsc.exchange(false) && inp::GameHasFocus()) PostGameKey('M');
 #endif
     if (GetTickCount64()<g_returnLive) {
@@ -23534,7 +23469,8 @@ void Draw(uint8_t* client) {
         g_client = client;
         SetClientNear(GameClientOf(client), true);
         SetClientFov(GameClientOf(client), true);
-        g_liveTick = GetTickCount64();
+        // Background base photos borrow the camera, never the map controls.
+        g_liveInputActive=false;
         return;
     }
     if (!client || client[0x1cd8] != 1) {
@@ -23582,11 +23518,15 @@ void Draw(uint8_t* client) {
 #endif
 
 void DrawHudMinimapOverlay() {
+#ifdef UMM_DEV_BRIDGE
+    if(objectiveCheck.load()) CheckObjectiveOnUiThread(GetUiClient());
+#endif
     uint8_t* client = GetUiClient();
     if (!client) {
         SetMinimapMouseControl(false, nullptr);
         return;
     }
+    if(!g_modOff && (!g_readHints.empty() || g_exactHint.key)) RefreshHints();
 
     LoadMinimapConfig();
 
@@ -23615,6 +23555,25 @@ void DrawHudMinimapOverlay() {
     // Hide minimap when World Map (5) or System Menu (2) or Main Menu (0) is open, or when hidden in Settings.
     uint8_t screen = client[0x1cd8];
     if (!MapScreen(screen)) {
+        if(g_worldMapWasOpen && !g_liveWorldMap) {
+            // A new map must not inherit suppression from a previous panel
+            // click, search field, drag tail or wheel over the old legend.
+            g_mapKeyWheelCapture=false;
+            InterlockedExchange(&g_mapKeyWheelDelta,0);
+            InterlockedExchange(&g_floorWheel,0);
+            InterlockedExchange(&g_spinWheel,0);
+            g_panelCurrentlyHovered=false;
+            g_lastPanelW=g_lastSettingsW=0;
+            g_pinPan={};
+            g_panelClickLatch=false;
+            g_findClosingFrames=0;
+            g_waitReleaseAfterFindClose=false;
+            if(g_keySearchFocused) {
+                g_keySearchFocused=false;
+                ClearTextInputFlag();
+            }
+            EndIconSpread();
+        }
         g_worldMapWasOpen = false;
         g_floorWheelEnabled = false;
         g_screenBeforeMap = screen;
@@ -23622,7 +23581,7 @@ void DrawHudMinimapOverlay() {
     // (no minimap under the live view either: it shows round your character while the view looks elsewhere, over
     // part of the picture; "should the 3d map have the minimap? I'm thinking probably not", the user, 2026-11-29)
     bool liveUp = false;
-#ifdef UMM_DEV_BRIDGE
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     liveUp = live_view::g_on;
 #endif
     if (screen == 0 || screen == 2 || MapScreen(screen) || liveUp || (!g_minimapVisible && !g_minimapInfoBar && !g_minimapSettingsOpen)) {
@@ -23998,6 +23957,16 @@ void BuildWorldMapPlayersHook(void* outVec, void* mapState) {
     }
 }
 
+// The native quest circle can still select its diamond behind a mod pin.
+// Only suppress its draw-time hover, leaving tracking, menus and input intact.
+bool SuppressQuestGlow(const uint8_t* state,const uint8_t* marker,const uint8_t* params) {
+    if (!state || !marker || !params || !g_mapCursorIn || g_mapSubMenu || g_modOff ||
+        !(g_hoveredDepositRow || g_equipmentHovered || ModHoverTitleShowing())) return false;
+    return *reinterpret_cast<const uint32_t*>(marker+0x30)==0xafce0c5fu &&
+           *reinterpret_cast<const uint8_t* const*>(state+0x20)==marker &&
+           params[0x4c]==1 && !params[0x55];
+}
+
 struct WorldMapMarkerOverrideBackup {
     bool active = false;
     uint8_t saved80 = 0;
@@ -24091,9 +24060,24 @@ void TimedApplyWorldMapMarkerIconOverrides(uint8_t* m, uint8_t* drawParams, Worl
 void DrawWorldMapMarkerIconWithOverrides(void* mapState, uint8_t* m, uint8_t* drawParams) {
     WorldMapMarkerOverrideBackup bak{};
     TimedApplyWorldMapMarkerIconOverrides(m, drawParams, bak);
+    const bool quiet=SuppressQuestGlow(static_cast<const uint8_t*>(mapState),m,drawParams);
+    float originalSize=0;
     __try {
+        if (quiet) {
+            auto& size=*reinterpret_cast<float*>(drawParams+0x40);
+            originalSize=size;
+            // Native hover enlarges by 25% before blending from 18px at far zoom.
+            const float blend=*reinterpret_cast<const float*>(drawParams+0x50);
+            if (blend>=0 && blend<=1 && size>0)
+                size=0.8f*size+3.6f*(1.f-blend);
+            drawParams[0x4c]=0;
+        }
         g_origDrawWorldMapMarkerIcon(mapState, m, drawParams);
     } __finally {
+        if (quiet) {
+            drawParams[0x4c]=1;
+            *reinterpret_cast<float*>(drawParams+0x40)=originalSize;
+        }
         if (bak.opacityUiCtx) g_popUiOpacity(bak.opacityUiCtx);
         if (bak.active) {
             m[0x80] = bak.saved80;
@@ -24141,7 +24125,6 @@ struct FrameIcon {
     uint32_t type;
 };
 std::vector<FrameIcon> g_frameIcons, g_questIcons;
-bool g_gameQuestHover = false; // the game hovers a quest / rumor pin (drawn enlarged): its card shows, the mod's panel waits
 int g_iconDrawsThisFrame = 0; // dev: icons through the hook a frame
 int g_iconDrawsSincePublish = 0; // the game's marker draws since the last PublishCursorIcon (none: nothing to go by)
 float g_nearestIconD = 1e9f;   // dev: the nearest icon's distance from the cursor (UI px) and its type
@@ -24287,6 +24270,7 @@ uint8_t* g_dungeonEntry = nullptr;   // the entry in this frame's menu (on c2fb4
 uint8_t* g_dungeonEntryList = nullptr;
 int g_dungeonEntryDungeon = -1;
 
+
 bool g_dungeonEntryPicked = false;
 
 uint64_t Fnv64Signed(const char* s, size_t n) {
@@ -24308,6 +24292,8 @@ int DungeonOfMarker(const uint8_t* m) {
     const uint32_t prefix = *reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u;
     if (prefix == kChestMarkerUidPrefix || prefix == kModIconMarkerUidPrefix) return -1;
     const uint32_t orig = GetMarkerOrigTypeHash(m);
+    // A quest search area inside a town does not own the town's map.
+    if (orig==0xafce0c5fu || *reinterpret_cast<const uint32_t*>(m+0x30)==0xafce0c5fu) return -1;
     // A home altar can sit inside a dungeon footprint or beside a vault tower.
     if (orig == 0xa447cba3u || orig == 0x6a56c5b3u) return -1;
     const float x = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(m + 0x10)) / 4294967296.0);
@@ -24355,10 +24341,33 @@ void AddDungeonMapEntry(uint8_t* entries, const uint8_t* marker) {
     g_dungeonEntry = nullptr;
     g_dungeonEntryList = nullptr;
     g_dungeonEntryPicked = false;
-    if (!entries || !marker || !g_menuMakeEntry || !g_menuAddEntry || !g_dungeonMaps || entries[g_menuEntryCount] >= 16) return;
-    const int d = DungeonOfMarker(marker);
-    if (d < 0 || (halls::MapActive() && halls::g_mapDungeon == d)) return;
-    const int n = std::snprintf(g_dungeonEntryLabel, sizeof(g_dungeonEntryLabel), "%s", umm_lang::T(umm_lang::Str::DungeonMap));
+    g_menuHint={};
+    g_menuMore=false;
+    if (!entries || !marker || !g_menuMakeEntry || !g_menuAddEntry || entries[g_menuEntryCount] >= 16) return;
+    int d=-1;
+    const char* action=nullptr;
+    const auto id=ObjectiveId(marker);
+    if (GetMarkerOrigTypeHash(marker)==0xafce0c5fu || *reinterpret_cast<const uint32_t*>(marker+0x30)==0xafce0c5fu ||
+        GetQuestFilterHashForMarkerId(id,true)) {
+        if (!g_mapFrameClient || GetQuestFilterHashForMarkerId(id,false)==kMissedQuestTypeHash) return;
+        auto h=HintFor(MatchObjective(id));
+        if(!h.key || CurrentHint(h)) return;
+        const bool read=g_readHints.count(h.key)!=0;
+        if(!read && ResolveObjective(g_mapFrameClient,id).lines!=ResolveObjective(g_mapFrameClient,id,true).lines) {
+            action="Show Hint";
+        } else {
+            if(!h.dest.mode || h.dest.done) return;
+            g_menuMore=true;
+            action=read ? "Show More Hint" : "Show Hint";
+        }
+        g_menuHint=h;
+    } else {
+        if (!g_dungeonMaps) return;
+        d=DungeonOfMarker(marker);
+        if (d<0 || (halls::MapActive() && halls::g_mapDungeon==d)) return;
+        action=umm_lang::T(umm_lang::Str::DungeonMap);
+    }
+    const int n = std::snprintf(g_dungeonEntryLabel,sizeof(g_dungeonEntryLabel),"%s",action);
     if (n <= 0 || n >= static_cast<int>(sizeof(g_dungeonEntryLabel))) return;
     alignas(16) uint8_t entry[0x80]{};
     g_menuMakeEntry(entry, g_menuNoAction, 1);
@@ -24371,6 +24380,7 @@ void AddDungeonMapEntry(uint8_t* entries, const uint8_t* marker) {
     else entry[0x1b] = 1;
     const uint8_t index = entries[g_menuEntryCount];
     g_menuAddEntry(entries, entry);
+    if(entries[g_menuEntryCount]!=index+1) return;
     // Under the game's entries, above Hollow Halls Progression's Return Beacons (the user, 2026-12-02; it was first
     // since 2026-11-25). A beacon entry is one whose label text lies in that mod's own image (its label array);
     // that mod finds its clicked entry by its label, so moving them down one keeps their clicks.
@@ -24395,14 +24405,17 @@ void AddDungeonMapEntry(uint8_t* entries, const uint8_t* marker) {
     g_dungeonEntry = entries + at * g_menuEntrySize;
     g_dungeonEntryList = entries;
     g_dungeonEntryDungeon = d;
+    if (d<0) return;
     if ((marker == g_hoveredGameMarker || marker == g_titleAsked) && GetTickCount64() - g_hoverTitleTick < 3000ULL && g_hoverTitleText[0])
         halls::NoteDungeonName(d, g_hoverTitleText); // MapDungeonName
     g_dungeonPinX = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(marker + 0x10)) / 4294967296.0);
     g_dungeonPinZ = static_cast<float>(static_cast<double>(*reinterpret_cast<const int64_t*>(marker + 0x20)) / 4294967296.0);
 }
+#include "altar_menu.inl"
 void SafeAddDungeonMapEntry(uint8_t* entries, const uint8_t* marker) {
     __try {
         AddDungeonMapEntry(entries, marker);
+        altar_menu::Add(entries,marker);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_dungeonEntry = nullptr;
     }
@@ -24411,21 +24424,43 @@ void NoteMenuPick(uint8_t* entry) {
     __try {
         if (*reinterpret_cast<const char* const*>(entry + 0x20) == g_dungeonEntryLabel) {
             g_dungeonEntryPicked = true;
-            g_openDungeonMap.store(g_dungeonEntryDungeon);
+            if (g_menuHint.key) {
+                const auto id=g_menuHint.key->marker;
+                const auto h=HintFor(MatchObjective(id));
+                if(h.key!=g_menuHint.key || GetQuestFilterHashForMarkerId(id,false)==kMissedQuestTypeHash) return;
+                RevealHint(h,g_menuMore);
+                if(!g_menuMore && h.dest.mode && !h.dest.done) {
+                    // Keep the same button focused for the optional second click.
+                    g_menuMore=true;
+                    g_dungeonEntryPicked=false;
+                    const int n=std::snprintf(g_dungeonEntryLabel,sizeof(g_dungeonEntryLabel),"Show More Hint");
+                    *reinterpret_cast<uint64_t*>(entry+0x28)=n;
+                    *reinterpret_cast<uint64_t*>(entry+0x30)=Fnv64Signed(g_dungeonEntryLabel,n);
+                }
+            } else if (g_dungeonEntryDungeon>=0) g_openDungeonMap.store(g_dungeonEntryDungeon);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 uint64_t MenuButtonHook(uint8_t* entry, void* style) {
-    const uint64_t result = g_origMenuButton(entry, style);
     greeneye::Lease lease;
-    if (lease && (result & 0xff) && g_dungeonEntry && entry == g_dungeonEntry) NoteMenuPick(entry);
+    if(lease) altar_menu::UpdateTimer(entry);
+    const uint64_t result = g_origMenuButton(entry, style);
+    if (lease && (result & 0xff) && altar_menu::Pick(entry)) return result & ~uint64_t(0xff);
+    if (lease && (result & 0xff) && g_dungeonEntry && entry == g_dungeonEntry) {
+        NoteMenuPick(entry);
+        if(!g_dungeonEntryPicked && g_menuMore) return result & ~uint64_t(0xff);
+    }
     return result;
 }
 void CloseMenuOnPick(uint8_t* window) {
     __try {
         // (the window's list: the map's marker menu, not another context menu drawn by the same window)
-        if (*reinterpret_cast<uint8_t**>(window + 0xb0) == g_dungeonEntryList) {
+        if (altar_menu::closeMenu && *reinterpret_cast<uint8_t**>(window+0xb0)==altar_menu::list) {
+            if(auto close=*reinterpret_cast<uint8_t**>(window+0x18)) *close=1;
+            altar_menu::closeMenu=false;
+        }
+        if (g_dungeonEntryPicked && *reinterpret_cast<uint8_t**>(window + 0xb0) == g_dungeonEntryList) {
             if (uint8_t* close = *reinterpret_cast<uint8_t**>(window + 0x18)) *close = 1;
             g_dungeonEntryPicked = false;
             g_dungeonEntry = nullptr;
@@ -24436,7 +24471,7 @@ void CloseMenuOnPick(uint8_t* window) {
 void MenuWindowHook(uint8_t* window) {
     g_origMenuWindow(window);
     greeneye::Lease lease;
-    if (lease && g_dungeonEntryPicked) CloseMenuOnPick(window);
+    if (lease && (g_dungeonEntryPicked || altar_menu::closeMenu)) CloseMenuOnPick(window);
 }
 // The list's add: the call in the menu builder to a function starting as kHead (it has a byte-identical twin elsewhere,
 // so not found by its bytes alone: Hollow Halls Progression's way)
@@ -24507,6 +24542,11 @@ void PublishCursorIcon() {
             // (its own usual size by 12 %, others' of its kind by 20 %: a rumor pin 19.7 against another's 17.5 passed,
             // 2026-11-12)
             const bool big = f.half >= it->second * 1.12f || f.half >= base * 1.2f;
+            if (f.m==g_nativeQuest && GetTickCount64()-g_nativeQuestTick<80 && g_mapCursorIn) {
+                g_gameQuestHover=true;
+                questRatio=1000.f;
+                questHovered=f;
+            }
             if (big && g_mapCursorIn && std::fabs(g_mapCursor[0] - f.x) < reach && std::fabs(g_mapCursor[1] - f.y) < reach) {
                 g_gameQuestHover = true;
                 if (f.half / base > questRatio) questRatio = f.half / base, questHovered = f;
@@ -24523,7 +24563,7 @@ void PublishCursorIcon() {
                 // (the "?" sat ~47 UI px above its spot at half 19.7: the cursor on it read 1699,633 for a spot at 677)
                 const float cy = f.y - f.half * 2.3f;
                 if (std::fabs(g_mapCursor[0] - f.x) + std::fabs(g_mapCursor[1] - cy) > f.half * 1.2f) continue;
-                if (!MarkerNotDiscovered(f.m[0x35])) continue; // (one the game shows: its own hover)
+                // A visible diamond may already be enlarged when first seen.
                 g_questPinNamed = f.m;
                 g_questPinNamedTick = GetTickCount64();
                 questHovered = {f.m, f.x, cy, f.half, f.type};
@@ -24575,7 +24615,11 @@ void PublishCursorIcon() {
             }
         }
     }
-    if (g_arrowHovered) g_cursorBest = {}; // the cursor on your arrow: the game shows its own label there (your place)
+    // The game can keep a rumor or chest title up inside the arrow's square.
+    // Preserve the visual anchor only for a confirmed native hover.
+    if (g_arrowHovered && !(g_hoverPanels && (g_gameQuestHover ||
+        (g_cursorBest.m == g_titleAsked && GetTickCount64() - g_titleAskedTick < 100))))
+        g_cursorBest = {};
     if (SpreadBlocksMapInput()) g_cursorBest = {}; // on an open ring's disc: the markers under it are asleep (a Gold Chest named)
     // the game's markers near the cursor, for the mod's pins on top of one to spread off it (DrawOreDepositsOnMap)
     g_gameIconsNearCursor.clear();
@@ -24605,6 +24649,7 @@ void PublishCursorIcon() {
 
     s_iconUnderCursor = g_cursorBest.m != nullptr;
     if (g_cursorBest.m) {
+        g_titleOnly = g_arrowHovered;
         g_hoveredGameMarker = g_cursorBest.m;
         g_hoveredGameMarkerTick = g_hoveredIconTick = GetTickCount64();
         g_hoveredIcon[0] = g_cursorBest.x, g_hoveredIcon[1] = g_cursorBest.y, g_hoveredIcon[2] = g_cursorBest.half;
@@ -24664,7 +24709,11 @@ bool MarkerNudgeAt(float x, float z, float& mx, float& mz) {
     return false;
 }
 bool IsQuestLikeSlot(const uint8_t* m) {
-    return m && (m[0x34] == 1 || *reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu);
+    if (!m) return false;
+    // A hinted village/camp can itself be in state 1. It must still move
+    // aside for a nearby quest unless we actually converted it to a pin.
+    return *reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu ||
+           (m[0x34] == 1 && !MarkerNotDiscovered(m[0x35]));
 }
 void QuestPinsOverPlacesInner(uint8_t* mapState) {
     struct Entry { uint8_t b[0x48]; };
@@ -24874,6 +24923,20 @@ bool LivePingMarker(const uint8_t* m) {
     const auto offset = reinterpret_cast<uintptr_t>(m) - reinterpret_cast<uintptr_t>(state + M.pings);
     return count <= 16 && offset < count * 0xa0 && offset % 0xa0 == 0;
 }
+// The native pin owns its own checkmark and hit test outside the icon call.
+// Suppress the entire pin when an interior map omits or replaces it.
+bool SkipInteriorPin(const uint8_t* m) {
+    if (!m || g_liveWorldMap) return false;
+    const bool interior = halls::MapActive();
+    if ((*reinterpret_cast<const uint32_t*>(m) & 0xffff0000u) == kChestMarkerUidPrefix) {
+        for (const auto& p : g_equipmentPins)
+            if ((interior || p.gear->blockSource) && EquipmentContainer(*p.gear,m) &&
+                (!interior || EquipmentFloor(*p.gear,halls::g_mapDungeon)>=0)) return true;
+        return false;
+    }
+    const auto type = *reinterpret_cast<const uint32_t*>(m + 0x30);
+    return interior && InteriorEntrance(type, GetMarkerOrigTypeHash(m));
+}
 uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     UMM_COUNT(HcPin);
     if (!g_origDrawPin) return 0;
@@ -24882,8 +24945,9 @@ uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
     bool nudged = false;
     {
         greeneye::Lease lease;
-        if (lease && g_worldMapModded && (g_liveWorldMap || !halls::spin::g_on) && pin &&
+        if (lease && g_worldMapModded && pin &&
             LivePingMarker(*reinterpret_cast<const uint8_t* const*>(pin + 8))) return 0;
+        if (lease && g_worldMapModded && pin && SkipInteriorPin(*reinterpret_cast<const uint8_t* const*>(pin + 8))) return 0;
         nudged = lease && g_worldMapModded && mapState && pin && NudgePin(static_cast<uint8_t*>(mapState), pin, moved);
         if (lease && g_worldMapModded && mapState && pin) {
             // A place's name (a pin that is only a text label: towns, lakes, squares) is not drawn on the World Map:
@@ -24973,10 +25037,10 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     UMM_COUNT(HcIcon);
     if (!g_origDrawWorldMapMarkerIcon) return;
     greeneye::Lease lease;
-    if (lease && g_worldMapModded && MarkerHiddenOnMap(m)) return; // Map Key > Region: Hide, or another Hollow Hall
+    if (lease && g_worldMapModded && (MarkerHiddenOnMap(m) || SkipInteriorPin(m))) return;
     if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) return; // the locator on top
     if (lease && g_worldMapModded && m) NoteCursorIcon(static_cast<uint8_t*>(mapState), m, drawParams);
-    if (lease && g_worldMapModded && m && halls::MapActive() && !halls::spin::g_on && IsCustomPinMarker(m)) {
+    if (lease && g_worldMapModded && m && halls::MapActive() && IsCustomPinMarker(m)) {
         if (g_liveWorldMap) return; // DrawInner projects custom pins and handles their menus.
         DrawPinOverDungeonPicture(mapState, m, drawParams);
         return;
@@ -24984,7 +25048,7 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     // Your grave in a dungeon: the game's own pin, under the dungeon's picture as every game marker is, so its name
     // showed on hover and no pin ("my 2d map here does not show my dead body, the pin hover name is there but not the
     // pin", the user, 2026-11-26). Lifted over the picture as your own pins are, on the floor it lies on.
-    if (lease && g_worldMapModded && m && halls::MapActive() && !halls::spin::g_on && IsPlayerGraveMarker(m)) {
+    if (lease && g_worldMapModded && m && halls::MapActive() && IsPlayerGraveMarker(m)) {
         float gx = 0.0f, gy = 0.0f, gz = 0.0f;
         if (ReadMarkerPlace(m, gx, gy, gz) && gy > 1.0f && !halls::GraveOnShownFloor(gx, gy, gz)) return;
         DrawPinOverDungeonPicture(mapState, m, drawParams);
@@ -25062,6 +25126,7 @@ void NoteHoverTitle(const UiText* got) {
         if (got && got->utf8 && got->len > 0 && got->len < sizeof(g_hoverTitleText)) {
             std::memcpy(g_hoverTitleText, got->utf8, got->len);
             g_hoverTitleText[got->len] = 0;
+            g_hoverTitleOwner = g_hoveredGameMarker;
             g_hoverTitleTick = GetTickCount64();
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -25073,6 +25138,7 @@ void NoteHoverTitle(const UiText* got) {
 bool GameTitleReplaced(const void* m) {
     const uint64_t now = GetTickCount64();
     if (!m || m != g_hoveredGameMarker || now - g_hoveredIconTick > 150ULL) return false;
+    if (g_gameQuestHover && g_hoverPanels) return false;
     // a quest or rumor pin ("!" / "?"): the game's label for it doesn't come from the title asked here (left empty, it
     // still showed), so the mod's panel only doubled it; the game's is kept
     if (*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(m) + 0x30) == 0xafce0c5fu) return false;
@@ -25121,7 +25187,8 @@ UiText* MarkerTitleTextHook(UiText* outText, const void* uiMarker) {
     UMM_COUNT(HcTitle);
     // (one lease for the whole call, the game's title lookup inside it like the icon hook's: ~900 calls a frame)
     greeneye::Lease lease;
-    if (lease && g_worldMapModded && outText && TitleHiddenByRegion(uiMarker)) {
+    if (lease && g_worldMapModded && outText && (TitleHiddenByRegion(uiMarker) ||
+        SkipInteriorPin(static_cast<const uint8_t*>(uiMarker)))) {
         *outText = MakeUiText("");
         return outText;
     }
@@ -25574,19 +25641,6 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         g_devFindOpenQuery = value, g_devFindOpenPending = true; // next World Map frame
     } else if (std::strcmp(action, "findclose") == 0) {
         g_devFindClosePending = true;
-    } else if (std::strcmp(action, "spin") == 0) {
-        // dev: the spin view "on" / "off", or its camera "yaw pitch scale" (degrees, degrees, px a metre)
-        float yaw = 0.0f, pitch = 0.0f, scale = 0.0f;
-        if (std::strcmp(value, "off") == 0) halls::spin::Leave();
-        else if (std::strncmp(value, "on", 2) == 0) {
-            float px = 0.0f, pz = 0.0f;
-            GetHudPlayerWorldPos(client, px, pz);
-            if (*value && std::strlen(value) > 3 && value[2] == ' ') halls::SelectFloor(std::atoi(value + 3)); // ("on <floor>")
-            else if (halls::IsIslands(halls::g_mapDungeon)) halls::SelectFloor(halls::FloorCount(halls::g_mapDungeon) - 1);
-            halls::spin::Enter(px, halls::g_mapPy, pz);
-        } else if (sscanf_s(value, "%f %f %f", &yaw, &pitch, &scale) == 3) {
-            halls::spin::g_cam.yaw = yaw * 0.0174533f, halls::spin::g_cam.pitch = pitch * 0.0174533f, halls::spin::g_cam.scale = scale;
-        }
     } else if (std::strcmp(action, "census") == 0) {
         halls::FloorCensusForDev(std::atoi(value)); // dev: on how many floors each chest, beacon, pad and trap of a dungeon shows
     } else if (std::strcmp(action, "floorat") == 0) {
@@ -25605,13 +25659,6 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         if (g_log && s_tick && now > s_tick)
             g_log("Dev: fps %.1f (%llu frames in %llu ms) %s", (frames - s_frames) * 1000.0 / (now - s_tick), frames - s_frames, now - s_tick, value);
         s_frames = frames, s_tick = now;
-    } else if (std::strcmp(action, "spincam") == 0) {
-        // dev: the spin view's camera whole: "yaw pitch scale x z" (degrees, degrees, px a metre, the spot at its middle)
-        float yaw = 0.0f, pitch = 0.0f, scale = 0.0f, tx = 0.0f, tz = 0.0f;
-        if (sscanf_s(value, "%f %f %f %f %f", &yaw, &pitch, &scale, &tx, &tz) == 5) {
-            auto& c = halls::spin::g_cam;
-            c.yaw = yaw * 0.0174533f, c.pitch = pitch * 0.0174533f, c.scale = scale, c.tx = tx, c.tz = tz;
-        }
     } else if (std::strcmp(action, "cwscan") == 0 && client) {
         // dev: the client world's fields from +0x3d00 to +0x4000: where a pointer to this client stands, and what a
         // pointer 0x18 after it leads to (the explored map's header), for a game build that moved them (2026-12-03)
@@ -25651,24 +25698,6 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             for (int i = 0; i < 16; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", proj[i]);
             if (g_log) g_log("%s", line);
         }
-    } else if (std::strcmp(action, "spinskin") == 0) {
-        // dev: the 3D view's photo skin from a file ("off": none)
-        const bool ok = halls::spin::SetSkin(std::strcmp(value, "off") == 0 ? "" : value);
-        if (g_log) g_log("Dev: spin skin %s: %s", value, ok ? "set" : "not read");
-    } else if (std::strcmp(action, "spinreserve") == 0) {
-        halls::spin::g_devNoReserve = std::atoi(value) == 0; // dev: the batches' room kept ahead (1) or grown as they fill (0)
-    } else if (std::strcmp(action, "spinthreads") == 0) {
-        halls::spin::g_devWorkers = std::atoi(value); // dev: the threads that work out the spin view's triangles (0: as it picks)
-    } else if (std::strcmp(action, "spinauto") == 0) {
-        // dev: the spin view turning (and moving) by itself: "seconds degrees-a-second [metres-a-second]"
-        float seconds = 0.0f, turn = 0.0f, move = 0.0f;
-        if (sscanf_s(value, "%f %f %f", &seconds, &turn, &move) >= 2) {
-            halls::spin::g_devAutoTurn = turn, halls::spin::g_devAutoMove = move;
-            halls::spin::g_devAutoTick = GetTickCount64();
-            halls::spin::g_devAutoUntil = GetTickCount64() + static_cast<uint64_t>(seconds * 1000.0f);
-        }
-    } else if (std::strcmp(action, "spinplayer") == 0) {
-        g_devSpinPlayerOn = sscanf_s(value, "%f %f %f", &g_devSpinPlayer[0], &g_devSpinPlayer[1], &g_devSpinPlayer[2]) == 3;
     } else if (std::strcmp(action, "maplevel") == 0) {
         // dev: the dungeon map's level and its chests, in the log
         int in = 0, all = 0;
@@ -25781,6 +25810,39 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 #ifdef UMM_DEV_BRIDGE
     } else if (std::strcmp(action, "click") == 0) {
         g_devClick = true; // dev: a left click where the stand-in cursor is
+    } else if (std::strcmp(action,"previewcollectible")==0 && value) {
+        // Background hover check after a dev reload, without touching saved filters.
+        const auto key=uint32_t(std::strtoul(value,nullptr,16));
+        if (!key) g_revealedQuestSpot=kOreDepositCount;
+        for (const auto& t:kQuestTargets) {
+            if (!key || t.knowledge!=key) continue;
+            const auto spot=QuestSpot(t);
+            if (spot<kOreDepositCount && OfferCollectible(spot,g_revealedQuestSpot,g_oreEnabled[kOreDeposits[spot].ore]))
+                g_revealedQuestSpot=spot;
+            break;
+        }
+    } else if (std::strcmp(action,"objectivecheck")==0) {
+        if(value) objectiveCheck.store(uint32_t(std::strtoul(value,nullptr,16)));
+    } else if (std::strcmp(action,"altarread")==0) {
+        unsigned total=0,matched=0;
+        auto arr=*reinterpret_cast<uint8_t**>(client+M.markerArrays[0]);
+        auto n=*reinterpret_cast<uint64_t*>(client+M.markerCount0);
+        for(size_t i=0;arr && i<n && i<10000;++i) {
+            auto m=arr+i*0xa0;
+            auto type=GetMarkerOrigTypeHash(m);
+            if(type!=0xa447cba3u && type!=0x6a56c5b3u) continue;
+            ++total;
+            auto target=altar_menu::SafeResolve(client,m);
+            g_log("altar marker %x resolved %x level %u chests %d",*reinterpret_cast<uint32_t*>(m+4),target.id,target.level,altar_menu::SafeChestCount(client,m));
+            if(target.id) ++matched;
+            if(target.abandoned) g_log("altar timeout %x %lld",target.id,target.deadline);
+        }
+        for(auto& clock:g_registryTimeNs) if(clock.load()) g_log("altar clock %lld",clock.load());
+        g_log("Map: altar check %u of %u, commands %x %x, layout %llx %llx",matched,total,M.cmdAbandon,M.cmdReclaim,M.altarGroups,M.altarPermissions);
+    } else if (std::strcmp(action, "hoverdestination") == 0) {
+        double xyz[3]{};
+        const int mode = MapHoveredIcon(xyz);
+        if (g_log) g_log("Hover destination mode %d at %.3f %.3f %.3f",mode,xyz[0],xyz[1],xyz[2]);
     } else if (std::strcmp(action, "cursor") == 0) {
         if (std::strcmp(value, "off") == 0) g_devCursor[0] = g_devCursor[1] = -1.0f;
         else if (std::sscanf(value, "%f,%f", &g_devCursor[0], &g_devCursor[1]) != 2) g_devCursor[0] = g_devCursor[1] = -1.0f;
@@ -25806,11 +25868,11 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
                 float x,z;
                 const int site=live_view::g_dbgFloor[0];
                 if (sscanf_s(value+6,"target %d %d %f %f",&part,&level,&x,&z)==4 &&
-                    g_liveWorldMap && site>=0 && halls::SplitParts(site) &&
+                    g_liveWorldMap && site>=0 && (halls::SplitParts(site) || live_floor::ConnectedSections(site)) &&
                     part>=0 && part<halls::FloorCount(site) && level>=0 && level<halls::LevelCount(site,part) &&
                     std::isfinite(x+z)) {
-                    live_view::g_padPart=part;
-                    live_view::g_floorWant=live_view::g_floorSlid=level;
+                    live_view::g_padPart=halls::SplitParts(site) ? part : -1;
+                    live_view::g_floorWant=live_view::g_floorSlid=halls::LevelsBelow(site,part)+level;
                     live_view::g_floorAnchorOn=live_view::g_glide=true;
                     live_view::g_floorFollow=live_view::g_followOn=false;
                     live_view::g_glideX=x-live_view::g_dbgAt[0];
@@ -25824,6 +25886,14 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             if (live_view::g_on) live_view::HookRawImport();
         }
         else if (std::strcmp(value, "off") == 0) live_view::g_on = false, live_view::ResetMouse();
+        else if (std::strncmp(value, "flyto ", 6) == 0) {
+            float y=0;
+            if (g_liveWorldMap && sscanf_s(value+6,"%f",&y)==1 && std::isfinite(y)) {
+                live_view::g_flight={true,y};
+                live_view::g_velocity={};
+                live_view::g_glide=false;
+            }
+        }
         else if (std::strncmp(value, "panto ", 6) == 0) { // "panto <east m> <north m>": the view over that spot from the player, at once (the capture:
             float e = 0.0f, n = 0.0f; // "home" glides and sets the tilt back, and "pan" adds to whatever is left: both shifted a whole run, 2026-12-10)
             if (std::sscanf(value + 6, "%f %f", &e, &n) == 2) {
@@ -26006,6 +26076,14 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 #endif
 #include "map_native_filters.inl"
 
+bool CheckMapMenu(LogFn logger) {
+    ResolveLayout(logger);
+    auto* menu = map_layout::M.drawMapFilterMenu;
+    if (StartsAsExpected(menu, kCanonicalMapFilterPrologue, 13)) return true;
+    if (logger) logger("MapKeyPanel: drawMapFilterMenu at %p missing or incompatible. Check game and map mod versions.", menu);
+    return false;
+}
+
 bool InstallMapKeyPanelHook(LogFn logger) {
     g_log = logger;
     if (g_hookInstalled) return true;
@@ -26125,10 +26203,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     EnsureFindDialogResolved();
 
     // drawMapFilterMenu: "mov rax, rsp; push rbp/rbx/rsi/rdi/r12/r13/r14" (13 bytes).
-    if (!StartsAsExpected(fnDrawMapFilterMenu, kCanonicalMapFilterPrologue, 13)) {
-        if (g_log) g_log("MapKeyPanel: drawMapFilterMenu at %p does not start as expected.", fnDrawMapFilterMenu);
-        return false;
-    }
+    if (!CheckMapMenu(logger)) return false;
     g_origDrawMapFilterMenu = reinterpret_cast<DrawMapFilterMenuFn>(
         InstallHook(fnDrawMapFilterMenu, reinterpret_cast<void*>(&DrawMapFilterMenuHook), 13));
     if (!g_origDrawMapFilterMenu) {
@@ -26271,6 +26346,16 @@ bool InstallMapKeyPanelHook(LogFn logger) {
                 InstallHook(fnGetMarkerTitleText, reinterpret_cast<void*>(&MarkerTitleTextHook), 14)))
             g_getMarkerTitleText = orig;
     }
+    if (auto* site=M.questCardCall; site && *site==0xe8) {
+        auto* fn=site+5+*reinterpret_cast<const int32_t*>(site+1);
+        // Keep the leading null check and its relative branch in place.
+        constexpr uint8_t head[]={0x48,0x89,0x5c,0x24,0x18,0x56,0x57,0x41,0x56,0x48,0x83,0xec,0x40,0x48,0x8b,0xf2};
+        if (StartsAsExpected(fn+9,head,sizeof(head))) {
+            g_cardReturn=site+5;
+            g_pinText=reinterpret_cast<PinTextFn>(InstallHook(fn+9,reinterpret_cast<void*>(&PinTextHook),sizeof(head)));
+        }
+    }
+    if(g_log) g_log("Quest card native hover hook %s",g_pinText?"active":"unavailable");
     // The marker menu's builder (FUN_140d1dc50: entries, mapState, marker; Hollow Halls Progression adds its Return
     // Beacons through its call): the mod's chest pins lose Remove Marker
     // Taken from the map's call to it (mov rdx, rsi; call build; movups xmm1, [rip+x]; lea rax, [rbp+x]): its own

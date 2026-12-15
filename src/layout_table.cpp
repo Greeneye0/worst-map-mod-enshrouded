@@ -312,6 +312,8 @@ void ResolveUi(layout::Table& t)
 
     // optional parts of the map (each one's absence is logged by the map and only that part is off)
     M.applyTypeFilterDirect = t.Function("fn.ApplyTypeFilterDirect", core, kApplyTypeFilterDirect);
+    M.questCardCall = t.Function("fn.QuestCardCall", "questCard",
+        "0F 57 C0 F2 0F 11 4D B0 0F 11 44 24 30 E8 ?? ?? ?? ?? 48 39 5D 88 0F 84", 13);
     M.getMarkerTitleText = t.Function("fn.GetMarkerTitleText", "names", kGetMarkerTitleText);
     M.locaIdToText = t.Function("fn.LocaIdToText", core, kLocaIdToText);
     M.checkWidgetButton = t.Function("fn.CheckWidgetButton", core, kCheckWidgetButton);
@@ -394,6 +396,36 @@ void ResolveCommands(layout::Table& t)
                 if (uint8_t* c = cases.Case(t, k); c && t.CountIn(c, layout::Table::PatternLength(shape), shape) == 1) id = int(k), ++n;
         return t.Byte(name, features, n == 1 ? id : -1, have ? "no case or several cases have its code" : "no dispatcher cases");
     };
+    M.altarGroups=t.Code1("altar.groups","altarMenu","4D 8B B5 ?? ?? ?? ?? 48 69 F0 C8 0B 00 00 49 8B 54 36 30",3,4,0x10000,0x900000);
+    M.altarPermissions=t.Code1("altar.permissions","altarMenu","F6 86 ?? ?? ?? ?? 10 0F 84 ?? ?? ?? ?? 33 D2 48 8D 8D 10 01 00 00 E8",2,4,1,0x10000);
+    // Native FlameAltarEvent cases. Verify both the reflected event ID and
+    // the action byte before exposing any world-changing menu command.
+    int ids[2]={-1,-1};
+    const auto& src=t.Src();
+    auto matches=[&](uint8_t* p,const char* pattern) {
+        return p && p>=src.base && p<src.base+src.size-64 &&
+            t.CountIn(p,layout::Table::PatternLength(pattern),pattern)==1;
+    };
+    auto relative=[&](uint8_t* p) {
+        int32_t disp=0;
+        src.read(p,&disp,4);
+        return p+4+disp;
+    };
+    if(have) for(uint32_t i=1;i<=cases.last+1;++i) {
+        auto c=cases.Case(t,i);
+        if(!matches(c,"48 8B 8F ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 0F 84 ?? ?? ?? ?? E9")) continue;
+        auto ctor=t.CallTarget(c+7);
+        if(!matches(ctor,"48 83 EC 28 E8 ?? ?? ?? ?? 44 0F B7 0D ?? ?? ?? ?? 41 B8 18 00 00 00 8B 15")) continue;
+        auto hash=relative(ctor+25);
+        if(hash<src.base || hash>src.base+src.size-4) continue;
+        uint32_t type=0; src.read(hash,&type,4);
+        auto fill=relative(c+25);
+        if(type!=0xed90974au || !matches(fill,"48 8D 8F ?? ?? ?? ?? E8 ?? ?? ?? ?? 89 43 08 8B 4E 04 89 4B 0C C6 43 10")) continue;
+        uint8_t action=0; src.read(fill+24,&action,1);
+        if(action<2) ids[action]=ids[action]==-1?int(i):-2;
+    }
+    M.cmdAbandon=t.Byte("altar.abandon","altarMenu",ids[0],"no unique Abandon case");
+    M.cmdReclaim=t.Byte("altar.reclaim","altarMenu",ids[1],"no unique Reclaim case");
     // waypoint and ping: a UI event of 0x30 / 0x28 bytes, its position copied from the command
     M.cmdWaypoint = byCase("uicmd.waypoint", "waypoint",
         "48 8B 8F ?? ?? ?? ?? E8 ?? ?? ?? ?? 44 0F B7 0D ?? ?? ?? ?? 41 B8 30 00 00 00 8B 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 8B D8 48 85 C0 0F 84 ?? ?? ?? ?? 0F 10 46 08 0F 11 40 10");
