@@ -1,5 +1,21 @@
 # In Game Map Markers and Mini Map — The Worst Map Mod (Enshrouded)
 
+Find resources and places with searchable world map markers and a customizable minimap. The map now shows the exact Shroud percentage shared with HD Map.
+
+## One ZIP for standalone and Kiln
+
+Download **The-Worst-Map-Mod-1.3.73.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+
+**Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. Skip the `kiln` folder. Keep existing settings and saves. On Linux or Steam Deck, follow `LINUX.txt`.
+
+**Kiln** — Close the game. In your Kiln profile, choose **Add Mod** and select the unopened ZIP. Keep both entries enabled, even if their names match. Greeneye runs the mod and Kiln provides the controls. Kiln includes the Greeneye runtime by default. If you disabled it, include it again in the runtime installer. Launch through Kiln and enter a world before checking or changing settings. The main menu may show defaults until the first sync.
+
+### Switching from standalone to Kiln
+
+Back up `greeneye/unlock-map-markers` outside the game folder and leave the original folder in place. Keep the settings and player data. If moving all your manually installed Greeneye mods, move their standalone Greeneye loader (`dbgcore.dll` on Windows) to the backup before launching. Leave unrelated DLLs alone. If other mods still rely on that loader, check their requirements first. Follow the Kiln steps above and check your settings before cleaning up.
+
+If you already used **Add Mod**, import the universal ZIP into the same profile. Keep both current entries enabled. Removing the Greeneye entry leaves only the controls.
+
 ![The Worst Map Mod](dist/nexus/images/00-header.jpg)
 
 ![The world map with every marker and the Map Key & Filters panel](dist/nexus/images/01-full-map.jpg)
@@ -75,8 +91,6 @@ with `Shift+`, `Ctrl+`, `Alt+`, then `Pad:` chords after a comma (`G, Pad:LB+A`)
 `[Chests] InteractKey` is the key that marks a chest looted; on a controller it follows the game's Interact button.
 Other clicks and drags on the map and minimap stay on the mouse.
 
-## Optional Kiln download
-
-Use the standard ZIP for a standalone install. For Kiln, import the Kiln ZIP with the Greeneye runtime installed and enable both entries on the client. Choose one installation method.
+## Building the optional controls
 
 Run `kiln/build.ps1` with the .NET SDK and Kiln installed to build the optional controls. The standalone build needs neither.

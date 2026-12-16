@@ -184,6 +184,21 @@ public sealed class MapControls : Mod
     MenuEntry? mapSwitch;
     bool lastHD;
     int lastShroud, lastSource = -1;
+    int ReadMapShroud(int source)
+    {
+        // The map bridge reports five-point steps. The HD bridge also has
+        // Deshrouded's exact percentage. Release the view before an HD reload.
+        if (source == 3) {
+            try {
+                using var hd = MemoryMappedFile.OpenExisting(@"Local\WorstMap.HD.1." + Environment.ProcessId, MemoryMappedFileRights.Read);
+                using var snapshot = hd.CreateViewAccessor(0,16,MemoryMappedFileAccess.Read);
+                if (snapshot.ReadInt32(0) == 0x48444D31 && snapshot.ReadInt32(4) == 1)
+                    return Math.Clamp(snapshot.ReadInt32(12),0,100);
+            } catch (System.IO.IOException) { } // HD unloaded between ticks
+              catch (UnauthorizedAccessException) { }
+        }
+        return view.ReadInt32(23*4)*5;
+    }
     bool SyncHD()
     {
         var options = config.Value.WorldMap;
@@ -202,7 +217,7 @@ public sealed class MapControls : Mod
         lastSource = source;
         if (available) {
             lastHD = view.ReadInt32(54*4)==0 ? view.ReadInt32(22*4)!=0 : options.ShowHDMap;
-            lastShroud = view.ReadInt32(55*4)==0 ? view.ReadInt32(23*4)*5 : options.MapShroudPercent;
+            lastShroud = view.ReadInt32(55*4)==0 ? ReadMapShroud(source) : options.MapShroudPercent;
         }
         if (options.ShowHDMap != lastHD || options.MapShroudPercent != lastShroud) {
             options.ShowHDMap = lastHD;
