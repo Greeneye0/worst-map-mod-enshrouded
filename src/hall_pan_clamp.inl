@@ -170,11 +170,12 @@ void InstallCanvasFree(uint8_t* page) {
 // corners; otherwise the game's clamp runs as it was. rdx and rcx are then set as the game set them. The block's lea
 // displacement and the global's address are kept in the page (+0x110 / +0x118) from the first install, so a later
 // generation that finds the block already patched rebuilds the same stub.
+#include "pan_operands.inl"
+
 bool InstallSingleClamp() {
     // (the block: "movss xmm1, [rsi+20h]; lea rdx, [rbp+x]; movss xmm2, [rsi+24h]; ... movss [rsi+24h], xmm2", layout_table.cpp)
     constexpr size_t kBlockSize = 0x44;
     uint8_t* site = M.hallPan ? M.panClampBlock : nullptr;
-    const bool fresh = site != nullptr;
     if (!site) // an earlier generation's patch: jmp to the stub, nops to the block's end, then the game's call
         site = FindUnique("E9 ?? ?? ?? ?? 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
                           "90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 "
@@ -191,15 +192,11 @@ bool InstallSingleClamp() {
     if (reach > INT32_MAX - 0x1000 || reach < INT32_MIN + 0x1000) return false;
     auto* leaDisp = reinterpret_cast<int32_t*>(page + 0x110);
     auto* global = reinterpret_cast<uint64_t*>(page + 0x118);
-    if (fresh) {
-        uint8_t block[kBlockSize];
-        ReadCode(site, block, sizeof(block));
-        std::memcpy(leaDisp, block + 8, 4);
-        int32_t rel = 0;
-        std::memcpy(&rel, block + 25, 4);
-        *global = reinterpret_cast<uint64_t>(site + 29 + rel); // mov rcx, [rip+rel] ends at block +29
+    if (!ResolvePanOperands(site, page + 0x400, *leaDisp, *global)) {
+        if (g_log) g_log("Dungeon map panning: unrecognized clamp or missing saved operands");
+        return false;
     }
-    if (!*global) return false;
+    if (site[0] == 0xE9 && g_log) g_log("Dungeon map panning: reusing saved clamp operands on reload");
     g_data = reinterpret_cast<StubData*>(page);
     g_data->on = 0;
     g_canvasFree = reinterpret_cast<uint32_t*>(page + 0x40); // Update's drag-out bounds; the stub reads lo / hi only
@@ -255,8 +252,11 @@ bool InstallSingleClamp() {
     std::memcpy(c.data() + tail + 9, global, 8);
     std::memcpy(c.data() + c.size() - 8, &backAddr, 8);
     uint8_t* code = page + 0x400;
-    std::memcpy(code, c.data(), c.size());
-    FlushInstructionCache(GetCurrentProcess(), code, c.size());
+    // Leave an identical, already active stub untouched across reloads.
+    if (std::memcmp(code, c.data(), c.size()) != 0) {
+        std::memcpy(code, c.data(), c.size());
+        FlushInstructionCache(GetCurrentProcess(), code, c.size());
+    }
     uint8_t patch[kBlockSize];
     std::memset(patch, 0x90, sizeof(patch));
     patch[0] = 0xE9;

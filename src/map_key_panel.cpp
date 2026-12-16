@@ -6497,6 +6497,7 @@ bool MapOwnsPress(bool down, bool blocked) {
                             g_waitReleaseAfterFindClose || g_findClosingFrames > 0);
 }
 bool g_panelCurrentlyHovered = false;
+bool g_presetCurrentlyHovered = false;
 
 // Gamepad or mouse? The Map Key blocks the map's input while the mouse cursor is over it, so a click on the panel
 // does not also click the map. With a gamepad the hidden Windows cursor stays wherever it was last; after tabbing
@@ -8549,6 +8550,21 @@ void ClearMapViewClickLatch(uint8_t* mapState) {
 
 void CenterMapViewOnWorldPos(uint8_t* mapState, float playerX, float playerZ);
 
+// Native recenter also targets a waypoint and latches a click. During
+// travel change only the pan coordinates, leaving selection and input alone.
+static void FollowMapPosition(uint8_t* view, float x, float z) {
+    float h = *reinterpret_cast<float*>(view + 0x3c);
+    const float zoom = *reinterpret_cast<float*>(view + 0x10);
+    if (!(zoom > 0.01f)) return;
+    const float y = (h > 100.0f ? h : 10240.0f) - z;
+    for (int offset : {0x20, 0x30, 0x1a8}) {
+        *reinterpret_cast<float*>(view + offset) = x;
+        *reinterpret_cast<float*>(view + offset + 4) = y;
+    }
+    *reinterpret_cast<float*>(view + 0x1d0) = zoom*x;
+    *reinterpret_cast<float*>(view + 0x1d4) = zoom*y;
+}
+
 void CenterMapViewOnPlayer(uint8_t* client, uint8_t* mapState) {
     if (!client || !mapState) return;
     float playerX = 5120.0f, playerZ = 5120.0f;
@@ -10067,15 +10083,6 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         if (depositNamed && hovered < kOreDepositCount) g_hoveredDepositSpot = s_hover.spot = hovered;
         s_hover.hasWorld = g_modHoverIcon.hasWorld, s_hover.wx = g_modHoverIcon.wx, s_hover.wz = g_modHoverIcon.wz;
     }
-}
-
-// An Ancient Spire's arrival floor, where its teleport lands you: its top (its fast travel pin is stored at its foot,
-// 921 m on a spire whose top is floor 5, so the pin's height told the wrong floor). There the World Map and the minimap
-// show the overworld; past its first teleporter, the spire (the user, 2026-11-14)
-int SpireArrivalFloor(uint8_t*, int d) {
-    if (d < static_cast<int>(halls::kHallCount + halls::kVaultCount)) return -1;
-    const int n = halls::FloorCount(d);
-    return n > 0 ? n - 1 : -1;
 }
 
 // The Ancient Vaults' entrance towers on Cinder's Cradle's islands (the game's ancientLands_dungeon_entrance_01-06,
@@ -12490,7 +12497,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     static bool s_openOnEntrance = false; // Dungeon Maps off, opened in a Hollow Hall: centred on its entrance
     static float s_entranceX = 0.0f, s_entranceZ = 0.0f;
     static int s_journalTargetFrames = 0; // opened from a menu (F on a Journal entry): its row checked a few frames on
+    static bool following = false;
+    static float followX = 0, followZ = 0;
     if (!g_worldMapWasOpen) {
+        following = false;
         g_worldMapWasOpen = true;
         // In a Hollow Hall the map shows the dungeon; with Dungeon Maps off, the overworld centred on the hall's
         // entrance (where the game puts you on it; your own spot is the empty rock of the halls' corner)
@@ -12505,12 +12515,6 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (restoreDungeon && g_dungeonView == 3 && !g_liveWorldMap) {
             if (!live_view::OpenFromMap(-1)) RememberDungeonView(2);
         }
-        // In an Ancient Spire (you mostly come to it by its teleport, onto its top): the overworld first, the spire's
-        // floors one click or Ctrl+D away (the user, 2026-11-14)
-        if (halls::g_mapDungeon >= static_cast<int>(halls::kHallCount + halls::kVaultCount) &&
-            halls::g_mapDungeon < static_cast<int>(halls::kOtherFirst) && halls::g_mapFloor >= 0 && // (spires only)
-            !restoreDungeon && halls::g_mapFloor == SpireArrivalFloor(client, halls::g_mapDungeon))
-            halls::g_mapOverworld = true; // (on its arrival floor only: past its first teleporter, the spire's map)
         // On Cinder's Cradle's floating islands: their own map, as any dungeon's. The overworld came first for a day
         // ("my map is acting like I'm in some giant dungeon", the user, 2026-11-25, standing at an entrance tower on
         // the ground: the islands' map then held the ground under them too). With only the rock that floats in it:
@@ -12667,7 +12671,33 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (level) CenterMapViewOnWorldPos(mapState, levelX, levelZ);
         else if (halls::MapFocus(focusX, focusZ)) CenterMapViewOnWorldPos(mapState, focusX, focusZ); // the dungeon / its entrance
         else if (s_openOnEntrance) CenterMapViewOnWorldPos(mapState, s_entranceX, s_entranceZ); // Dungeon Maps off, in a hall
-        else CenterMapViewOnPlayer(client, mapState);
+        else {
+            CenterMapViewOnPlayer(client, mapState);
+            following = GetHudPlayerWorldPos(client, followX, followZ);
+        }
+    } else if (following) {
+        // A drag, controller pan or Find result moves the view independently.
+        // Compare with the last target, so fast travel between frames is fine.
+        auto* view = *reinterpret_cast<uint8_t**>(mapState + 8);
+        if (!view || halls::MapActive() || g_liveWorldMap || s_openOnEntrance ||
+            *reinterpret_cast<float*>(view + 0x188) != 0 || *reinterpret_cast<float*>(view + 0x18c) != 0 ||
+            std::hypot(g_lastMapView[0]-followX, g_lastMapView[1]-followZ) > 0.05f) {
+            following = false;
+        } else {
+            float x, z;
+            if (GetHudPlayerWorldPos(client, x, z) && std::hypot(x-followX, z-followZ) > 0.01f) {
+                FollowMapPosition(view, x, z);
+                followX = x;
+                followZ = z;
+#ifdef UMM_DEV_BRIDGE
+                static uint64_t lastTrace = 0;
+                if (g_log && nowMapTick-lastTrace > 500) {
+                    lastTrace = nowMapTick;
+                    g_log("Map follow: %.2f %.2f target=%d click=%d", x, z, int(*reinterpret_cast<uint64_t*>(view + 0x28) != 0), int(mapState[0xf8]));
+                }
+#endif
+            }
+        }
     }
 
     HWND foreground = GetForegroundWindow();
@@ -12681,6 +12711,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         static bool s_cWasDown = false;
         static int s_hallRecenterFrames = 0;
         const bool cDown = focused && !g_keySearchFocused && BindingDown(g_keys.hallRecenter);
+        if (cDown && !s_cWasDown && !g_findDialogOpen && !g_liveWorldMap && !halls::MapActive() && !s_openOnEntrance)
+            g_worldMapOpenCenterFrames = 2;
         if (!g_liveWorldMap && cDown && !s_cWasDown && halls::MapActive() && !halls::g_mapOverworld) s_hallRecenterFrames = 6;
         s_cWasDown = cDown;
         // A vault's or spire's map: the floor shown, one up / down
@@ -13759,6 +13791,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
         }
         g_panelCurrentlyHovered = panelHovered;
+        g_presetCurrentlyHovered = false;
         EnsureMapKeyWheelHook(foreground);
         g_floorWheelEnabled = !g_liveWorldMap && halls::MapActive() && !panelHovered && !g_keySearchFocused &&
             !g_findDialogOpen && !g_settingsOpen && !OtherPanelOverMap() &&
@@ -14004,7 +14037,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     for (int p = 0; p < kPresetCount; ++p) {
                         const float bx = panelX + 8.0f + p * (slotW + gap);
                         const bool hov = !g_findDialogOpen && isHovered(bx, rowY, slotW, btnH);
-                        if (hov) hovSlot = p;
+                        if (hov) { hovSlot = p; g_presetCurrentlyHovered = true; }
                         DrawKeyButtonAbs(anchor.raw, bx, rowY, slotW, btnH, hov, match == p || g_presetRename == p);
                         const char digit[2] = {static_cast<char>('1' + p), 0};
                         DrawLabelAbs(bx, rowY, slotW, btnH, digit, (hov || match == p) ? kActiveText : kText,
@@ -17724,12 +17757,11 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // The fast travel arrival floor still displays overworld terrain.
     float hallY = 0.0f;
     const bool mmInDungeon = !barOnly && g_dungeonMaps && halls::Update(client, playerX, playerZ, g_lootSection, hallY);
-    const int mmSpire = mmInDungeon && halls::InSpire(playerX, hallY, playerZ) ? halls::VaultAt(playerX, hallY, playerZ) : -1;
-    const bool mmSpireHere = mmSpire >= 0 && halls::FloorAt(mmSpire, hallY) == SpireArrivalFloor(client, mmSpire);
+    const bool mmSpireHere = mmInDungeon && halls::OnSpireSummit(halls::VaultAt(playerX, hallY, playerZ), hallY);
     g_minimapInDungeon = mmInDungeon && !mmSpireHere;
 
     // Hotkeys: '[' (zoom out) and ']' (zoom in), or Numpad '-' / '+'
-    if (appFocused && !g_findDialogOpen && PlayKeysFree(client)) { // (not while typing: "[" and "]" in the chat zoomed the minimap)
+    if (appFocused && g_minimapVisible && !g_minimapKeyHidden && !g_minimapSettingsOpen && !g_findDialogOpen && PlayKeysFree(client)) { // (not while typing: "[" and "]" in the chat zoomed the minimap)
         bool zoomOutKey = BindingDown(g_keys.miniZoomOut);
         bool zoomInKey  = BindingDown(g_keys.miniZoomIn);
         if (zoomOutKey && !g_minimapZoomOutKeyWasDown) {
@@ -24142,7 +24174,15 @@ void SyncWorldMapMode() {
 #include "kiln_controls.inl"
 
 void PollModOffKey() {
-    kiln_controls::Poll();
+    // Kiln uses this snapshot for shortcut contexts. Native hit testing still
+    // decides every action immediately, including during screen transitions.
+    const auto now = GetTickCount64();
+    const bool map = g_worldMapWasOpen && now - g_mapKeyLastFrameTick < 250;
+    kiln_controls::Poll(kiln_controls::ActiveArea(map, now - g_playingKeysTick < 250,
+        g_settingsOpen || g_minimapSettingsOpen || g_keySearchFocused, g_findDialogOpen,
+        g_panelCurrentlyHovered, g_presetCurrentlyHovered) |
+        (map && !g_liveWorldMap && halls::MapActive() ? 8 : 0) |
+        (!g_minimapVisible || g_minimapKeyHidden ? 16 : 0));
     if (g_minimapConfigLoaded) hdworld::PollKilnHD();
     static bool wasDown = false;
     HWND fg = GetForegroundWindow();

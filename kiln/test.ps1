@@ -1,4 +1,5 @@
-. "$PSScriptRoot/build.ps1"
+param([string]$Kiln = "C:\Program Files (x86)\Steam\steamapps\common\Enshrouded\kiln")
+. "$PSScriptRoot/build.ps1" -Kiln $Kiln
 $test = "$root/build/kiln-test"
 New-Item -ItemType Directory -Force $test | Out-Null
 $source = Get-Content "$root/src/map_key_panel.cpp" -Raw

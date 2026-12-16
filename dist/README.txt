@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.73
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.74
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -8,10 +8,13 @@ a minimap on your HUD, and G G to make what's nearby glow through walls.
 
 OPTIONAL KILN CONTROLS
 ----------------------
-In Kiln, import the Kiln bundle and enable both entries for The Worst Map Mod (Greeneye and Kiln)
+In Kiln, import the universal ZIP and keep Greeneye enabled. For Kiln controls, enable
+The Worst Map Mod - Optional Kiln Settings
 in the client profile. The Greeneye runtime component must be installed in Kiln.
 After entering a world, use Kiln > Keys for map shortcuts and Kiln > Settings >
 The Worst Map Mod for map options. Map Enabled pauses or resumes the mod.
+If you unbound Tab or C as a workaround, reassign Show or hide map filters to Tab
+and Recenter the map to C in Kiln > Keys. Updates preserve your bindings.
 Disable both entries in the launcher to skip loading them on the next start.
 The normal Greeneye download works on its own and does not require Kiln.
 
@@ -465,17 +468,24 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.3.74
+- Fixed a crash when opening the map after hot-reloading The Worst Map Mod.
+- Fixed Kiln shortcuts blocking Tab in the building materials menu and C for crouching during gameplay.
+- In Kiln dev.33.7 and newer, Keys lets you rebind Find shortcuts and click modifiers, and change or clear alternate keys and controller buttons independently.
+- Fixed controller shortcuts losing their left or right stick modifier in Kiln.
+- Scoped filter presets, dungeon floors and minimap zoom to the screens where they work.
+- Opening the map at an Ancient Spire summit now shows the world map even after using a dungeon view. Ctrl+D still switches maps.
+
 1.3.73
 - Optional Kiln bundle adds map controls to Kiln Settings and Keys. Pause and resume with Map Enabled.
 - World Map > Level Areas > Dotted Borders offers small dots instead of solid borders.
 - Fixed missing HD base photos in oversized merged build zones. Open the map near each altar to capture its surroundings.
-- Removed distance labels from the minimap. Off-screen quest and waypoint icons still point the way.
+- Minimap distances for off-screen quests and waypoints start off. Enable Show distances to customize them.
 - Collected equipment and building block badges now follow Hide or Grayed Out. Ctrl-click a badge to mark or unmark it.
-- Existing HD Map 1.1.0 users can keep their add-on.
 
 1.3.72
 - Fixed the ornate minimap border stretching the map out of alignment with the player arrow and pins. Terrain, roads and markers now use the same scale.
-- Fixed pings drawing outside the minimap frame. No HD Map add-on update is needed.
+- Fixed pings drawing outside the minimap frame.
 
 1.3.71
 - Choose Show Hint on a quest or lore pin for a clue. Show More Hint marks the target when its location is known. Double-tap G nearby to highlight it. Missed quests stay hidden.

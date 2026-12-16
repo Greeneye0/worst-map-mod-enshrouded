@@ -44,6 +44,86 @@ class Test {
         if(keys.Length!=43 || MapControls.Fields.Length!=27 ||
             MapControls.Pad(KeyChord.Parse("Pad:LT+Up"))!=65537 ||
             MapControls.Keyboard(KeyChord.Parse("None"))!=1) throw new Exception();
+        var contexts = new MapControls.ShortcutContexts();
+        var defaults=Array.ConvertAll(File.ReadAllLines("slots.txt"),int.Parse);
+        var rows = new System.Collections.Generic.List<KeyBinding?>();
+        for (int i=0; i<keys.Length; ++i) {
+            var id = MapControls.Actions[i];
+            var row = contexts.Register(id,MapControls.DefaultKey(int.Parse(keys[i])),MapControls.Label(id),defaults[(6*i)..(6*i+6)]);
+            if (row == null && (contexts.Supported || !MapControls.NativeOnly(id))) throw new Exception("Missing "+id);
+            if (row != null && row.Consume) throw new Exception("Consumed "+id);
+            rows.Add(row);
+        }
+        if (rows[2]!.KeyboardKey.VirtualKey!=9 || rows[15]!.KeyboardKey.VirtualKey!='C')
+            throw new Exception("Tab/C defaults");
+        foreach (int area in new[]{2,3,4,5,6,1,2}) {
+            contexts.Update(area,rows);
+            foreach (int i in new[]{2,15,28,37,38,39,40,41}) {
+                if (rows[i] is not KeyBinding row) continue;
+                bool active = row.Enabled;
+                if (contexts.Supported) {
+                    var scope = typeof(KeyBinding).GetField("Scope", System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.NonPublic)!.GetValue(row)!;
+                    var context = scope.GetType().GetProperty("Context")!.GetValue(scope)!;
+                    active &= Equals(context.GetType().GetProperty("Active")!.GetValue(context),
+                                     scope.GetType().GetProperty("Value")!.GetValue(scope));
+                }
+                bool expected = i switch { 28=>area==4, 37 or 38=>area is 2 or 3, 39=>area==5, 41=>area==6, _=>area is 3 or 5 or 6 };
+                if (active!=expected || row.Consume) throw new Exception("Area "+area+" action "+MapControls.Actions[i]);
+            }
+        }
+        contexts.Update(3,rows);
+        if(rows[12]!.Enabled || !rows[16]!.Enabled) throw new Exception("World map");
+        contexts.Update(11,rows);
+        if(!rows[12]!.Enabled) throw new Exception("Dungeon");
+        contexts.Update(4,rows);
+        if(rows[16]!.Enabled || rows[21]!.Enabled || rows[42]?.Enabled==true) throw new Exception("Find");
+        contexts.Update(18,rows);
+        if(rows[6]!.Enabled || !rows[5]!.Enabled) throw new Exception("Hidden minimap");
+        if (contexts.Supported) {
+            if(!MapControls.ShortcutContexts.Slots) throw new Exception("Missing slots");
+            for(int i=0;i<keys.Length;i++)
+                if(MapControls.Pad(rows[i]!.PadKey)!=defaults[i*6+4]) throw new Exception("Controller "+MapControls.Actions[i]+" "+rows[i]!.PadKey);
+            var edit=typeof(KeyBindings).GetMethod("EditSlot",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            var values=new int[6];
+            void Change(string slot,string? text) {
+                if(!(bool)edit.Invoke(null,new object?[]{"worstmap.MinimapZoomIn",slot,text==null?null:KeyChord.Parse(text),false,0L})!) throw new Exception(slot);
+                MapControls.ShortcutContexts.ReadSlots(rows[6],values,0);
+            }
+            Change("controller","Pad:LS+X");
+            if(values[4]!=0x4041) throw new Exception("LS+X");
+            Change("controller","None");
+            Change("keyboard.alt1","J");
+            Change("keyboard","None");
+            if(values[0]!=1 || values[1]!='J'+1 || values[4]!=1) throw new Exception("Independent clear");
+            Change("controller",null);
+            if(values[4]!=0 || values[1]!='J'+1 || MapControls.Pad(rows[6]!.PadKey)!=129) throw new Exception("Reset");
+            Change("keyboard.alt1",null);
+            Change("keyboard",null);
+            Console.WriteLine("PASS: controller defaults, alternate rebind, clear and reset");
+        }
+        Console.WriteLine("PASS: Tab and C pass through, contexts="+contexts.Supported);
+        var engine=typeof(KeyBinding).Assembly.GetType("Kiln.UiEngine")!;
+        var method=engine.GetMethod("Key",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!;
+        var record=method.GetParameters()[0].ParameterType.GetElementType()!;
+        foreach(int area in new[]{2,3,4,2}) {
+            contexts.Update(area,rows);
+            foreach(uint vk in new uint[]{9,67}) {
+                foreach(int down in new[]{1,0}) {
+                    var ev=Activator.CreateInstance(record)!;
+                    foreach(var field in record.GetFields(System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)) {
+                        if(field.Name=="Vk"||field.Name=="Down")field.SetValue(ev,Convert.ChangeType(field.Name=="Vk"?vk:down,field.FieldType));
+                    }
+                    if ((bool)method.Invoke(null,new object[]{ev,-1,false}[..method.GetParameters().Length])!) throw new Exception("Key eaten "+vk);
+                    var expected=down==1 && area==3;
+                    if(contexts.Supported && vk==9 && rows[28]!.IsDown!=(area==4 && down==1))
+                        throw new Exception("Find Tab context");
+                    if(rows[vk==9?2:15]!.IsDown!=expected)throw new Exception("Unexpected state "+area+" "+vk+" "+down);
+                }
+            }
+        }
+        Console.WriteLine("PASS actual key dispatch");
+        foreach (var row in rows) row?.Dispose();
         var used = new System.Collections.Generic.HashSet<int> { MapControls.Keyboard(KeyChord.Parse("PageUp")) };
         var labels = new System.Collections.Generic.HashSet<string>();
         for (int i=0;i<keys.Length;++i) {
@@ -58,7 +138,7 @@ class Test {
             throw new Exception("Missing gestures");
         Console.WriteLine("PASS: 29 unique action labels with double-tap and hold instructions");
         if (used.Count != 30 || labels.Count != 29) throw new Exception("Local bindings");
-        Console.WriteLine("PASS: 29 Keys entries, 14 local controls, no competing defaults including chat");
+        Console.WriteLine("PASS: " + (contexts.Supported ? "43 Kiln entries" : "29 Kiln entries and 14 local controls") + ", no competing primary defaults");
         Console.WriteLine("PASS: Kiln runtime round-tripped 43 keyboard defaults, pad chord and unbound key");
     }
 }

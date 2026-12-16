@@ -70,10 +70,12 @@ constexpr uint32_t kSpireCount = 7;
 // From 19 other underground sites, drawn like a vault: the catacombs under Fort Kelvin (requested by HadToRegister)
 constexpr uint32_t kOtherFirst = kHallCount + kVaultCount + kSpireCount;
 int VaultAt(float x, float y, float z);
-// In an Ancient Spire: the minimap zooms on its own, closer scale (a spire is some 70 m across)
-bool InSpire(float x, float y, float z) {
-    const int d = VaultAt(x, y, z); // none while halls.bin isn't loaded
-    return d >= static_cast<int>(kHallCount + kVaultCount) && d < static_cast<int>(kOtherFirst);
+// Fast travel lands on the top floor, even when the spire pin is at its foot.
+// Both maps use player height, since the nearest mapped ground can be a floor below.
+bool OnSpireSummit(int d, float y) {
+    if (d < static_cast<int>(kHallCount + kVaultCount) || d >= static_cast<int>(kOtherFirst)) return false;
+    const int n = FloorCount(d);
+    return n > 0 && FloorAt(d, y) == n - 1;
 }
 // From 20 the caves and interiors by respawn beacons and Cinder's Cradle's islands (tools/resources/make_caves.py,
 // 2026-11-25): out in the open world beside its ground, so you're in one only standing on one of its own floors
@@ -1894,6 +1896,8 @@ void OnMapOpen(uint8_t* client) {
     PlaceLevel(g_mapDungeon, x, y, z, floor, level);
     if (FloorCount(g_mapDungeon) > 1 && floor != g_mapFloor) SelectFloor(floor);
     if (DetailLevels(g_mapDungeon, g_mapFloor)) ApplyLevel(level, false);
+    // Choose the overworld before restoring a saved 2D/3D view. Keep Ctrl+D available.
+    g_mapOverworld = OnSpireSummit(g_mapDungeon, y);
 }
 
 // The map's level round a height: a vault or spire on the floor holding it, else that height and 8 m up or down

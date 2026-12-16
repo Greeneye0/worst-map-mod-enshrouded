@@ -117,6 +117,11 @@ if errorlevel 1 exit /b 1
 bin\test_pings.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_pan_reload.cpp /Fo:build\test_pan_reload.obj /Fe:bin\test_pan_reload.exe
+if errorlevel 1 exit /b 1
+bin\test_pan_reload.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_level_dots.cpp /Fo:build\test_level_dots.obj /Fe:bin\test_level_dots.exe
 if errorlevel 1 exit /b 1
 bin\test_level_dots.exe

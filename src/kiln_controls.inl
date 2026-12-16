@@ -14,24 +14,44 @@ constexpr inp::Binding MapKeys::* actions[] = {
     &MapKeys::hideRowClick, &MapKeys::regionClick, &MapKeys::copyPosition, &MapKeys::savePresetClick, &MapKeys::aimPing
 };
 constexpr size_t N = std::size(actions);
-static_assert(N <= 64);
-int overrides[N]{}, pads[N]{};
+// Reserve the last default-key word for the active area. Zero means legacy.
+static_assert(N < 64);
+enum Area : LONG { NoneActive=1, Play, Map, Find, Filters, Presets };
+Area ActiveArea(bool map, bool play, bool editing, bool find, bool panel, bool preset) {
+    if (g_modOff) return NoneActive;
+    if (map && find) return Find;
+    if (editing) return NoneActive;
+    if (!map) return play ? Play : NoneActive;
+    return !panel ? Map : preset ? Presets : Filters;
+}
+// Extended bridge follows the legacy text snapshot. Each slot uses zero
+// for inheritance and value+1 for an override (including explicit None).
+constexpr size_t words = 256 + N*32;
+constexpr size_t slots = 6;
+static_assert(inp::Binding::kMaxKeys==4 && inp::Binding::kMaxPads==2 && N<60);
+struct Changes { int values[slots]{}; };
+Changes changes[N]{};
 
-int Encode(const inp::Binding& b) {
-    if (!b.keyCount) return 0;
-    const auto& k = b.keys[0];
+int Encode(const inp::Binding& b, int i=0) {
+    if (i>=4) {
+        if (i-4>=b.padCount) return 0;
+        auto p=b.pads[i-4];
+        return p.buttons | (p.lt ? 65536 : 0) | (p.rt ? 131072 : 0);
+    }
+    if (i>=b.keyCount) return 0;
+    auto k=b.keys[i];
     return k.vk | (k.ctrl ? 256 : 0) | (k.shift ? 512 : 0) | (k.alt ? 1024 : 0);
 }
-void Bind(inp::Binding& b, int key, int pad) {
-    if (key > 0 && key <= 2048 && key-1 != Encode(b)) {
-        const int k = key-1;
-        b.keyCount = k ? 1 : 0;
-        b.keys[0] = {uint8_t(k), bool(k&512), bool(k&256), bool(k&1024)};
+void Bind(inp::Binding& b, const Changes& edits) {
+    inp::Binding result{};
+    for (int i=0; i<int(slots); ++i) {
+        int v=edits.values[i];
+        int k=v>0 && v<=(i<4 ? 2048 : 262144) ? v-1 : Encode(b,i);
+        if (!k) continue;
+        if (i<4) result.keys[result.keyCount++]={uint8_t(k),bool(k&512),bool(k&256),bool(k&1024)};
+        else result.pads[result.padCount++]={uint16_t(k),bool(k&65536),bool(k&131072)};
     }
-    if (pad > 0 && pad < (1<<18)) {
-        b.padCount = 1;
-        b.pads[0] = {uint16_t(pad), bool(pad&65536), bool(pad&131072)};
-    }
+    b=result;
 }
 
 void Settings(LONG* data) {
@@ -97,7 +117,7 @@ void Settings(LONG* data) {
     if (save) SaveMinimapConfig();
 }
 
-void Poll() {
+void Poll(LONG area = NoneActive) {
     static ULONGLONG next = 0;
     static bool connected = false;
     const auto now = GetTickCount64();
@@ -109,7 +129,15 @@ void Poll() {
     HANDLE file = OpenFileMappingW(FILE_MAP_WRITE,FALSE,name);
     // Optional text snapshot for shortcuts outside Kiln's single default slot.
     constexpr size_t stride = 128;
-    auto data = file ? static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,1024+N*stride)) : nullptr;
+    auto data = file ? static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,(words+2*N*slots)*4)) : nullptr;
+    const bool extended = data && InterlockedCompareExchange(data+126,0,0)==1;
+    if (extended && !data[125]) {
+        for (size_t i=0;i<N;++i)
+            for (int j=0;j<int(slots);++j)
+                data[words+i*slots+j]=Encode(g_fileKeys.*actions[i],j);
+        InterlockedExchange(data+125,1);
+    }
+    if (!data && file) data=static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,1024+N*stride));
     if (data && !InterlockedCompareExchange(data+30,0,0)) {
         for (size_t i=0; i<N; ++i) {
             auto text = inp::BindingToText(g_fileKeys.*actions[i]);
@@ -120,20 +148,30 @@ void Poll() {
     if (!data && file) data = static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,1024));
     bool changed = false;
     if (data) {
+        Changes pending[N]{};
+        LONG seq=InterlockedCompareExchange(data+124,0,0);
         for (size_t i=0; i<N; ++i) {
             InterlockedExchange(data+64+i,Encode(g_fileKeys.*actions[i]));
-            const int k = InterlockedCompareExchange(data+128+i,0,0);
-            const int p = InterlockedCompareExchange(data+192+i,0,0);
-            changed |= overrides[i]!=k || pads[i]!=p;
-            overrides[i]=k;
-            pads[i]=p;
+            auto& row=pending[i].values;
+            if (extended && seq) {
+                for (size_t j=0;j<slots;++j)
+                    row[j]=InterlockedCompareExchange(data+words+(N+i)*slots+j,0,0);
+            } else {
+                row[0]=InterlockedCompareExchange(data+128+i,0,0);
+                int p=InterlockedCompareExchange(data+192+i,0,0);
+                row[4]=p>0 && p<262144 ? p+1 : p==-1 ? 1 : 0;
+            }
+        }
+        if (!(seq&1) && seq==InterlockedCompareExchange(data+124,0,0)) {
+            changed=memcmp(changes,pending,sizeof changes)!=0;
+            if (changed) memcpy(changes,pending,sizeof changes);
         }
         Settings(data);
+        InterlockedExchange(data+127,area);
         InterlockedExchange(data,LONG(N));
         UnmapViewOfFile(data);
     } else if (connected) {
-        std::fill_n(overrides,N,0);
-        std::fill_n(pads,N,0);
+        std::fill_n(changes,N,Changes{});
         changed = true;
     }
     if (file) CloseHandle(file);
@@ -149,5 +187,5 @@ void Poll() {
 
 void ApplyKilnBindings(MapKeys& keys) {
     using namespace kiln_controls;
-    for (size_t i=0; i<N; ++i) Bind(keys.*actions[i], overrides[i], pads[i]);
+    for (size_t i=0; i<N; ++i) Bind(keys.*actions[i], changes[i]);
 }

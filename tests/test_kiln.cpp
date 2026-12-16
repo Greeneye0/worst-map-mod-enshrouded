@@ -36,6 +36,12 @@ namespace hdworld {
 int main(){
     using namespace kiln_controls;
     static_assert(N==43);
+    assert(ActiveArea(false,true,false,false,true,true)==Play);
+    assert(ActiveArea(true,false,false,false,false,false)==Map);
+    assert(ActiveArea(true,false,false,false,true,false)==Filters);
+    assert(ActiveArea(true,false,false,false,true,true)==Presets);
+    assert(ActiveArea(true,false,true,true,true,true)==Find);
+    assert(ActiveArea(true,false,true,false,true,true)==NoneActive);
     for (auto& item:kMapKeySettings) g_fileKeys.*item.field=inp::MakeBinding(item.defaultText);
     ApplyMapKeys(g_fileKeys);
     const auto aiming=[](int k){return k==VK_SHIFT || k==VK_MBUTTON;};
@@ -52,7 +58,7 @@ int main(){
     auto d=(LONG*)MapViewOfFile(file,FILE_MAP_WRITE,0,0,1024+128*N);
     assert(d);
     Poll();
-    assert(d[21]==1);
+    assert(d[21]==1 && d[127]==NoneActive);
     d[54]=2; d[55]=10;
     Settings(d);
     assert(!d[54] && !d[55] && !hdworld::g_on && hdworld::shroud==90);
@@ -121,5 +127,31 @@ int main(){
     CloseHandle(file); UnmapViewOfFile(d);
     Sleep(1050); Poll();
     assert(g_keys.glow.keys[0].vk=='G' && g_keys.glow.padCount==1);
+    constexpr DWORD bytes=(words+2*N*slots)*4;
+    file=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,bytes,name);
+    d=(LONG*)MapViewOfFile(file,FILE_MAP_WRITE,0,0,bytes);
+    assert(d);
+    d[126]=1;
+    Sleep(1050); Poll();
+    assert(d[125]==1 && d[words+6*6+4]==0x81);
+    FILE* defaults=nullptr;
+    fopen_s(&defaults,"slots.txt","w");
+    assert(defaults);
+    for(size_t j=0;j<N*slots;++j) fprintf(defaults,"%ld\n",d[words+j]);
+    fclose(defaults);
+    auto zoom=d+words+(N+6)*slots;
+    d[124]=1;
+    zoom[0]=1; zoom[4]=1;
+    Sleep(1050); Poll();
+    assert(g_keys.miniZoomIn.keyCount==2);
+    d[124]=2;
+    Sleep(200); Poll();
+    assert(g_keys.miniZoomIn.keyCount==1 && g_keys.miniZoomIn.keys[0].vk==VK_ADD && !g_keys.miniZoomIn.padCount);
+    zoom[0]=0; zoom[1]='J'+1; zoom[4]=0x4041;
+    Sleep(200); Poll();
+    assert(g_keys.miniZoomIn.keyCount==2 && g_keys.miniZoomIn.keys[1].vk=='J' && g_keys.miniZoomIn.pads[0].buttons==0x4040);
+    CloseHandle(file); UnmapViewOfFile(d);
+    Sleep(200); Poll();
+    assert(g_keys.miniZoomIn.keys[1].vk==VK_ADD && g_keys.miniZoomIn.pads[0].buttons==0x81);
 }
 

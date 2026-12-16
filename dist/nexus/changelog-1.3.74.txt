@@ -1,0 +1,6 @@
+- Fixed a crash when opening the map after hot-reloading The Worst Map Mod.
+- Fixed Kiln shortcuts blocking Tab in the building materials menu and C for crouching during gameplay.
+- In Kiln dev.33.7 and newer, Keys lets you rebind Find shortcuts and click modifiers, and change or clear alternate keys and controller buttons independently.
+- Fixed controller shortcuts losing their left or right stick modifier in Kiln.
+- Scoped filter presets, dungeon floors and minimap zoom to the screens where they work.
+- Opening the map at an Ancient Spire summit now shows the world map even after using a dungeon view. Ctrl+D still switches maps.

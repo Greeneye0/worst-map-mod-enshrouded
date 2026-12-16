@@ -169,11 +169,120 @@ public sealed class MapControls : Mod
         Toggle(s=>s.Minimap.ShowScaleBar, (s,v)=>s.Minimap.ShowScaleBar=v),
         new(s=>(int)s.PreferredPlayerColor, (s,v)=>s.PreferredPlayerColor=(PlayerTint)v)
     };
-    // Kiln checks all rows globally. Keep contextual shortcuts in TWMM's [Keys].
+    // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is
         "FindFilters" or "FindExactMatch" or "FindNext" or "FindPrevious" or "FindClose" or
         "FindConfirm" or "FindUp" or "FindDown" or "FindPageUp" or "FindPageDown" or
         "ChestClick" or "HideRowClick" or "RegionOnlyClick" or "SavePresetClick";
+    // Keep one companion binary for pre-33.7 installations. Resolve the optional
+    // context API once. Native TWMM polls the assigned chords and owns hit testing.
+    internal sealed class ShortcutContexts {
+        readonly System.Reflection.MethodInfo? set = typeof(KeyBinding).GetMethod("SetContext");
+        readonly System.Reflection.MethodInfo? click = typeof(KeyBindings).GetMethod("RegisterClickModifier");
+        readonly object? screen, target;
+        readonly Action<string?>? setScreen, setTarget;
+        internal bool Supported => screen != null;
+        internal ShortcutContexts() {
+            if (set == null || click == null) return;
+            var type = set.GetParameters()[0].ParameterType;
+            var setter = type.GetProperty("Active")?.SetMethod;
+            if (setter == null) return;
+            screen = Activator.CreateInstance(type);
+            target = Activator.CreateInstance(type);
+            setScreen = setter.CreateDelegate<Action<string?>>(screen);
+            setTarget = setter.CreateDelegate<Action<string?>>(target);
+        }
+
+        internal static string? Scope(string id) => id switch {
+            "ChestClick" or "HideRowClick" => "pin",
+            "RegionOnlyClick" => "filter",
+            "SavePresetClick" => "preset",
+            "PanelToggle" or "HallRecenter" or "MapZoomIn" or "MapZoomOut" or
+            "FilterUndo" or "FilterRedo" or "FloorUp" or "FloorDown" or
+            "DungeonMapToggle" or "FindOnMap" or "CopyPosition" => "map",
+            "Glow" or "MinimapZoomIn" or "MinimapZoomOut" or "MinimapMouse" => "play",
+            _ when NativeOnly(id) => "find",
+            _ => null
+        };
+
+        // Optional dev.33.7 API. Keep the same action IDs for existing rebinds.
+        static readonly System.Reflection.MethodInfo? registerSlots = typeof(KeyBindings).GetMethod("RegisterSlots");
+        static readonly System.Reflection.PropertyInfo? assignments = typeof(KeyBinding).GetProperty("Assignments");
+        static readonly Type? slotType = assignments?.PropertyType.GetGenericArguments()[0];
+        static readonly System.Reflection.PropertyInfo? slotId = slotType?.GetProperty("Id"),
+            slotKey = slotType?.GetProperty("Key"), overridden = slotType?.GetProperty("IsOverridden");
+        internal static bool Slots => registerSlots != null && slotId != null && slotKey != null && overridden != null;
+        static readonly string[] names = { "keyboard", "keyboard.alt1", "keyboard.alt2", "keyboard.alt3", "controller", "controller.alt1" };
+
+        static Dictionary<string,string> Extras(int[] defaults) {
+            var extra = new Dictionary<string,string>();
+            for (int i=1;i<names.Length;i++) {
+                int value=defaults[i];
+                if (value==0) continue;
+                string text=i<4 ? DefaultKey(value) : DefaultPad(value);
+                if (KeyChord.TryParse(text,out var chord) && (i<4 ? Keyboard(chord)-1 : Pad(chord))==value)
+                    extra.Add(names[i],text);
+            }
+            return extra;
+        }
+
+        internal static void ReadSlots(KeyBinding? row, int[] output, int offset) {
+            Array.Clear(output,offset,6);
+            if (row==null) return;
+            foreach (var slot in (System.Collections.IEnumerable)assignments!.GetValue(row)!) {
+                if (!(bool)overridden!.GetValue(slot)!) continue;
+                int i=Array.IndexOf(names,(string)slotId!.GetValue(slot)!);
+                if (i<0) continue;
+                var chord=(KeyChord)slotKey!.GetValue(slot)!;
+                output[offset+i]=i<4 ? Keyboard(chord) : Pad(chord)+1;
+            }
+        }
+
+        internal KeyBinding? Register(string id, string key, string label, int[]? defaults=null) {
+            if (!Supported && NativeOnly(id)) return null;
+            var scope = Scope(id);
+            bool modifier = scope is "pin" or "filter" or "preset";
+            // Keep a custom native chord if the modifier picker cannot represent it.
+            if (modifier && key is not ("Ctrl" or "Shift" or "Alt" or "None")) return null;
+            var binding = modifier
+                ? (KeyBinding)click!.Invoke(null, new object[]{ "worstmap."+id, key, label, "The Worst Map Mod" })!
+                : defaults!=null && Slots
+                ? (KeyBinding)registerSlots!.Invoke(null,new object?[]{"worstmap."+id,key,Extras(defaults),null,label,"The Worst Map Mod"})!
+                : KeyBindings.Register("worstmap."+id, key, null, label, "The Worst Map Mod");
+            // Never swallow a game key, even between two bridge updates or after
+            // a native disconnect. There is no Kiln press callback to deliver.
+            binding.Consume = false;
+            if (Supported && scope != null)
+                set!.Invoke(binding, new object?[]{ modifier ? target : screen, scope });
+            return binding;
+        }
+
+        // Area values match kiln_controls.inl. Unknown/legacy defaults to inactive.
+        internal void Update(int area, List<KeyBinding?> rows) {
+            bool dungeon=(area&8)!=0, hidden=(area&16)!=0;
+            area &= 7;
+            string? active = area switch { 2 => "play", 3 or 5 or 6 => "map", 4 => "find", _ => null };
+            if (Supported) {
+                setScreen!(active);
+                setTarget!(area switch { 2 or 3 => "pin", 5 => "filter", 6 => "preset", _ => null });
+            }
+            for (int i=0; i<rows.Count; ++i) {
+                if (rows[i] is not KeyBinding row) continue;
+                string id=Actions[i];
+                bool enabled=id switch {
+                    "FloorUp" or "FloorDown" => dungeon && active=="map",
+                    "MinimapZoomIn" or "MinimapZoomOut" => !hidden && active=="play",
+                    "ToggleMinimap" or "AimPing" => active is "play" or "map",
+                    _ when id.StartsWith("Preset",StringComparison.Ordinal) || id.StartsWith("SavePreset",StringComparison.Ordinal)
+                        => active is "play" or "map",
+                    _ => true
+                };
+                if (!Supported && Scope(id) is string scope) enabled &= scope==active;
+                if (row.Enabled!=enabled) row.Enabled=enabled;
+            }
+        }
+    }
+    readonly ShortcutContexts contexts = new();
     readonly List<KeyBinding?> keys = new();
     readonly int[] last = new int[Fields.Length];
     MemoryMappedFile? file;
@@ -248,8 +357,9 @@ public sealed class MapControls : Mod
     {
         config = Config.Register<MapSettings>(ConfigKind.Client);
         for (int i=0; i<Fields.Length; ++i) last[i] = Fields[i].Read(config.Value);
-        file = MemoryMappedFile.CreateNew(@"Local\WorstMap.Controls.1." + Environment.ProcessId,1024+Actions.Length*ShortcutBytes);
+        file = MemoryMappedFile.CreateNew(@"Local\WorstMap.Controls.1." + Environment.ProcessId,SlotStart+2*slotValues.Length*4);
         view = file.CreateViewAccessor();
+        view.Write(126*4,1);
         lastHD = config.Value.WorldMap.ShowHDMap;
         lastShroud = config.Value.WorldMap.MapShroudPercent;
         // Never replay a navigation action saved before shutdown.
@@ -276,6 +386,14 @@ public sealed class MapControls : Mod
         return 1 + ((mod == 0 ? (int)c.VirtualKey : 0) | (((int)c.Mods | mod) << 8));
     }
 
+    static readonly string[] padNames = { "Up","Down","Left","Right","Menu","View","LS","RS","LB","RB","","","A","B","X","Y","LT","RT" };
+    internal static string DefaultPad(int bits) {
+        var parts=new List<string>();
+        foreach (int i in new[]{16,17,8,9,6,7,4,5,12,13,14,15,0,1,2,3})
+            if ((bits & (1<<i))!=0) parts.Add(padNames[i]);
+        return parts.Count==0 ? "None" : "Pad:"+string.Join("+",parts);
+    }
+
     internal static int Pad(KeyChord c)
     {
         if (!c.IsPad) return 0;
@@ -284,6 +402,9 @@ public sealed class MapControls : Mod
         if ((c.Mods & KeyMods.PadRB)!=0) bits |= 0x200;
         if ((c.Mods & KeyMods.PadLT)!=0) bits |= 0x10000;
         if ((c.Mods & KeyMods.PadRT)!=0) bits |= 0x20000;
+        // PadLS and PadRS were added after the minimum supported SDK.
+        if (((int)c.Mods & 128)!=0) bits |= 0x40;
+        if (((int)c.Mods & 256)!=0) bits |= 0x80;
         return bits;
     }
 
@@ -305,7 +426,21 @@ public sealed class MapControls : Mod
         "FloorUp" => "Show the dungeon floor above",
         "FloorDown" => "Show the dungeon floor below",
         "DungeonMapToggle" => "Switch dungeon and world maps",
-        "HallRecenter" => "Recenter the dungeon map",
+        "HallRecenter" => "Recenter the map",
+        "FindFilters" => "Toggle filters in Find",
+        "FindExactMatch" => "Toggle exact match in Find",
+        "FindNext" => "Next result in Find",
+        "FindPrevious" => "Previous result in Find",
+        "FindClose" => "Close Find",
+        "FindConfirm" => "Confirm selection in Find",
+        "FindUp" => "Move up in Find",
+        "FindDown" => "Move down in Find",
+        "FindPageUp" => "Page up in Find",
+        "FindPageDown" => "Page down in Find",
+        "ChestClick" => "Mark or unmark a pin (click)",
+        "HideRowClick" => "Hide a pin category (click)",
+        "RegionOnlyClick" => "Isolate a filter (click)",
+        "SavePresetClick" => "Save a filter preset (click)",
         "MinimapMouse" => "Hold to use the minimap cursor",
         "AimPing" => "Ping the map or hold to aim in play",
         "CopyPosition" => "Copy map coordinates at cursor",
@@ -315,6 +450,9 @@ public sealed class MapControls : Mod
     };
 
     const int ShortcutBytes = 128;
+    static readonly int SlotStart=1024+Actions.Length*ShortcutBytes;
+    readonly int[] slotValues=new int[Actions.Length*6];
+    int sequence;
 
     internal static string WithDefaults(string action, string snapshot)
     {
@@ -355,20 +493,30 @@ public sealed class MapControls : Mod
             config.Value.MapEnabled = request == 2;
             save = true;
         }
+        bool extended = count==Actions.Length && ShortcutContexts.Slots && view.ReadInt32(125*4)==1;
         while (keys.Count < count) {
             int i = keys.Count;
-            if (NativeOnly(Actions[i])) { keys.Add(null); continue; }
             string label = Label(Actions[i]);
-            if (view.ReadInt32(30*4) == 1) {
+            int[]? defaults=null;
+            if (extended) {
+                defaults=new int[6];
+                view.ReadArray(SlotStart+i*24,defaults,0,6);
+            } else if (view.ReadInt32(30*4) == 1) {
                 var bytes = new byte[ShortcutBytes];
                 view.ReadArray(1024+i*ShortcutBytes,bytes,0,bytes.Length);
                 label = WithDefaults(Actions[i],System.Text.Encoding.UTF8.GetString(bytes).TrimEnd('\0'));
             }
-            var binding = KeyBindings.Register("worstmap."+Actions[i], DefaultKey(view.ReadInt32(256+i*4)),
-                null, label, "The Worst Map Mod");
-            keys.Add(binding);
+            keys.Add(contexts.Register(Actions[i], DefaultKey(view.ReadInt32(256+i*4)), label, defaults));
         }
-        for (int i=0; i<keys.Count; ++i) {
+        contexts.Update(view.ReadInt32(127*4), keys);
+        if (extended) {
+            for (int i=0;i<keys.Count;++i) ShortcutContexts.ReadSlots(keys[i],slotValues,i*6);
+            view.Write(124*4,++sequence);
+            System.Threading.Thread.MemoryBarrier();
+            view.WriteArray(SlotStart+slotValues.Length*4,slotValues,0,slotValues.Length);
+            System.Threading.Thread.MemoryBarrier();
+            view.Write(124*4,++sequence);
+        } else for (int i=0; i<keys.Count; ++i) {
             var (keyboard,pad) = keys[i] is KeyBinding key
                 ? (Keyboard(key.KeyboardKey),Pad(key.PadKey))
                 : (0,0);
