@@ -44,6 +44,7 @@ enum class Str : int {
     HiddenBadge, ShowChestsHint, MixedBadge,
     MinimapDistances, DistanceSize, DistanceTextOpacity, DistanceBackground,
     WorldScaleBar, MiniScaleBar, PlayerColor, AutoColor,
+    BasePhoto, UpdatePhoto,
     Count
 };
 

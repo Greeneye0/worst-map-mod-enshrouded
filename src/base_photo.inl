@@ -390,6 +390,23 @@ void Tick(uint8_t* client) {
     const bool mapOpen = Covered(client);
     if (!mapOpen) g_mapOpenTick = 0;
     else if (!g_mapOpenTick) g_mapOpenTick = now;
+    // Settings > World Map > Base Photo [Update]: what the button can do here, and its press (once, whatever the last
+    // photo's age; the light is made noon as ever, and a washed-out shot is still not kept)
+    {
+        int state = 0;
+        if (g_step != Step::Idle || g_working.load()) state = 2;
+        else if (g_settingsOpen && mapOpen && client[0x1cd8] == 5 && !g_noCamera && !live_view::g_on && hdworld::g_on.load() &&
+                 hdworld::Load() && hdworld::hdpatch::HaveWorld()) {
+            float sx = 0, sz = 0;
+            BuildZoneBox box{};
+            if (GetHudPlayerWorldPos(client, sx, sz) && PlayerZone(client, sx, sz, box)) state = 1;
+        }
+        g_basePhotoState = state;
+        if (g_basePhotoAsk.exchange(0) && state == 1) {
+            g_force = 1;
+            if (g_log) g_log("Base photo: asked for from Settings");
+        }
+    }
     if (g_step != Step::Idle) {
         if (!mapOpen || !live_view::g_on) { // the map was closed: the game's own camera back at once, no photo
             Restore();

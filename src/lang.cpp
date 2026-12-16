@@ -894,6 +894,13 @@ const Row kTable[] = {
     {"Minimap scale", "Minikartenmaßstab", "Échelle de la mini-carte", "Scala minimappa", "Escala del minimapa", "Escala do minimapa", "Skala minimapy", "Масштаб мини-карты", "Масштаб мінікарти", "Mini harita ölçeği", "ミニマップの縮尺", "미니맵 축척", "小地图比例尺", "小地圖比例尺", "มาตราส่วนแผนที่ย่อ"},
     {"Preferred player color", "Bevorzugte Spielerfarbe", "Couleur préférée du joueur", "Colore preferito del giocatore", "Color preferido del jugador", "Cor preferida do jogador", "Preferowany kolor gracza", "Предпочитаемый цвет игрока", "Бажаний колір гравця", "Tercih edilen oyuncu rengi", "希望するプレイヤーの色", "선호 플레이어 색상", "首选玩家颜色", "偏好的玩家顏色", "สีผู้เล่นที่ต้องการ"},
     {"Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Auto", "Авто", "Авто", "Oto", "自動", "자동", "自动", "自動", "อัตโนมัติ"},
+    // BasePhoto: Settings > World Map, under HD Map: the top-down photo of the base the player stands in, on the HD
+    // map; its [UpdatePhoto] button takes it again now (Reaper8U, 2026-12-16)
+    {"Base Photo", "Basisfoto", "Photo de la base", "Foto della base", "Foto de la base", "Foto da base", "Zdjęcie bazy",
+     "Фото базы", "Фото бази", "Üs fotoğrafı", "拠点の写真", "기지 사진", "基地照片", "基地照片", "ภาพถ่ายฐาน"},
+    // UpdatePhoto: the button on the Base Photo row
+    {"Update", "Erneuern", "Actualiser", "Aggiorna", "Actualizar", "Atualizar", "Odśwież", "Обновить", "Оновити", "Yenile",
+     "更新", "갱신", "更新", "更新", "อัปเดต"},
 };
 // clang-format on
 

@@ -488,6 +488,9 @@ int g_clockFormat = -1;                 // -1 by language, 0 12-hour (1:00 PM), 
 int g_customMarkerScaleIdx = 2;         // Default 1.0x
 PinRevealMode g_pinRevealMode = PinRevealMode::RevealAll;
 bool g_settingsOpen = false, g_hdTipOpen = false;
+// Settings > World Map > Base Photo [Update] (base_photo.inl sets the state while Settings is open on the World Map):
+// 0 no photo can be taken here (not in a base, HD Map off), 1 ready, 2 one is being taken; Ask: the button was pressed
+std::atomic<int> g_basePhotoState{0}, g_basePhotoAsk{0};
 // Esc on the World Map with Settings open: the card closes (in the next map frame), the map stays
 volatile bool g_escClosesSettings = false, g_escHeldAfterSettings = false, g_escUpSeen = false;
 // A dungeon map opened from its pin's menu ("Dungeon Map"): Esc goes back to the overworld map there, not out of the map
@@ -10658,7 +10661,7 @@ float SettingsSegWidth() {
     float w1 = std::max({TextWidth(T(Str::Hide)), TextWidth(T(Str::GreyedOut)), TextWidth(T(Str::Show))}) + 36.0f;
     float w2 = std::max({TextWidth(T(Str::BorderOrnate)), TextWidth(T(Str::BorderThin)), TextWidth(T(Str::NorthUp)),
                          TextWidth(T(Str::HeadingUp)), TextWidth(T(Str::ArrowCharacter)), TextWidth(T(Str::ArrowCamera))}) + 36.0f;
-    float w3 = TextWidth(T(Str::RemoveAllLocks)) + 36.0f;
+    float w3 = std::max(TextWidth(T(Str::RemoveAllLocks)), TextWidth(T(Str::UpdatePhoto))) + 36.0f;
     return std::max(118.0f, std::max({w0, w1, w2, w3}));
 }
 
@@ -10697,6 +10700,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::DottedBorders)) + 14.0f, // the same
         TextWidth(T(Str::HdMap)),
         TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
+        TextWidth(T(Str::BasePhoto)) + 14.0f, // the same
         TextWidth(T(Str::WorldScaleBar)),
         TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
@@ -11464,6 +11468,36 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         if (dimCtx) g_popUiOpacity(dimCtx);
         ry += kRowH;
     }
+
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+    // Row A3g: Base Photo [Update], under HD Map, with the add-on installed: the photo of the base you stand in, taken
+    // again now (on its own only every 10 minutes, and only when the map is opened there; Reaper8U, 2026-12-16). Dimmed
+    // where none can be taken: outside a base, HD Map off, or Settings opened from the minimap (nothing covers the world)
+    if (hdworld::Load() && SetRowShown(secOpen, T(Str::BasePhoto))) {
+        const int state = hdworld::g_on.load() ? g_basePhotoState.load() : 0;
+        const bool usable = state == 1;
+        const float segH = 22.0f, btnX = ctrlRight - segW, by = ry + (kRowH - segH) * 0.5f;
+        void* dimCtx = nullptr;
+        if (!state && g_pushUiOpacity && g_popUiOpacity && g_uiCtx) {
+            auto* uiGlobal = static_cast<uint8_t*>(g_uiCtx());
+            dimCtx = uiGlobal ? *reinterpret_cast<void**>(uiGlobal + 0x18) : nullptr;
+            if (dimCtx) g_pushUiOpacity(dimCtx, 0.42f);
+        }
+        DrawLabelAbs(sx + 26.0f, ry, btnX - (sx + 26.0f) - 10.0f, kRowH, T(Str::BasePhoto), state ? 0xffd6e6eeu : kOffText,
+                     0.96f, TextAlignH::Left, TextAlignV::Center);
+        const bool hov = usable && isHov(btnX, by, segW, segH);
+        if (state) DrawKeyButtonAbs(widgetRaw, btnX, by, segW, segH, hov, state == 2);
+        DrawLabelAbs(btnX, by, segW, segH, state == 2 ? "..." : T(Str::UpdatePhoto),
+                     state == 2 ? kActiveText : usable ? (hov ? kText : kTextMuted) : kOffText, 0.9f, TextAlignH::Center,
+                     TextAlignV::Center);
+        if (clicked && hov) {
+            g_basePhotoAsk = 1;
+            changed = true;
+        }
+        if (dimCtx) g_popUiOpacity(dimCtx);
+        ry += kRowH;
+    }
+#endif
 
     // Section: the minimap
     sectionBar(1, Str::SecMinimap);
@@ -20648,15 +20682,26 @@ bool HookCamera() {
     auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
     if (!h || !h->redirectCall || !exe) return false;
     uint8_t* call = exe + 0x2baa12;      // (2026-12-09 build; 0x2b7a32 in the 11-04 one)
-    uint8_t* transform = exe + 0xeb9e20; // (0xe98ea0 in the 11-04 build)
+    // The transform is where that call goes, not a fixed place: the 2026-12-15 game update moved it (0xeb9e20 ->
+    // 0xeb9ef0) and left the call where it was, so the check below failed and no base photo was taken (Reaper8U:
+    // "outdated since yesterday", 2026-12-16). (0xe98ea0 in the 11-04 build)
+    uint8_t* transform = nullptr;
     // (the call after cvtpd2ps xmm8, xmm0; the distance and shoulder reads in its callee)
     static const uint8_t kSite[] = {0x66, 0x44, 0x0f, 0x5a, 0xc0, 0xe8};
     static const uint8_t kDistanceRead[] = {0xf3, 0x0f, 0x10, 0xa3, 0xa4, 0x14, 0x00, 0x00};
     static const uint8_t kShoulderRead[] = {0xf2, 0x0f, 0x10, 0xa3, 0x8c, 0x14, 0x00, 0x00};
     bool ok = false;
     __try {
-        ok = std::memcmp(call - 5, kSite, sizeof(kSite)) == 0 && std::memcmp(transform + 0x211, kDistanceRead, sizeof(kDistanceRead)) == 0 &&
-             std::memcmp(transform + 0x16d, kShoulderRead, sizeof(kShoulderRead)) == 0;
+        int32_t rel = 0;
+        if (std::memcmp(call - 5, kSite, sizeof(kSite)) == 0) std::memcpy(&rel, call + 1, sizeof(rel)), transform = call + 5 + rel;
+        const bool site = transform != nullptr;
+        auto isTransform = [&](uint8_t* t) {
+            return std::memcmp(t + 0x211, kDistanceRead, sizeof(kDistanceRead)) == 0 && std::memcmp(t + 0x16d, kShoulderRead, sizeof(kShoulderRead)) == 0;
+        };
+        // (after a hot reload the call may already go to an earlier generation's stub: the places it has been then)
+        uint8_t* const tries[] = {transform, exe + 0xeb9ef0, exe + 0xeb9e20};
+        for (uint8_t* t : tries)
+            if (site && t && !ok && isTransform(t)) ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         ok = false;
     }
@@ -25711,6 +25756,11 @@ bool CaptureOp(const char* value) {
     else if (std::strncmp(value, "basephoto testclose ", 20) == 0) base_photo::g_testClose = std::atoi(value + 20);
     else if (std::strncmp(value, "basephoto noon ", 15) == 0) base_photo::g_noon = std::atoi(value + 15); // dev: noon on this client for the shot
     else if (std::strncmp(value, "basephoto sweep ", 16) == 0) base_photo::g_sweep = std::atoi(value + 16); // dev: photos of removed bases taken off
+    else if (std::strcmp(value, "basephoto ask") == 0) g_basePhotoAsk = 1; // dev: as the Settings row's [Update] button
+    else if (std::strcmp(value, "basephoto row") == 0) { // dev: Settings with the World Map section open (the row is in it)
+        for (bool& c : g_settingsSecClosed) c = true;
+        g_settingsSecClosed[0] = false;
+    }
     else if (std::strcmp(value, "basephoto now") == 0) base_photo::g_force = 1; // dev: one now, whatever the hour (the map must be open, the player in a base)
     else if (std::strcmp(value, "grab probe") == 0) vein_surface::grab::g_ask = 1; // dev: what the copy-back depends on, to the log (reads only)
     else if (std::strncmp(value, "grab ", 5) == 0) { // dev: "grab <w> <h>": the middle of the scene colour copied back once (hd_grab.inl)
