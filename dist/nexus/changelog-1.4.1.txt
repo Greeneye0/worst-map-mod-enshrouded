@@ -1,0 +1,5 @@
+- Unmarking an automatically completed place such as the Blacksmith Ancient Vault now clears its check on both maps.
+- Completed place visibility settings now work independently on the world map and minimap.
+- Marking or unmarking equipment or cosmetics linked to a chest no longer changes the chest's loot status.
+- Dungeon Spoils now appear on the minimap even when the Gold Chest filter is off.
+- Undo and redo restore the original marker and its reset timer, even if marking it hid the pin or another marker overlaps it.

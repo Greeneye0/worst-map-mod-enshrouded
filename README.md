@@ -4,11 +4,11 @@ Find resources and places with searchable world map markers and a customizable m
 
 ## One ZIP for standalone and Kiln
 
-Download **The-Worst-Map-Mod-1.3.75.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+Download **The-Worst-Map-Mod-1.4.3.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
 
 **Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. On Linux or Steam Deck, follow `LINUX.txt`.
 
-**Kiln** — Close the game. In your Kiln profile, choose **Add Mod** and select the unopened ZIP. Keep the Greeneye entry enabled to run the mod. Enable **The Worst Map Mod - Optional Kiln Settings** to use Kiln’s controls, or turn off just that entry for the original controls. Kiln includes the Greeneye runtime by default. If you disabled it, include it again in the runtime installer. Launch through Kiln and enter a world before checking or changing settings. The main menu may show defaults until the first sync.
+**Kiln** — Close the game. In your Kiln profile, choose **Add Mod** and select the unopened ZIP. Keep the Greeneye entry enabled to run the mod. Enable **The Worst Map Mod Settings** to use Kiln’s controls, or turn off just that entry for the original controls. Kiln includes the Greeneye runtime by default. If you disabled it, include it again in the runtime installer. Launch through Kiln and enter a world before checking or changing settings. The main menu may show defaults until the first sync.
 
 ### Switching from standalone to Kiln
 
@@ -30,13 +30,29 @@ Download **The-Worst-Map-Mod-1.3.75.zip** from [Releases](https://github.com/Gre
 
 ![Minimap](dist/nexus/images/06-minimap-setup.jpg)
 
-- **Every marker on the world map**: spires, altars, sanctums, vaults, lairs, towns, camps, mines, caves, garrisons, quests, lore rumors, graves, and all 448 gold and 1032 silver chests.
+- **Every marker on the world map**: spires, altars, sanctums, vaults, lairs, towns, camps, mines, caves, garrisons, quests, lore rumors, graves, and all 449 gold and 1031 silver chests.
 - **Mining, Materials, Plants, Bait and Trees**: every ore deposit (21 kinds), material, plant patch and bait spot, read from the game's own world files, on the world map, the minimap and in Find; every forest drawn as a shape in its tree type's colour.
 - **Map Key & Filters panel** drawn with the game's own UI pieces: icon, count and ON/OFF per marker type, whole categories, custom pin filters, completed quests, SHOW ALL / HIDE ALL. It scrolls; Tab folds it away.
 - **Two more zoom steps out** on the world map.
 - **Find on the map** (Shift+F): type a name or a kind of place and the map moves to show the matches.
 - **Settings** (the cog): fog modes (EXPLORED, HYBRID, REVEAL ALL), pin modes (pins only where you've been, grayed in unexplored land, or all), custom marker size and minimap options (a thin border, and hiding the info bar under it).
-- **Looted chests**: opening a chest marks it (hidden or grayed with a check mark); chests come back after 30 minutes of play outside build zones. Saved per world, and shared with other players who have the mod.
+- TRACKING & COMPLETION. Choose Hide, Grayed Out or Show for each category.
+  Show keeps the usual pin color. Fog, region and Map Key filters still apply.
+  Completed places have separate world map and minimap options. Chest visibility
+  on the minimap and in Glow is independent of world and dungeon map visibility.
+  Glow skips looted chests and defeated bosses.
+- RESPAWN TRACKING. Use - and + to adjust the estimated minutes away for
+  chests and clams, bosses and Fell Summoning Stones. Click the value to restore
+  30 minutes. At zero (Permanent), the completion mode applies indefinitely.
+  Keep check controls the tick after reset. Turning it off preserves your history.
+  These settings affect the map only. They do not change game spawns.
+  The optional Kiln companion mirrors these under Tracking and Respawn.
+- Map Key counts show how many locations you still need to complete out of the
+  total, including locations hidden by filters. Hover the row for a breakdown.
+  Hover marked pins for timing. A reset can restore color without changing counts.
+- Fell Summoning Stones count when the summoned enemy is defeated. Their timer
+  estimates a marker reset. It cannot tell if you have the materials to summon.
+- Hourglass Capsule under Shroud & Vaults shows eight known sites plus intact capsules the game has loaded within 75 m horizontally. Nearby detections disappear when you leave range. A site marker does not guarantee a refill is still there.
 - **HUD minimap** with the World Map's terrain, a compass, the time of day or the weather, other players as colored arrows, and up/down arrows on nearby chests above or below you: hold Shift + Alt to drag it, resize it from the bottom-right corner and zoom with the wheel. `[` and `]` zoom any time.
 - **All 15 game languages**: the mod's text follows the game's language (or `Language=` in `minimap_config.ini`). Translations are my own; corrections welcome.
 - Client only. Works in single player, hosted games and on any server, with nothing installed on the server.

@@ -14,6 +14,8 @@ if ($LASTEXITCODE) { throw "Kiln controls compile failed" }
 $manifest = Get-Content "$PSScriptRoot/kiln.mod.json" -Raw | ConvertFrom-Json
 $manifest | Add-Member -NotePropertyName version -NotePropertyValue $version
 $manifest | ConvertTo-Json | Set-Content "$out/kiln.mod.json" -Encoding ascii
+if (Test-Path "$out/previews") { Remove-Item "$out/previews" -Recurse }
+Copy-Item "$PSScriptRoot/previews" -Destination $out -Recurse
 # Package the Nexus preview unchanged in aspect ratio inside Kiln's square slot.
 Add-Type -AssemblyName System.Drawing
 $preview = [System.Drawing.Image]::FromFile("$root/dist/nexus/images/00-preview-16x9.jpg")
@@ -29,5 +31,7 @@ try {
     $icon.Dispose()
     $preview.Dispose()
 }
-Compress-Archive -LiteralPath "$out/mod-icon.png", "$out/kiln.mod.json","$out/WorstMapControls.dll" -DestinationPath "$root/dist/Worst-Map-Kiln-Controls-$version.zip" -Force
+# Windows PowerShell writes folder entries with backslashes, so zip with Python.
+python -c "import sys,pathlib as p,zipfile as z; r=p.Path(sys.argv[1]); o=z.ZipFile(sys.argv[2],'w',z.ZIP_DEFLATED); [o.write(f,f.relative_to(r).as_posix()) for f in [r/'mod-icon.png',r/'kiln.mod.json',r/'WorstMapControls.dll',*sorted((r/'previews').glob('*.png'))]]; o.close()" $out "$root/dist/Worst-Map-Kiln-Controls-$version.zip"
+if ($LASTEXITCODE) { throw "Controls ZIP failed" }
 

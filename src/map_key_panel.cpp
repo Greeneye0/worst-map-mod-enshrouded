@@ -55,6 +55,10 @@
 #include "ping_aim.h"
 #include "filter_notice.h"
 #include "chest_spawns.h"
+#include "chest_save_ids.h"
+#include "summon_tracker.h"
+#include "tracking.h"
+#include "find_copies.h"
 #include "chest_cursor.h"
 #include "chest_halls.h"
 #include "chest_loot_ids.h"
@@ -236,12 +240,15 @@ namespace boss_live { void Update(uint8_t* client); } // knowledge.inl
 void NoteVisitedPlaces(uint8_t* client);
 bool PlaceVisited(int32_t x, int32_t z);
 bool PlaceMarkedDone(int32_t x, int32_t z);              // knowledge.inl
-bool TogglePlaceDone(int32_t x, int32_t z, bool& nowDone); // knowledge.inl
+bool TogglePlaceDone(int32_t x, int32_t z, bool nativeDone, bool& nowDone); // knowledge.inl
 std::string BossTimersText();
 void LoadBossTimers(const char* text);
 extern std::unordered_map<uint16_t, double> g_bossDead;
 struct BuildZoneBox;
-void AdvanceBossTimers(double dtSec, double respawnSec, const BuildZoneBox* zones, size_t numZones, bool allAway);
+void AdvanceBossTimers(double dtSec, const BuildZoneBox* zones, size_t numZones, bool allAway);
+void UpdateSummons(uint8_t* client);
+void ResetSummons();
+bool ToggleSummon(float wx, float wz, float radius);
 bool ToggleManualBossNear(float wx, float wz, float maxRadiusMeters, float shiftMeters);
 bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shiftMeters);
 bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMeters, float chestRadiusMeters);
@@ -254,14 +261,19 @@ bool SanctumVisitedNear(float x, float z); // knowledge.inl
 
 // A place marked done by hand (Ctrl + click a town, a camp, a sanctum...): a check mark like a completed place, and
 // like one it follows Completed Places (Show / Hide)
-extern bool g_hideCompletedPlaces;
+bool HidePlaces() { return tracking::value[tracking::WorldPlaces]==tracking::Hide; }
 uint32_t NormalizeFilterTypeHash(uint32_t rawHash);
 constexpr uint32_t kElixirWellRowHash = 0xffe5e444u; // Elixir Well / Root: the game checks them off itself
+bool PlaceUnmarked(int32_t x, int32_t z);
+bool SuppressNativeCompletion(const uint8_t* m, uint32_t origHash);
+bool NativePlaceDone(const uint8_t* m, uint32_t origHash) {
+    return m[0x34] == 3 && !SuppressNativeCompletion(m, origHash);
+}
 bool IsHandDoneMarker(const uint8_t* m, uint32_t origHash) {
     return origHash != 0xafce0c5fu && m[0x34] != 3 && NormalizeFilterTypeHash(origHash) != kElixirWellRowHash &&
            PlaceMarkedDone(*reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24));
 }
-bool HandDoneHidden(const uint8_t* m, uint32_t origHash) { return g_hideCompletedPlaces && IsHandDoneMarker(m, origHash); }
+bool HandDoneHidden(const uint8_t* m, uint32_t origHash) { return HidePlaces() && IsHandDoneMarker(m, origHash); }
 
 bool IsSanctumType(uint32_t hash) { return hash == 0x7b4c9e16u || hash == 0x6df85109u; }
 // A Flame or Night Sanctum marker this character has been to: shown with a check mark like a completed place.
@@ -276,6 +288,10 @@ extern bool g_knowledgeValid;
 extern uint32_t g_knowledgeReplicated;
 extern uint64_t g_knowledgeSlotKeys;
 
+// Only add random capsules while the intact model is present in the loaded scene.
+struct CapsuleSpot { float x, y, z; };
+std::vector<CapsuleSpot> g_liveCapsules;
+bool RefreshCapsules(uint8_t* client);
 int OreDepositCount(size_t ore) {
     static int counts[kOreCount]{};
     static bool built = false;
@@ -399,7 +415,7 @@ constexpr int kMarkerScaleCount = static_cast<int>(sizeof(kMarkerScaleLevels) / 
 
 bool g_goldChestEnabled = true;
 bool g_silverChestEnabled = true;
-bool g_woodChestEnabled = false; // off at first: 1562 more icons on a map that had none
+bool g_woodChestEnabled = false; // off at first: 1561 more icons on a map that had none
 bool g_spoilsEnabled = true;      // the Hollow Halls' end-room chests (Dungeon Spoils)
 
 // A kChestSpawns index: gold chests, then silver, then wooden (kWoodChestFirst on), then the Hollow Halls' end-room
@@ -470,7 +486,7 @@ float g_overlayRootRect[4]{}; // the Map Key overlay's screen rect, last frame
 bool g_minimapInfoBar = true;     // the tray under the minimap (time, weather, zoom); off puts the cog on the map
 bool g_minimapVisible = true;
 bool g_minimapClockWeatherMode = false; // false = Sun/Moon, true = Weather Status
-int g_lootedChestMode = 0;              // 0 = Hide, 1 = Greyed Out
+int& g_lootedChestMode = tracking::value[tracking::Chests];
 bool g_chestsOffDungeonMap = false;   // Settings > Chests on Dungeon Maps: Hide (ChestsOffDungeonMap=1)
 bool g_chestsOffWorldMap = false;       // Settings > Chests on World Map: Hide (minimap and G G only; ChestsOffWorldMap=1)
 // Find's pick of a chest or creature a setting keeps off this map (Chests on World Map / Chests on Dungeon Maps: Hide,
@@ -483,7 +499,7 @@ bool FindPickedChest(size_t c) {
 bool FindPickedDeposit(size_t d) {
     return std::binary_search(g_findPickedDeposits.begin(), g_findPickedDeposits.end(), static_cast<uint32_t>(d));
 }
-bool g_hideCompletedPlaces = false;     // places the game shows with a check mark (cleared roots, used obelisks)
+// Completed places now use a per-map mode.     // places the game shows with a check mark (cleared roots, used obelisks)
 int g_clockFormat = -1;                 // -1 by language, 0 12-hour (1:00 PM), 1 24-hour (13:00)
 int g_customMarkerScaleIdx = 2;         // Default 1.0x
 PinRevealMode g_pinRevealMode = PinRevealMode::RevealAll;
@@ -589,8 +605,9 @@ float g_devNear[2] = {-1.0f, -1.0f}; // dev: the map op near
 extern float g_devNearPlate[2];
 #endif
 float g_bridgeCenterX = -1.0f, g_bridgeCenterZ = -1.0f; // the bridge's centerat: the World Map centred there next frame
-float g_chestRespawnMinutes = 30.0f;
-bool g_chestsStayLooted = false; // [Chests] RespawnMinutes=0: a looted chest stays marked looted, refilled or not
+int& g_chestRespawnMinutes = tracking::value[tracking::ChestMinutes];
+bool KeepLooted() { return g_chestRespawnMinutes==0; }
+
 float g_chestResetRadiusMeters = 0.0f; // [Chests] ResetRadius: a player this close also holds the respawn timer
 
 // The game's own respawn rule (server loop FUN_140a1ebb0): the world is cut into 256 m square scene chunks. One stays
@@ -1280,6 +1297,7 @@ constexpr MarkerRowSpec kCategory2Rows[] = {
     {0x41a86870u, 0u, 2, "Hidden Tomb", umm_lang::Str::HiddenTomb},
     // Return Beacons: a resource row (ore_deposits.h), drawn by the mod like the deposits; text from OreName
     {kOreTypeHashBase + static_cast<uint32_t>(kBeaconsFirst), 0u, 2, kOreLabels[kBeaconsFirst], umm_lang::Str::CatShroud},
+    {kOreTypeHashBase + static_cast<uint32_t>(kCapsulesFirst), 0u, 2, kOreLabels[kCapsulesFirst], umm_lang::Str::CatShroud},
 };
 static_assert(kBeaconsCount == 1, "one Return Beacon row");
 
@@ -1372,7 +1390,7 @@ static_assert(kLoreCount == 1 && kBossesCount == 1, "one Lore Note row, one Boss
 static_assert(kUniqueCount == 3, "Unique Weapons, Unique Equipment and Collectibles rows");
 static_assert(kSummonsCount == 1, "one Fell Summoning Stone row");
 static_assert(kCosmeticCount == 1, "one Cosmetics row");
-static_assert(kMiningCount + kMaterialsCount + kPlantsCount + kBaitCount + kTreesCount + kBeaconsCount + kWaterCount +
+static_assert(kMiningCount + kMaterialsCount + kPlantsCount + kBaitCount + kTreesCount + kBeaconsCount + kCapsulesCount + kWaterCount +
                   kLoreCount + kSoulsCount + kBossesCount + kUniqueCount + kSummonsCount + kNightPlantsCount + kCreaturesCount +
                   kCosmeticCount + kGroundCount + kLatePlantsCount + kLateBaitCount + kLatePlants2Count + kSurfaceCount + kLateMaterialsCount == kOreCount,
               "every row in one category");
@@ -3649,17 +3667,15 @@ std::vector<FilterSnapshot> g_filterUndo, g_filterRedo;
 FilterSnapshot g_filterLastSeen;
 
 // Ctrl + click marks (a chest looted, a note read, a boss beaten, an item found, a place done) share Ctrl+Z / Ctrl+Y
-// with the filters: each is a step, and undo / redo takes the latest of either kind (by seq). Marks toggle, so undoing
-// or redoing one is the same toggle again at the same spot (a place by its marker's position). Kept for the session.
+// with the filters: each is a step, and undo / redo takes the latest of either kind (by seq). Store the actual target and prior state, since
+// toggling again may select a neighbor, skip a hidden pin or advance a three-state timer.
 struct MarkStep {
-    int kind;            // 1 boss, 2 unique item, 3 lore note, 4 chest, 5 place, 6 equipment badge
-    float wx, wz;        // the click (a place: its marker)
-    float r, shift, chestR;
-    bool onMap;          // from the World Map (only what it draws can be marked), else the minimap
-    uint64_t seq;
-    uint32_t equipmentMarker = 0;
+    int kind; // 1 boss, 2 item, 3 lore, 4 chest, 5 place, 6 badge, 7 stone
+    uint64_t id, seq;
+    bool yes=false, no=false;
+    double elapsed=-1;
 };
-bool ToggleEquipment(uint32_t marker);
+void ReplayMark(MarkStep& step);
 std::vector<MarkStep> g_markUndo, g_markRedo;
 #ifdef UMM_DEV_BRIDGE
 std::atomic<int> g_devHistoryStep{0}; // 1 undo, 2 redo, from the bridge
@@ -3668,42 +3684,15 @@ uint64_t g_historySeq = 1;
 bool ReplayPadView(uint8_t* mapState,bool undo,uint64_t newerThan);
 void ClearPadRedo();
 bool ToggleChestClearedNearWorldPos(float wx, float wz, float maxRadiusMeters);
-bool TogglePlaceDone(int32_t x, int32_t z, bool& nowDone);
+bool TogglePlaceDone(int32_t x, int32_t z, bool nativeDone, bool& nowDone);
 extern bool g_markClickOnWorldMap;
 void AnnounceMarkDone(const char* name, bool on);
-const char* PlaceRowNameAt(uint8_t* client, int32_t x, int32_t z);
-
-// A mark just made: a new step, and nothing left to redo
-void NoteMarkStep(int kind, float wx, float wz, float r, float shift, float chestR, bool onMap, uint32_t equipmentMarker = 0) {
-    if (!kind) return;
-    g_markUndo.push_back({kind, wx, wz, r, shift, chestR, onMap, ++g_historySeq, equipmentMarker});
+void NoteMarkStep(int kind, uint64_t id, bool yes, bool no, double elapsed=-1) {
+    g_markUndo.push_back({kind,id,++g_historySeq,yes,no,elapsed});
     if (g_markUndo.size() > 50) g_markUndo.erase(g_markUndo.begin());
     g_markRedo.clear();
     ClearPadRedo();
     g_filterRedo.clear();
-}
-
-// The same toggle again (undo or redo)
-bool ReplayMark(uint8_t* client, const MarkStep& s) {
-    g_markClickOnWorldMap = s.onMap;
-    bool done = false;
-    switch (s.kind) {
-    case 6: done = ToggleEquipment(s.equipmentMarker); break;
-    case 1: done = ToggleManualBossNear(s.wx, s.wz, s.r, s.shift); break;
-    case 2: done = ToggleUniqueFoundNear(s.wx, s.wz, s.r, s.shift); break;
-    case 3: done = ToggleLoreReadNear(s.wx, s.wz, s.r, s.shift, s.chestR); break;
-    case 4: done = ToggleChestClearedNearWorldPos(s.wx, s.wz, s.chestR); break;
-    case 5: {
-        bool nowDone = false;
-        done = TogglePlaceDone(static_cast<int32_t>(s.wx), static_cast<int32_t>(s.wz), nowDone);
-        if (done) AnnounceMarkDone(PlaceRowNameAt(client, static_cast<int32_t>(s.wx), static_cast<int32_t>(s.wz)), nowDone);
-        break;
-    }
-    default: break;
-    }
-    g_markClickOnWorldMap = false;
-    g_chestLootDirty = true;
-    return done;
 }
 
 // The history is kept in filter_history.txt, so Ctrl+Z still reaches back after a hot reload or a restart: the rows'
@@ -3828,7 +3817,7 @@ void UpdateFilterHistory(uint8_t* client, uint8_t* mapState, bool keysFree) {
         if (!mFrom.empty() && (fFrom.empty() || mFrom.back().seq > fFrom.back().seq)) {
             MarkStep s = mFrom.back();
             mFrom.pop_back();
-            ReplayMark(client, s);
+            ReplayMark(s);
             s.seq = ++g_historySeq;
             mTo.push_back(s);
             if (mapState) {
@@ -3860,12 +3849,14 @@ void UpdateFilterHistory(uint8_t* client, uint8_t* mapState, bool keysFree) {
 std::string GetMinimapConfigPath();
 constexpr int kPresetCount = 5;
 struct PresetSettings {
+    tracking::Values marks=tracking::Defaults();
+    bool hasMarks=false;
     bool has = false; // saved with the preset (a built-in one leaves the settings as they are)
     int fog = 0, pins = 0, markerScale = 2, looted = 0, levelTint = 50;
     bool hideCompleted = false, regionFilter = false, regionHide = false, regionNames = true, levelAreas = false;
     uint32_t regionMask = 0xffffffffu;
     bool operator==(const PresetSettings& o) const {
-        return has == o.has && fog == o.fog && pins == o.pins && markerScale == o.markerScale && looted == o.looted &&
+        return hasMarks==o.hasMarks && marks==o.marks && has == o.has && fog == o.fog && pins == o.pins && markerScale == o.markerScale && looted == o.looted &&
                levelTint == o.levelTint && hideCompleted == o.hideCompleted && regionFilter == o.regionFilter &&
                regionHide == o.regionHide && regionNames == o.regionNames && levelAreas == o.levelAreas &&
                regionMask == o.regionMask;
@@ -3999,7 +3990,7 @@ void LoadFilterPresets() {
             st.fog = v[0];
             st.pins = v[1];
             st.markerScale = std::max(0, std::min(kMarkerScaleCount - 1, v[2]));
-            st.looted = v[3] ? 1 : 0;
+            st.looted = tracking::Bound(tracking::Chests,v[3]);
             st.hideCompleted = v[4] != 0;
             st.regionFilter = v[5] != 0;
             st.regionMask = mask;
@@ -4007,6 +3998,17 @@ void LoadFilterPresets() {
             st.regionNames = v[8] != 0;
             st.levelAreas = v[9] != 0;
             st.levelTint = v[10];
+            st.hasMarks=false;
+            if (const char* tail=std::strchr(set,'|')) {
+                for (int i=0;i<tracking::Count;++i) {
+                    int v2=0,n=0;
+                    if (sscanf_s(tail+1,"%d%n",&v2,&n)!=1) break;
+                    st.marks[i]=tracking::Bound(i,v2);
+                    tail+=1+n;
+                    if (i==tracking::Count-1) st.hasMarks=true;
+                    if (*tail!=',') break;
+                }
+            }
         }
         g_presets[p].states.clear();
         // hhhhhhhh1,hhhhhhhh0,...: a type hash and ON (1) / OFF (0)
@@ -4042,7 +4044,10 @@ void SaveFilterPreset(int p) {
                   s.hideCompleted ? 1 : 0, s.regionFilter ? 1 : 0, s.regionMask, s.regionHide ? 1 : 0,
                   s.regionNames ? 1 : 0, s.levelAreas ? 1 : 0, s.levelTint);
     std::snprintf(key, sizeof(key), "Preset%dSettings", p + 1);
-    async_io::IniWrite("Presets", key, s.has ? set : nullptr, cfg.c_str());
+    std::string serialized=set;
+    if (s.hasMarks) for(int i=0;i<tracking::Count;++i)
+        serialized+=(i ? "," : "|")+std::to_string(s.marks[i]);
+    async_io::IniWrite("Presets", key, s.has ? serialized.c_str() : nullptr, cfg.c_str());
 }
 
 void ApplyFilterPreset(uint8_t* client, uint8_t* mapState, int p) {
@@ -4267,7 +4272,7 @@ void WriteChestMarkerSlot(uint8_t* m, size_t chestIdx) {
     const ChestSpawn& sp = kChestSpawns[chestIdx];
     bool isGold = IsGoldChest(chestIdx);
     uint32_t typeHash = isGold ? kGoldChestTypeHash : kSilverChestTypeHash;
-    bool cleared = IsChestCurrentlyCleared(chestIdx);
+    bool cleared = IsChestCurrentlyCleared(chestIdx) && tracking::Scale()==1.f && g_lootedChestMode==1;
 
     *reinterpret_cast<uint32_t*>(m + 0x00) = kChestMarkerUidPrefix | static_cast<uint32_t>(chestIdx + 1);
     *reinterpret_cast<uint32_t*>(m + 0x08) = 0u;
@@ -4357,7 +4362,12 @@ bool IsChestInBuildZone(size_t chestIdx, const BuildZoneBox* zones, size_t numZo
 }
 
 bool IsChestCurrentlyCleared(size_t chestIdx) {
-    return (chestIdx < kTotalChestCount) && g_chestLootStates[chestIdx].looted;
+    if (chestIdx>=kTotalChestCount) return false;
+    const auto& st=g_chestLootStates[chestIdx];
+    return st.looted || (KeepLooted() && st.everLooted);
+}
+bool ChestCheck(size_t c) {
+    return IsChestCurrentlyCleared(c) || (tracking::value[tracking::KeepChest] && g_chestLootStates[c].everLooted);
 }
 
 // Looted chests are saved per world in looted_chests.ini. The game exposes no world id here, so a world is
@@ -4367,6 +4377,10 @@ struct LootWorld {
     std::string section;
     std::vector<std::pair<int32_t, int32_t>> altars;
 };
+// Stone timers belong to the world. Completion belongs to the character.
+std::unordered_map<uint64_t,double> g_stoneTimers;
+std::string StoneTimerText();
+void MergeStoneTimers(const char* text);
 std::string g_lootSection;              // empty: no world matched yet
 std::vector<std::pair<int32_t, int32_t>> g_lootAltars;
 bool g_lootSaveDirty = false;
@@ -4453,18 +4467,19 @@ void SaveLootedChests() {
     }
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (!g_chestLootStates[c].looted) continue;
-        std::snprintf(buf, sizeof(buf), "%s%zu:%d", looted.empty() ? "" : ";", c,
+        std::snprintf(buf, sizeof(buf), "%s%zu:%d", looted.empty() ? "" : ";", static_cast<size_t>(kChestSaveIds[c]),
                       static_cast<int>(g_chestLootStates[c].elapsedOutOfBuildZoneSec));
         looted += buf;
     }
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (!g_chestLootStates[c].everLooted) continue;
-        std::snprintf(buf, sizeof(buf), "%s%zu", opened.empty() ? "" : ";", c);
+        std::snprintf(buf, sizeof(buf), "%s%zu", opened.empty() ? "" : ";", static_cast<size_t>(kChestSaveIds[c]));
         opened += buf;
     }
     async_io::IniWrite(g_lootSection.c_str(), "Altars", altars.c_str(), path.c_str());
     async_io::IniWrite(g_lootSection.c_str(), "Looted", looted.c_str(), path.c_str());
     async_io::IniWrite(g_lootSection.c_str(), "Opened", opened.c_str(), path.c_str());
+    async_io::IniWrite(g_lootSection.c_str(), "Stones", StoneTimerText().c_str(), path.c_str());
     async_io::IniWrite(g_lootSection.c_str(), "Bosses", BossTimersText().c_str(), path.c_str());
     std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(std::time(nullptr)));
     async_io::IniWrite(g_lootSection.c_str(), "LastPlayed", buf, path.c_str());
@@ -4502,6 +4517,7 @@ void FoldLootRecord(const char* name, const std::string& path, bool current, boo
     size_t idx = 0, looted = 0, opened = 0;
     int secs = 0, used = 0;
     for (const char* t = text.data(); *t && sscanf_s(t, "%zu:%d%n", &idx, &secs, &used) == 2;) {
+        idx = ChestFromSaveId(idx);
         if (idx < kTotalChestCount && !current) {
             g_chestLootStates[idx].everLooted = true;
             ++looted;
@@ -4522,6 +4538,7 @@ void FoldLootRecord(const char* name, const std::string& path, bool current, boo
     }
     GetPrivateProfileStringA(name, "Opened", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
     for (const char* t = text.data(); *t && sscanf_s(t, "%zu%n", &idx, &used) == 1;) {
+        idx = ChestFromSaveId(idx);
         if (idx < kTotalChestCount) {
             g_chestLootStates[idx].everLooted = true;
             ++opened;
@@ -4529,11 +4546,14 @@ void FoldLootRecord(const char* name, const std::string& path, bool current, boo
         t += used;
         if (*t == ';') ++t;
     }
+    GetPrivateProfileStringA(name, "Stones", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
+    if (current) MergeStoneTimers(text.data());
     GetPrivateProfileStringA(name, "Bosses", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
     if (!current) text[0] = 0;
     unsigned spot = 0;
     for (const char* t = text.data(); *t && sscanf_s(t, "%u:%d%n", &spot, &secs, &used) == 2;) {
         const double s = static_cast<double>(std::max(0, secs));
+        if (spot>=kKnowledgeSpotCount) break;
         auto it = g_bossDead.find(static_cast<uint16_t>(spot));
         if (it == g_bossDead.end()) g_bossDead[static_cast<uint16_t>(spot)] = s;
         else if (s < it->second) it->second = s;
@@ -4595,6 +4615,7 @@ void PreviewLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
     int secs = 0, used = 0;
     GetPrivateProfileStringA(best.c_str(), "Looted", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
     for (const char* t = text.data(); *t && sscanf_s(t, "%zu:%d%n", &idx, &secs, &used) == 2;) {
+        idx = ChestFromSaveId(idx);
         if (idx < kTotalChestCount && !g_chestLootStates[idx].looted && !g_chestLootStates[idx].everLooted) {
             g_chestLootStates[idx].looted = g_chestLootStates[idx].everLooted = true;
             g_chestLootStates[idx].elapsedOutOfBuildZoneSec = std::max(0, secs);
@@ -4605,6 +4626,7 @@ void PreviewLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
     }
     GetPrivateProfileStringA(best.c_str(), "Opened", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
     for (const char* t = text.data(); *t && sscanf_s(t, "%zu%n", &idx, &used) == 1;) {
+        idx = ChestFromSaveId(idx);
         if (idx < kTotalChestCount && !g_chestLootStates[idx].looted && !g_chestLootStates[idx].everLooted) {
             g_chestLootStates[idx].everLooted = true;
             g_lootPreviewMarks.push_back(static_cast<uint16_t>(idx));
@@ -4679,6 +4701,7 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
         size_t idx = 0;
         int secs = 0, used = 0;
         while (*t && sscanf_s(t, "%zu:%d%n", &idx, &secs, &used) == 2) {
+            idx = ChestFromSaveId(idx);
             if (idx < kTotalChestCount && !g_chestLootStates[idx].looted) {
                 g_chestLootStates[idx].looted = true;
                 g_chestLootStates[idx].everLooted = true;
@@ -4689,9 +4712,12 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
         }
         GetPrivateProfileStringA(name, "Bosses", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
         LoadBossTimers(text.data());
+        GetPrivateProfileStringA(name,"Stones","",text.data(),static_cast<DWORD>(text.size()),path.c_str());
+        MergeStoneTimers(text.data());
         // Opened = every chest looted here at least once (before 1.3.16: the ones looted then, above)
         GetPrivateProfileStringA(name, "Opened", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
         for (t = text.data(); *t && sscanf_s(t, "%zu%n", &idx, &used) == 1;) {
+            idx = ChestFromSaveId(idx);
             if (idx < kTotalChestCount) g_chestLootStates[idx].everLooted = true;
             t += used;
             if (*t == ';') ++t;
@@ -4897,6 +4923,9 @@ void ResetLootWorld(const char* why) {
     chest_live::ResetWorld(); // (a walk under way, the detection's back-off)
     if (!g_lootSection.empty()) SaveLootedChests();
     if (g_log && !g_lootSection.empty()) g_log("Looted chests: left world %s (%s)", g_lootSection.c_str(), why);
+    ResetSummons();
+    g_markUndo.clear();
+    g_markRedo.clear();
     g_lootSection.clear();
     g_solo = {};
     g_recentMapQueries.clear();
@@ -4905,6 +4934,7 @@ void ResetLootWorld(const char* why) {
     ResetBuiltWater();
     for (auto& s : g_chestLootStates) s = ChestLootState{};
     g_bossDead.clear();
+    g_stoneTimers.clear();
     g_chestLootDirty = true;
     g_lootLastMatchTick = 0;
     g_lootSectionIsNew = false;
@@ -5050,6 +5080,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     UpdateManualBosses(client);
     NoteBossKills(client);
     boss_live::Update(client);
+    UpdateSummons(client);
     UMM_LAP(PerfLootBosses);
     NoteVisitedPlaces(client);
     UMM_LAP(PerfLootPlaces);
@@ -5170,8 +5201,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
             }
             return false;
         };
-        const double bossRespawnSec = std::max(1.0, static_cast<double>(g_chestRespawnMinutes) * 60.0);
-        const double respawnSec = g_chestsStayLooted ? 1e15 : bossRespawnSec; // RespawnMinutes=0: chests never come back
+        const double respawnSec = KeepLooted() ? 1e15 : 60.0*g_chestRespawnMinutes; // RespawnMinutes=0: chests never come back
         double daySec = 0.0;
         if (!g_lootSection.empty() && WorldTimeOfDaySec(client, daySec)) {
             g_lootDaySec = daySec;
@@ -5208,7 +5238,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
                         ++back;
                     }
                 }
-                AdvanceBossTimers(g_lootOfflineSec, bossRespawnSec, zones, numZones, true);
+                AdvanceBossTimers(g_lootOfflineSec, zones, numZones, true);
                 g_chestLootDirty = true;
                 g_lootSaveDirty = true;
                 if (g_log) g_log("Looted chests: away from this server world for %.0f min; %zu chests came back meanwhile",
@@ -5238,7 +5268,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
                 }
             }
         }
-        AdvanceBossTimers(dtSec, bossRespawnSec, zones, numZones, false);
+        AdvanceBossTimers(dtSec, zones, numZones, false);
     }
 
     for (auto& st : g_chestLootStates) {
@@ -5265,8 +5295,10 @@ bool MapHidesAt(float x, float y, float z, bool wide);
 bool RegionHidesAt(float x, float z); // regions.inl
 bool g_markClickOnWorldMap = false;
 
+bool ChestsOnThisMap();
 bool MarkClickSkipsChest(size_t c) {
-    if (!g_markClickOnWorldMap) return false;
+    if (!g_markClickOnWorldMap) return !IsClam(c) && tracking::value[tracking::HideMini];
+    if (!IsClam(c) && !ChestsOnThisMap() && !FindPickedChest(c)) return true;
     const ChestSpawn& sp = kChestSpawns[c];
     const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
     const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
@@ -5282,7 +5314,7 @@ bool ToggleChestClearedNearWorldPos(float wx, float wz, float maxRadiusMeters) {
     size_t bestChest = kTotalChestCount;
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (!ChestMarkable(c) || MarkClickSkipsChest(c)) continue;
-        if (g_chestLootStates[c].looted && g_lootedChestMode == 0) continue;
+        if (IsChestCurrentlyCleared(c) && g_lootedChestMode == 0) continue;
 
         const ChestSpawn& sp = kChestSpawns[c];
         float cx = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
@@ -5298,12 +5330,13 @@ bool ToggleChestClearedNearWorldPos(float wx, float wz, float maxRadiusMeters) {
     if (bestChest < kTotalChestCount) {
         // Steps: looted -> refilled (its check mark stays) -> never looted -> looted
         auto& st = g_chestLootStates[bestChest];
+        NoteMarkStep(4, bestChest, st.looted, st.everLooted, st.elapsedOutOfBuildZoneSec);
         const char* chestName = FilterRowName(ChestTypeHash(bestChest));
-        if (st.looted) {
+        if (st.looted && !KeepLooted()) {
             st.looted = false;
             AnnounceMarkState(chestName, umm_lang::Str::MarkRefilled);
         } else if (st.everLooted) {
-            st.everLooted = false;
+            st.looted = st.everLooted = false;
             AnnounceMark(chestName, 0, false);
         } else {
             st.looted = st.everLooted = true;
@@ -5363,12 +5396,12 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
     size_t activeIndices[kTotalChestCount]{};
     size_t activeCount = 0;
     const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
-    const bool keepLootedAsGrey = (g_lootedChestMode == 1);
+    const bool keepLootedAsGrey = (g_lootedChestMode != 0);
     const bool chestsHere = ChestsOnThisMap();
     const bool pickedHere = !g_findPickedChests.empty(); // (Find's picks show where the setting hides chests)
-    if (g_goldChestEnabled && (chestsHere || pickedHere)) {
+    if ((g_goldChestEnabled || g_spoilsEnabled) && (chestsHere || pickedHere)) {
         for (size_t c = 0; c < kTotalChestCount; ++c) {
-            if (!IsGoldChest(c)) continue;
+            if (!IsGoldChest(c) || !ChestRowEnabled(c)) continue;
             if (!chestsHere && !FindPickedChest(c)) continue;
             if (IsChestCurrentlyCleared(c) && !keepLootedAsGrey) continue;
             if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
@@ -5403,7 +5436,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
             uint8_t* firstM = bases[a] + vanillaCounts[a] * 0xA0;
             size_t firstChestIdx = activeIndices[curLogicalOffset];
             uint32_t expectedFirstUid = kChestMarkerUidPrefix | static_cast<uint32_t>(firstChestIdx + 1);
-            uint8_t expectedFirstState = IsChestCurrentlyCleared(firstChestIdx) ? 3 : 0;
+            uint8_t expectedFirstState = IsChestCurrentlyCleared(firstChestIdx) && tracking::Scale()==1.f && g_lootedChestMode==1 ? 3 : 0;
             if (*reinterpret_cast<uint32_t*>(firstM + 0x00) != expectedFirstUid ||
                 firstM[0x34] != expectedFirstState) {
                 needsRewrite = true;
@@ -6141,7 +6174,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                     for (const auto& p : g_equipmentPins) if (p.gear->item == gear->item) return true;
                     // Filter before counting, hit testing and replacing a chest on either map.
                     const int found = EquipmentFound(client, *gear);
-                    if (!map_qol::EquipmentMarks::visible(found, g_lootedChestMode)) return true;
+                    if (!map_qol::EquipmentMarks::visible(found, tracking::value[tracking::Equipment])) return true;
                     g_equipmentPins.push_back({gear, *reinterpret_cast<const int32_t*>(m + 0x14),
                                               *reinterpret_cast<const int32_t*>(m + 0x24), found});
                     addCountForHash(0x8ba7c122u);
@@ -6317,7 +6350,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                         noteRumor(m);
                     }
                 } else if (!revealedForPinMode || !poiFilterOn || GameNeverShowsPlace(savedId08) ||
-                           (((g_hideCompletedPlaces && (m[0x34] == 3 || IsVisitedSanctumMarker(m, origHash))) ||
+                           (((HidePlaces() && (NativePlaceDone(m, origHash) || IsVisitedSanctumMarker(m, origHash))) ||
                              HandDoneHidden(m, origHash)) &&
                             !IsWaypointMarker(m))) {
                     // (state 3: the game's completed place, drawn with a check mark; hidden with Completed Places: Hide,
@@ -7559,6 +7592,7 @@ int ComputeNameMatchTier(const std::string& queryLower, const std::string& title
 struct PortalHit { float x, z; std::string name; };
 std::vector<PortalHit> ActivePortals();
 bool KnowledgeGrayed(size_t d);
+bool HiddenSpot(size_t d);
 void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow = 0, bool quick = false);
 size_t g_keyMatchCount = 0;
 bool g_waitSearchEnter = false;
@@ -7749,8 +7783,8 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
                                       : NormalizeFilterTypeHash(origHash);
             if (filterHash == 0u || GameNeverShowsPlace(savedId08)) continue;
             if (nearestRow && RowHashOf(filterHash) != nearestRow) continue;
-            if (quick && g_hideCompletedPlaces && !IsWaypointMarker(m) &&
-                (m[0x34] == 3 || IsVisitedSanctumMarker(m, origHash) || HandDoneHidden(m, origHash))) continue;
+            if (quick && HidePlaces() && !IsWaypointMarker(m) &&
+                (NativePlaceDone(m, origHash) || IsVisitedSanctumMarker(m, origHash) || HandDoneHidden(m, origHash))) continue;
             if (origHash == 0x454e24f2u && !IsActiveQuestArea(savedId08, m[0x35])) continue; // its quest is done
             bool isFilterOn = IsFilterEnabled(filterEntries, filterCount, filterHash);
             if (!isFilterOn && origHash != 0xafce0c5fu) {
@@ -7816,15 +7850,15 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
 
     // 2. Scan Gold & Silver Chests directly from kChestSpawns so filtered-out counts work even when disabled
     for (size_t c = 0; c < kTotalChestCount; ++c) {
-        if (IsClam(c) || IsChestCurrentlyCleared(c)) continue; // (clams: the Pearl spots, below)
+        if (IsClam(c) || (IsChestCurrentlyCleared(c) && g_lootedChestMode==0)) continue; // (clams: the Pearl spots, below)
         const ChestSpawn& sp = kChestSpawns[c];
         uint32_t chestHash = ChestTypeHash(c);
         if (nearestRow && chestHash != nearestRow) continue;
-        bool isFilterOn = ChestRowEnabled(c);
+        bool isFilterOn = ChestRowEnabled(c) && ChestsOnThisMap();
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, sp.px1, sp.pz1)) {
             isFilterOn = false;
         }
-        const char* typeLabel = IsGoldChest(c)        ? umm_lang::T(umm_lang::Str::GoldChest)
+        const char* typeLabel = c>=kEndChestFirst ? umm_lang::T(umm_lang::Str::DungeonSpoils) : IsGoldChest(c) ? umm_lang::T(umm_lang::Str::GoldChest)
                                 : !IsWoodChest(c)       ? umm_lang::T(umm_lang::Str::SilverChest)
                                                         : WoodChestName();
         const UiText& subTitle = GetChestSubtypeTitle(sp.subtype);
@@ -7841,7 +7875,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
         const OreDeposit& dep = kOreDeposits[d];
         if (dep.ore==kSoulsFirst && MissedSoul(d)) continue;
         if (nearestRow && OreHash(dep.ore) != nearestRow) continue;
-        bool isFilterOn = g_oreEnabled[dep.ore];
+        bool isFilterOn = g_oreEnabled[dep.ore] && !HiddenSpot(d);
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) {
             isFilterOn = false;
         }
@@ -7851,6 +7885,16 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
         processCandidate(static_cast<float>(dep.x), static_cast<float>(dep.z), OreHash(dep.ore), OreHash(dep.ore),
                          isFilterOn, false, name, OreName(dep.ore));
         candDeposit = -1;
+    }
+
+    if ((!nearestRow || nearestRow == OreHash(kCapsulesFirst)) && RefreshCapsules(client)) {
+        for (const auto& spot : g_liveCapsules) {
+            const auto hash = OreHash(kCapsulesFirst);
+            const char* name = OreName(kCapsulesFirst);
+            const bool visible = g_oreEnabled[kCapsulesFirst] &&
+                (g_pinRevealMode != PinRevealMode::ExploredOnly || IsPositionExploredByCharacter(client, spot.x, spot.z));
+            processCandidate(spot.x, spot.z, hash, hash, visible, false, name, name);
+        }
     }
 
     // 2c. Items the game always puts in one container (Ghost Glider, recipes, blocks, tools...) by their own names, at
@@ -8453,38 +8497,28 @@ bool ShowJournalTargetRow(uint8_t* client, uint8_t* mapState, float wx, float wz
 }
 
 // The row name of the game's marker at exactly (x, z), for a place mark undone or redone
-const char* PlaceRowNameAt(uint8_t* client, int32_t x, int32_t z) {
-    const size_t kArrayOffsets[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]};
-    for (size_t a = 0; a < 4; ++a) {
-        uint8_t* base = *reinterpret_cast<uint8_t**>(client + kArrayOffsets[a]);
-        const uint64_t count = *reinterpret_cast<uint64_t*>(client + kArrayOffsets[a] + 8);
-        if (!base || count == 0 || count > 10000) continue;
-        for (uint64_t i = 0; i < count; ++i) {
-            const uint8_t* m = base + i * 0xA0;
-            if (*reinterpret_cast<const int32_t*>(m + 0x14) != x || *reinterpret_cast<const int32_t*>(m + 0x24) != z) continue;
-            const uint32_t origHash = GetMarkerOrigTypeHash(m);
-            if (origHash == 0u || origHash == 0xafce0c5fu) continue;
-            if (const char* n = FilterRowName(NormalizeFilterTypeHash(origHash))) return n;
-        }
-    }
-    return nullptr;
+bool CanMarkPlace(uint32_t fh) {
+    if (fh == kGoldChestTypeHash || fh == kSilverChestTypeHash || fh == kWoodChestTypeHash || fh == kSpoilsTypeHash ||
+        fh == kOtherPlayerTypeHash || fh == kTownPortalTypeHash || fh == kWaterSourceTypeHash || fh == 0xa447cba3u ||
+        fh == kElixirWellRowHash || IsOreHash(fh)) // (Elixir Wells and Roots: the game checks them off)
+        return false;
+    for (const MarkerRowSpec& r : kCategory1Rows) if (r.typeHash == fh) return true;
+    for (const MarkerRowSpec& r : kCategory2Rows) if (r.typeHash == fh) return true;
+    for (const MarkerRowSpec& r : kCategory3Rows) if (r.typeHash == fh) return true;
+    return false;
+}
+
+bool SuppressNativeCompletion(const uint8_t* m, uint32_t origHash) {
+    return m && m[0x34] == 3 &&
+        PlaceUnmarked(*reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24)) &&
+        CanMarkPlace(NormalizeFilterTypeHash(origHash));
 }
 
 // Ctrl + click on a place the game shows (a town, a camp, a sanctum, a cave...): marked done by hand, or the mark
 // cleared. Not chests (looted), Elixir Wells and Roots (the game checks them off), players, portals, altars or the
 // mod's own icons. The nearest such marker the map draws
 // within maxDist metres; false if none.
-bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32_t* hitX = nullptr, int32_t* hitZ = nullptr) {
-    auto placeRow = [](uint32_t fh) {
-        if (fh == kGoldChestTypeHash || fh == kSilverChestTypeHash || fh == kWoodChestTypeHash || fh == kSpoilsTypeHash ||
-            fh == kOtherPlayerTypeHash || fh == kTownPortalTypeHash || fh == kWaterSourceTypeHash || fh == 0xa447cba3u ||
-            fh == kElixirWellRowHash || IsOreHash(fh)) // (Elixir Wells and Roots: the game checks them off)
-            return false;
-        for (const MarkerRowSpec& r : kCategory1Rows) if (r.typeHash == fh) return true;
-        for (const MarkerRowSpec& r : kCategory2Rows) if (r.typeHash == fh) return true;
-        for (const MarkerRowSpec& r : kCategory3Rows) if (r.typeHash == fh) return true;
-        return false;
-    };
+bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, bool minimap = false) {
     float best = maxDist * maxDist;
     const uint8_t* hit = nullptr;
     uint32_t hitRow = 0;
@@ -8496,7 +8530,7 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32
         for (uint64_t i = 0; i < count; ++i) {
             const uint8_t* m = base + i * 0xA0;
             const uint32_t origHash = GetMarkerOrigTypeHash(m);
-            if (origHash == 0u || origHash == 0xafce0c5fu || *reinterpret_cast<const uint32_t*>(m + 0x30) == 0u || MarkerHiddenOnMap(m))
+            if (origHash == 0u || origHash == 0xafce0c5fu || (!minimap && (*reinterpret_cast<const uint32_t*>(m + 0x30) == 0u || MarkerHiddenOnMap(m))))
                 continue;
             if ((*reinterpret_cast<const uint32_t*>(m) & 0xFFFF0000u) == kChestMarkerUidPrefix) continue;
             const float dx = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)) - wx;
@@ -8504,7 +8538,13 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32
             const float d2 = dx * dx + dz * dz;
             if (d2 > best) continue;
             const uint32_t fh = NormalizeFilterTypeHash(origHash);
-            if (!placeRow(fh)) continue;
+            if (!CanMarkPlace(fh)) continue;
+            // The minimap can still show a place hidden on the world map.
+            if (minimap) {
+                if (!IsFilterEnabled(reinterpret_cast<FilterEntry*>(client + M.filterEntries), client[M.filterCount], fh)) continue;
+                if (tracking::value[tracking::MiniPlaces]==tracking::Hide && !IsWaypointMarker(m) &&
+                    (NativePlaceDone(m,origHash) || IsHandDoneMarker(m,origHash) || IsVisitedSanctumMarker(m,origHash))) continue;
+            }
             // only a place shown as itself: one drawn as a quest's "!" or a rumor's "?" (its own row off, the Cave
             // Passage under "Emerald Shores And Sanguine Seas") is the quest's, not a place to check off
             if (*reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu) continue;
@@ -8516,9 +8556,7 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, int32
     if (!hit) return false;
     const int32_t x = *reinterpret_cast<const int32_t*>(hit + 0x14), z = *reinterpret_cast<const int32_t*>(hit + 0x24);
     bool nowDone = false;
-    if (!TogglePlaceDone(x, z, nowDone)) return false;
-    if (hitX) *hitX = x;
-    if (hitZ) *hitZ = z;
+    if (!TogglePlaceDone(x, z, hit[0x34] == 3, nowDone)) return false;
     AnnounceMarkDone(FilterRowName(hitRow), nowDone);
     if (g_log) g_log("Map: place %08x at %d,%d marked %s by hand", hitRow, x, z, nowDone ? "done" : "not done");
     return true;
@@ -8922,6 +8960,70 @@ void QuickLocate(uint8_t* client, uint8_t* mapState, uint32_t row, const std::st
 
 #include "knowledge.inl"
 #include "creature_live.inl"
+#include "summon_progress.inl"
+
+// Swap the affected fields only. The swapped-out state becomes the redo step.
+void ReplayMark(MarkStep& step) {
+    auto flip = [](auto& set, auto key, bool& saved) {
+        const bool present = set.erase(key) != 0;
+        if (saved) set.insert(key);
+        saved = present;
+    };
+    auto timer = [&](auto& timers, auto key) {
+        const double current = timers.count(key) ? timers.at(key) : -1;
+        if (step.elapsed >= 0) timers[key] = step.elapsed;
+        else timers.erase(key);
+        step.elapsed = current;
+        g_lootSaveDirty = true;
+    };
+    const auto spot = static_cast<uint16_t>(step.id);
+    switch (step.kind) {
+    case 1:
+        flip(g_manualBosses,spot,step.yes);
+        flip(g_notBeatenBosses,spot,step.no);
+        timer(g_bossDead,spot);
+        break;
+    case 2:
+        flip(g_uniqueFound,spot,step.yes);
+        flip(g_uniqueNotFound,spot,step.no);
+        break;
+    case 3:
+        flip(g_loreRead,spot,step.yes);
+        flip(g_loreUnread,spot,step.no);
+        break;
+    case 4: {
+        auto& st = g_chestLootStates[step.id];
+        std::swap(st.looted,step.yes);
+        std::swap(st.everLooted,step.no);
+        std::swap(st.elapsedOutOfBuildZoneSec,step.elapsed);
+        g_lootSaveDirty = true;
+        ShareChestState(step.id,st.looted);
+        break;
+    }
+    case 5:
+        flip(g_donePlaces,step.id,step.yes);
+        flip(g_notDonePlaces,step.id,step.no);
+        break;
+    case 6: {
+        const auto item = static_cast<uint32_t>(step.id);
+        const int old = g_equipmentMarks.resolve(item,-1);
+        if (step.yes || step.no) g_equipmentMarks.overrides[item] = step.yes ? 1 : 0;
+        else g_equipmentMarks.overrides.erase(item);
+        async_io::IniWrite(("Character_"+g_bossCharacter).c_str(), ("Equipment_"+std::to_string(item)).c_str(),
+                           step.yes ? "1" : step.no ? "0" : nullptr, greeneye::SavePath("defeated_bosses.ini"));
+        step.yes = old==1;
+        step.no = old==0;
+        break;
+    }
+    case 7:
+        flip(g_summonsDone,step.id,step.yes);
+        timer(g_stoneTimers,step.id);
+        ResetSummons();
+        break;
+    }
+    if (step.kind!=4 && step.kind!=6) SaveManualBosses();
+    g_chestLootDirty = true;
+}
 #include "regions.inl"
 #include "levels.inl"
 #include "hd_pool.inl"
@@ -9069,6 +9171,14 @@ bool PingObjectSurface(uint8_t* game,const float* eye,const float* end,float* po
     } __except(EXCEPTION_EXECUTE_HANDLER) { fault=true; }
     return false;
 }
+bool GliderReservesPing(){
+    // Poll already sampled the full binding. A second mouse read can race a quick release.
+    auto hwnd=GetForegroundWindow();
+    auto deadline=hwnd?reinterpret_cast<uintptr_t>(GetPropW(hwnd,L"Greeneye.AirTime.Gliding.1")):0;
+    if(!deadline || GetTickCount64()>deadline) return false;
+    auto rest=g_keys.aimPing;
+    return ::ping_aim::StripFlightChord(rest) && !BindingDown(rest);
+}
 #include "aim_ping.inl"
 #include "map_pings.inl"
 #include "chest_glow.inl"
@@ -9078,7 +9188,7 @@ bool PingObjectSurface(uint8_t* game,const float* eye,const float* end,float* po
 // A check mark on each Flame and Night Sanctum this character has been to (the game marks none), at the marker
 // icon's bottom right like the game's completed places.
 void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState) {
-    if (!widgetRaw || !client || !mapState || g_hideCompletedPlaces) return;
+    if (!widgetRaw || !client || !mapState || HidePlaces()) return;
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
     const float zoom = *reinterpret_cast<float*>(mapView + 0x10);
@@ -9096,7 +9206,7 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
     const size_t filterCount = *reinterpret_cast<uint8_t*>(client + M.filterCount);
     const bool flameOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x7b4c9e16u));
     const bool nightOn = IsFilterEnabled(filterEntries, filterCount, NormalizeFilterTypeHash(0x6df85109u));
-    constexpr float kIconHalf = 13.0f, kCheck = 14.0f;
+    const float kIconHalf = 13.0f, kCheck = 14.0f*tracking::Scale();
     // These checks use overworld coordinates and have no floor information.
     const size_t spotCount = halls::MapActive() ? 0 : kSanctumSpotCount;
     for (size_t i = 0; i < spotCount; ++i) {
@@ -9152,7 +9262,7 @@ void DrawVisitedSanctumsOnMap(void* widgetRaw, const float* rootRect, uint8_t* c
 void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client, uint8_t* mapState) {
     // Dungeon maps draw the check with the chest itself, including silver and gold.
     if (halls::MapActive()) return;
-    if (!widgetRaw || !client || !mapState || (!g_goldChestEnabled && !g_silverChestEnabled) || (!ChestsOnThisMap() && g_findPickedChests.empty())) return; // wood: its own
+    if (!widgetRaw || !client || !mapState || (!g_goldChestEnabled && !g_silverChestEnabled && !g_spoilsEnabled) || (!ChestsOnThisMap() && g_findPickedChests.empty())) return; // wood: its own
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
     const float zoom = *reinterpret_cast<float*>(mapView + 0x10);
@@ -9167,11 +9277,11 @@ void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* cl
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
     const bool exploredOnly = g_pinRevealMode == PinRevealMode::ExploredOnly;
-    constexpr float kIconHalf = 13.0f, kCheck = 14.0f;
+    const float kIconHalf = 13.0f, kCheck = 14.0f*tracking::Scale();
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (IsWoodChest(c)) continue;
-        const ChestLootState& st = g_chestLootStates[c];
-        if (!st.everLooted || st.looted) continue;
+        if (!ChestCheck(c)) continue;
+        if (IsChestCurrentlyCleared(c) && (g_lootedChestMode==0 || (g_lootedChestMode==1 && tracking::Scale()==1.f))) continue;
         if (!ChestRowEnabled(c) || (!ChestsOnThisMap() && !FindPickedChest(c))) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
@@ -9314,16 +9424,73 @@ struct PendingTitle {
     size_t spot = kOreDepositCount;
 };
 std::vector<PendingTitle> g_pendingTitles;
+struct MarkTotals {
+    int total=0, completed=0, inactive=0;
+    void add(bool history,bool active) { ++total; completed+=history; inactive+=active; }
+};
+// Progress counts are independent of zoom, fog, hidden rows and timer estimates.
+MarkTotals TrackingTotals(uint32_t hash) {
+    static std::unordered_map<uint32_t,MarkTotals> byRow;
+    static uint64_t until=0;
+    const auto now=GetTickCount64();
+    if (now>=until) {
+        until=now+250;
+        byRow.clear();
+        for(size_t c=0;c<kTotalChestCount;++c)
+            byRow[ChestTypeHash(c)].add(g_chestLootStates[c].everLooted || g_chestLootStates[c].looted,IsChestCurrentlyCleared(c));
+        for(size_t d=kKnowledgeFirstDeposit;d<kKnowledgeFirstDeposit+kKnowledgeSpotCount;++d) {
+            if (MissedSoul(d)) continue;
+            byRow[OreHash(kOreDeposits[d].ore)].add(KnowledgeDone(d),KnowledgeGrayed(d));
+        }
+        for (const auto& site:summon_tracker::sites) {
+            const auto key=PlaceKey(site.x,site.z);
+            bool history=g_summonsDone.count(key)!=0;
+            byRow[OreHash(kSummonsFirst)].add(history,tracking::Active(history,g_stoneTimers.count(key)!=0,tracking::value[tracking::StoneMinutes]));
+        }
+    }
+    const auto it=byRow.find(hash);
+    return it==byRow.end() ? MarkTotals{} : it->second;
+}
 std::string ChestStatus(size_t index) {
     if (index >= kTotalChestCount) return {};
     const auto& st = g_chestLootStates[index];
-    if (!st.looted) return {};
+    if (!IsChestCurrentlyCleared(index)) return st.everLooted ? "Looted before - no active timer" : "";
     using S = umm_lang::Str;
-    if (g_chestsStayLooted) return umm_lang::T(S::QDisabled);
+    if (KeepLooted()) return umm_lang::T(S::QDisabled);
     if (st.protectedZone) return umm_lang::T(S::QProtected);
     if (st.nearby) return umm_lang::T(S::QNearby);
     return std::string(umm_lang::T(S::QRefill)) + " ~" +
         map_qol::Countdown(g_chestRespawnMinutes * 60.0 - st.elapsedOutOfBuildZoneSec);
+}
+
+std::string SpotStatus(size_t d) {
+    if (d>=kOreDepositCount) return {};
+    const size_t clam=ClamOfDeposit(d);
+    if (clam<kTotalChestCount) return ChestStatus(clam);
+    if (!KnowledgeDone(d)) return {};
+    const auto& dep=kOreDeposits[d];
+    const bool stone=dep.ore==kSummonsFirst;
+    if (!stone && !IsBossSpot(d)) return IsLoreSpot(d) ? "Read" : "Collected";
+    int mins=tracking::value[stone ? tracking::StoneMinutes : tracking::BossMinutes];
+    if (!mins) return "Defeated - permanent mark";
+    if (!KnowledgeGrayed(d)) return "Defeated before - no active timer";
+    BuildZoneBox zones[64]{};
+    if (auto* client=GetUiClient()) {
+        size_t count=CollectActiveBuildZones(client,zones,64);
+        for (size_t i=0;i<count;++i)
+            if (dep.x>=zones[i].minX && dep.x<=zones[i].maxX && dep.z>=zones[i].minZ && dep.z<=zones[i].maxZ)
+                return "Defeated - protected by an altar";
+    }
+    if (SceneChunkLoadedAt(dep.x,dep.z)) return "Defeated - leave the area to start timer";
+    double elapsed=0;
+    if (stone) {
+        auto it=g_stoneTimers.find(PlaceKey(dep.x,dep.z));
+        if (it!=g_stoneTimers.end()) elapsed=it->second;
+    } else {
+        auto it=g_bossDead.find(static_cast<uint16_t>(d-kKnowledgeFirstDeposit));
+        if (it!=g_bossDead.end()) elapsed=it->second;
+    }
+    return std::string(stone ? "Mark resets in ~" : "Boss returns in ~")+map_qol::Countdown(std::max(0.,mins*60.-elapsed));
 }
 
 void DrawMapHoverTitleNow(float x, float y, const char* name, float minText = 0.0f);
@@ -9434,9 +9601,9 @@ void FlushMapHoverTitles() {
             }
         }
         DrawMapHoverTitleNow(x, y, title.name.c_str(), minimum);
-        const auto status = ChestStatus(title.chest);
+        const auto status = title.spot<kOreDepositCount ? SpotStatus(title.spot) : ChestStatus(title.chest);
         if (status.empty()) return;
-        float top = y + (title.chest >= kEndChestFirst ? 49.0f : 23.0f);
+        float top = y + (title.chest >= kEndChestFirst && title.chest<kTotalChestCount ? 49.0f : 23.0f);
         for (size_t start = 0; start < status.size();) {
             const auto end = status.find('\n', start);
             const auto line = status.substr(start, end - start);
@@ -9558,6 +9725,14 @@ bool LocalPlayerXZ(uint8_t* client, float& x, float& z) {
         return true;
     }
     return false;
+}
+
+// Find and the key can include disabled rows. Refresh even with the minimap closed.
+bool RefreshCapsules(uint8_t* client) {
+    float x, z;
+    if (!LocalPlayerXZ(client, x, z)) return false;
+    creature_live::Nearby(x, z, 75.f);
+    return true;
 }
 
 // Pins on top of each other (Settings > Stacked Pins List): with the cursor on them a card beside them lists each one;
@@ -9740,7 +9915,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     static std::vector<uint32_t> picked, active;
     static size_t previousReveal=kOreDepositCount;
     if (g_revealedQuestSpot<kOreDepositCount && g_oreEnabled[kOreDeposits[g_revealedQuestSpot].ore] &&
-        !(g_lootedChestMode==0 && KnowledgeGrayed(g_revealedQuestSpot))) g_revealedQuestSpot=kOreDepositCount;
+        !(HiddenSpot(g_revealedQuestSpot))) g_revealedQuestSpot=kOreDepositCount;
     if (previous != mode || picked != g_findPickedDeposits || previousReveal!=g_revealedQuestSpot) {
         previousReveal=g_revealedQuestSpot;
         active.clear();
@@ -9761,6 +9936,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     pointDeps.clear();
     float px = 0.0f, pz = 0.0f;
     const bool havePlayer = LocalPlayerXZ(client, px, pz);
+    if (havePlayer && g_oreEnabled[kCapsulesFirst]) creature_live::Nearby(px, pz, 75.0f);
     for (uint32_t i : active) {
         const size_t d = s_scatter[i];
         const OreDeposit& dep = kOreDeposits[d];
@@ -9807,8 +9983,8 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) return false;
         // A lore note read / a boss defeated: the check mark; hidden or greyed like looted chests while it stays so (a
         // boss that came back keeps its check mark, not greyed)
-        const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
-        if (done && g_lootedChestMode == 0 && d!=g_revealedQuestSpot) return false;
+        const bool activeMark=KnowledgeGrayed(d), checked=SpotCheck(d,activeMark), done=activeMark && CompletionMode(d)!=tracking::Show;
+        if (done && CompletionMode(d)==tracking::Hide && d!=g_revealedQuestSpot) return false;
         const bool outside = OutsideFocusedRegion(dep.x, dep.z); // Map Key > Region
         if ((outside && g_regionOutsideHide) || halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d))) return false; // or another Hollow Hall
         if (pass == 0) {
@@ -9830,7 +10006,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         // gray disc at 0.6 read as gone on the gray map: izisot's beaten Fell Critter Queen, Cyclops and Sicklescythe,
         // 2026-11-12); one that came back (checked, alive) stands out again like a new one
         const bool boss = pass == 2 && IsBossSpot(d);
-        const bool standOut = pass == 2 && (!checked || (boss && !done));
+        const bool standOut = pass == 2 && !done;
         const bool bossDone = boss && done;
         const float iconSz = standOut ? size * 1.35f : bossDone ? size * 1.2f : size, iconHalf = iconSz * 0.5f;
         if (standOut || bossDone) {
@@ -9844,7 +10020,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         DrawIconRectAbs(widgetRaw, DepositIcon(d), sx - iconHalf, sy - iconHalf, iconSz, iconSz,
                         (unexplored || done) ? 0xff8c9296u : 0xffffffffu, done ? alpha * (bossDone ? 0.9f : 0.6f) : alpha);
         if (checked) {
-            const float checkSz = std::max(9.0f, size * 0.6f);
+            const float checkSz = tracking::Scale()*std::max(9.0f, size * 0.6f);
             DrawAssetRectAbs(widgetRaw, kCheckmarkPrimitive, sx + half - checkSz * 0.7f, sy + half - checkSz * 0.7f, checkSz,
                              checkSz, 0xFFFFFFFFu, 0.95f * alpha, 1.12f);
         }
@@ -9865,7 +10041,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         const OreDeposit& dep = kOreDeposits[d];
         if (pd.sy < top + kMapBannerBottom || EquipmentDeposit(d,halls::g_mapDungeon)) continue;
         if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) continue;
-        if (d!=g_revealedQuestSpot && KnowledgeDone(d) && KnowledgeGrayed(d) && g_lootedChestMode == 0) continue;
+        if (d!=g_revealedQuestSpot && HiddenSpot(d)) continue;
         if ((OutsideFocusedRegion(dep.x, dep.z) && g_regionOutsideHide) || halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d)))
             continue;
         points.push_back({static_cast<uint32_t>(d), pd.sx, pd.sy});
@@ -10045,6 +10221,28 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
                               : IsKnowledgeDeposit(hovered)  ? KnowledgeSpotName(hovered)
                                                              : OreName(kOreDeposits[hovered].ore);
     bool depositNamed = hoveredName != nullptr; // (a water source under the cursor takes the name: no height)
+    const CapsuleSpot* hoveredCapsule = nullptr;
+    if (g_oreEnabled[kCapsulesFirst] && havePlayer) {
+        for (const auto& c : g_liveCapsules) {
+            const float sx = originX + c.x * zoom, sy = originY + (mapWorldH - c.z) * zoom;
+            if (sx < left - size || sx > right + size || sy < top - size || sy > bottom + size) continue;
+            if (halls::MapHides(c.x,c.z) || (g_pinRevealMode == PinRevealMode::ExploredOnly &&
+                !IsPositionExploredByCharacter(client,c.x,c.z))) continue;
+            const bool outside = OutsideFocusedRegion(c.x,c.z);
+            if (outside && g_regionOutsideHide) continue;
+            const bool banner = sy < top + kMapBannerBottom;
+            const float alpha = banner ? 0.22f : outside ? 0.3f : 1.f;
+            if (backing) DrawAssetRectAbs(widgetRaw,kCirclePrimitive,sx-half-2,sy-half-2,size+4,size+4,0xff0a0e10u,0.55f*alpha);
+            DrawIconRectAbs(widgetRaw,kOreIcons[kCapsulesFirst],sx-half,sy-half,size,size,0xffffffffu,alpha);
+            ++drawn;
+            if (!banner && haveCursor && std::fabs(mx-sx)<=half+2 && std::fabs(my-sy)<=half+2) {
+                hoveredName=OreName(kCapsulesFirst);
+                hoveredSx=sx; hoveredSy=sy; hoveredCapsule=&c;
+                g_hoveredDepositRow=OreHash(kCapsulesFirst);
+                depositNamed=false;
+            }
+        }
+    }
     if (g_oreEnabled[kWaterFirst]) {
         for (const auto& w : g_builtWater) { // a handful: never capped, like the other point rows
             const float sx = originX + w.x * zoom;
@@ -10075,6 +10273,8 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
     const bool beaconOnDungeonMap = halls::MapActive() && hovered < kOreDepositCount && kOreDeposits[hovered].ore == kBeaconsFirst;
     if (hoveredName && !beaconOnDungeonMap) {
         NoteModHoverIcon(hoveredSx, hoveredSy);
+        if (hoveredCapsule && g_hoveredDepositRow == OreHash(kCapsulesFirst))
+            NoteModHoverPosition(hoveredCapsule->x,hoveredCapsule->y,hoveredCapsule->z);
         if (depositNamed && hovered < kOreDepositCount) {
             NoteModHoverPosition(kOreDeposits[hovered].x, kOreDeposits[hovered].topY, kOreDeposits[hovered].z);
             if (kOreDeposits[hovered].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
@@ -10345,13 +10545,13 @@ std::string EquipmentTitle(const EquipmentPin& p, int delta) {
     return title;
 }
 void DrawEquipmentBadge(void* w, const EquipmentPin& p, float x, float y, float r, int delta) {
-    const float a = map_qol::EquipmentMarks::opacity(p.found, delta);
-    const bool done = p.found == 1;
+    const bool done = p.found==1 && tracking::value[tracking::Equipment]==tracking::Gray;
+    const float a = map_qol::EquipmentMarks::opacity(done ? 1 : 0, delta);
     DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,done ? 0xff8c9296u : 0xff3cc8ffu,a);
     r -= 2.f;
     DrawAssetRectAbs(w,kCirclePrimitive,x-r,y-r,r*2,r*2,0xff10121bu,a);
     DrawIconRectAbs(w,p.gear->icon,x-r,y-r,r*2,r*2,done ? 0xff8c9296u : 0xffffffffu,a);
-    if (p.found == 1) DrawAssetRectAbs(w,kCheckmarkPrimitive,x+r-10,y+r-10,15,15,0xff80ff80u,1.f);
+    if (p.found == 1) DrawAssetRectAbs(w,kCheckmarkPrimitive,x+r-10*tracking::Scale(),y+r-10*tracking::Scale(),15*tracking::Scale(),15*tracking::Scale(),0xff80ff80u,1.f);
     if (delta) {
         const float cy = y + (delta > 0 ? -r : r);
         DrawAssetRectAbs(w,kCirclePrimitive,x-8,cy-8,16,16,0xff10121bu,1.f);
@@ -10471,7 +10671,7 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
             t = 1;
         }
         const bool underBanner = sy < top + kMapBannerBottom;
-        const bool dim = cleared || (unexplored && g_pinRevealMode == PinRevealMode::Hybrid);
+        const bool dim = (cleared && g_lootedChestMode==1) || (unexplored && g_pinRevealMode == PinRevealMode::Hybrid);
         const float alpha = (dim ? 0.55f : 1.0f) * (underBanner ? 0.22f : 1.0f) * (outside ? 0.3f : 1.0f);
         if (backing) {
             DrawAssetRectAbs(widgetRaw, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f,
@@ -10481,8 +10681,8 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
                               : IsGoldChest(c) ? (dim ? 0xff3a7f9au : 0xff3cc8ffu) // 0xAABBGGRR: gold
                                                : (dim ? 0xff7f7f7fu : 0xffd9d9d9u); // silver
         DrawIconRectAbs(widgetRaw, rowIcon, sx - half, sy - half, size, size, tint, alpha);
-        if (cleared || g_chestLootStates[c].everLooted) {
-            const float checkSz = std::max(8.0f, size * 0.6f);
+        if (ChestCheck(c)) {
+            const float checkSz = tracking::Scale()*std::max(8.0f, size * 0.6f);
             DrawAssetRectAbs(widgetRaw, kCheckmarkPrimitive, sx + half - checkSz * 0.7f, sy + half - checkSz * 0.7f,
                              checkSz, checkSz, 0xFFFFFFFFu, 0.95f * alpha, 1.12f);
         }
@@ -10585,8 +10785,10 @@ PresetSettings CurrentPresetSettings() {
     s.fog = static_cast<int>(g_fogRevealMode);
     s.pins = static_cast<int>(g_pinRevealMode);
     s.markerScale = g_customMarkerScaleIdx;
+    s.hasMarks=true;
+    s.marks=tracking::value;
     s.looted = g_lootedChestMode;
-    s.hideCompleted = g_hideCompletedPlaces;
+    s.hideCompleted = HidePlaces();
     s.regionFilter = g_regionFilterEnabled;
     s.regionMask = g_regionMask & kAllRegionsMask;
     s.regionHide = g_regionOutsideHide;
@@ -10601,7 +10803,7 @@ void ApplyPresetSettings(uint8_t* client, const PresetSettings& s) {
     const FogRevealMode fog = static_cast<FogRevealMode>(std::max(0, std::min(2, s.fog)));
     if (fog != g_fogRevealMode) ApplyFogRevealMode(fog);
     const auto pins = static_cast<PinRevealMode>(std::max(0, std::min(2, s.pins)));
-    const int looted = s.looted ? 1 : 0;
+    const int looted = s.looted;
     if (pins != g_pinRevealMode || looted != g_lootedChestMode) g_chestLootDirty = true;
     g_pinRevealMode = pins;
     g_lootedChestMode = looted;
@@ -10609,7 +10811,12 @@ void ApplyPresetSettings(uint8_t* client, const PresetSettings& s) {
         g_customMarkerScaleIdx = s.markerScale;
         ApplyCustomMarkerScale();
     }
-    g_hideCompletedPlaces = s.hideCompleted;
+    if (s.hasMarks) tracking::value=s.marks;
+    else {
+        for (int i=0;i<tracking::WorldPlaces;++i) tracking::value[i]=looted;
+        tracking::value[tracking::WorldPlaces]=tracking::value[tracking::MiniPlaces]=s.hideCompleted ? tracking::Hide : tracking::Show;
+    }
+    g_chestLootDirty=true;
     g_regionFilterEnabled = s.regionFilter;
     g_regionMask = s.regionMask & kAllRegionsMask;
     g_regionOutsideHide = s.regionHide;
@@ -10650,7 +10857,7 @@ const PanelLayout& CurrentPanelLayout();
 constexpr float kSettingsCardH = 1138.0f; // all four sections open (World Map, Minimap, Look, Filters)
 // The card's height as drawn last: its sections fold (the menu grew past 1000; 2026-11-16)
 float g_settingsCardH = kSettingsCardH;
-bool g_settingsSecClosed[4]{}; // World Map, Minimap, Look, Filters folded ([MinimapV2] SettingsClosed bits)
+bool g_settingsSecClosed[6]{false,true,true,true,true,true}; // World Map, Minimap, Look, Filters folded ([MinimapV2] SettingsClosed bits)
 float SettingsCardH() { return g_settingsCardH; }
 
 float SettingsSegWidth() {
@@ -11012,7 +11219,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     // A section's bar, drawn like the Map Key's category bars (gold + / -, capital title), the whole bar clickable.
     // Opening one folds the others, so the card always fits the screen (with all four open it ran past the bottom at
     // 1080 lines: izisot, StrangeJoe2613, 2026-11-17). Remembered (SettingsClosed).
-    auto sectionBar = [&](int idx, Str title) {
+    auto sectionBar = [&](int idx, Str title, const char* custom=nullptr) {
         const float bh = umm_lang::TallScript() ? 24.0f : 23.0f; // the Map Key's kCatRowH
         const float bx = sx + 8.0f, by = ry + 3.0f, bw = cardW - 16.0f;
         const bool hovSec = isHov(bx, by, bw, bh);
@@ -11020,11 +11227,11 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawCategoryBarAbs(widgetRaw, bx, by, bw, bh, hovSec);
         DrawLabelAbs(bx + 4.0f, by, 22.0f, bh, secOpen ? "-" : "+", hovSec ? kActiveText : kGold, 1.0f,
                      TextAlignH::Center, TextAlignV::Center);
-        DrawLabelAbs(bx + 28.0f, by, bw - 36.0f, bh, T(title), kTitle, 1.0f, TextAlignH::Left, TextAlignV::Center,
+        DrawLabelAbs(bx + 28.0f, by, bw - 36.0f, bh, custom ? custom : T(title), kTitle, 1.0f, TextAlignH::Left, TextAlignV::Center,
                      nullptr, kCategoryTitleFontScale);
         if (clicked && hovSec) {
             const bool open = g_settingsSecClosed[idx];
-            for (int k = 0; k < 4; ++k) g_settingsSecClosed[k] = true;
+            for (int k = 0; k < 6; ++k) g_settingsSecClosed[k] = true;
             g_settingsSecClosed[idx] = !open;
             secOpen = open;
             SaveMinimapConfig();
@@ -11100,71 +11307,6 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         } else if (clicked && hovPlus && g_customMarkerScaleIdx + 1 < kMarkerScaleCount) {
             ++g_customMarkerScaleIdx;
             ApplyCustomMarkerScale();
-            SaveMinimapConfig();
-            changed = true;
-        }
-        ry += kRowH;
-    }
-
-    // Row 5: Looted / Read / Beaten: [Hide] | [Greyed Out]
-    if (SetRowShown(secOpen, T(Str::LootedChests))) {
-        const float segH = 22.0f, gap = 4.0f;
-        const float btn1X = ctrlRight - segW;
-        const float btn0X = btn1X - gap - segW;
-        const float by = ry + (kRowH - segH) * 0.5f;
-
-        // A long name (the card's width is capped) is drawn a little smaller instead of running under the buttons
-        const float labelW = btn0X - (sx + 12.0f) - 10.0f;
-        const float textW = umm_lang::TextWidth(T(Str::LootedChests)) * 1.6f; // the estimate, in this font
-        const float scale = textW > labelW ? std::max(0.7f, labelW / textW) : 1.0f;
-        DrawLabelAbs(sx + 12.0f, ry, labelW, kRowH, T(Str::LootedChests), 0xffd6e6eeu, 0.96f, TextAlignH::Left,
-                     TextAlignV::Center, nullptr, scale);
-
-        bool hov0 = isHov(btn0X, by, segW, segH);
-        bool hov1 = isHov(btn1X, by, segW, segH);
-        bool act0 = (g_lootedChestMode == 0);
-        bool act1 = (g_lootedChestMode == 1);
-
-        DrawKeyButtonAbs(widgetRaw, btn0X, by, segW, segH, hov0, act0);
-        DrawLabelAbs(btn0X, by, segW, segH, T(Str::Hide), act0 ? kActiveText : (hov0 ? kText : kTextMuted),
-                     act0 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
-
-        DrawKeyButtonAbs(widgetRaw, btn1X, by, segW, segH, hov1, act1);
-        DrawLabelAbs(btn1X, by, segW, segH, T(Str::GreyedOut), act1 ? kActiveText : (hov1 ? kText : kTextMuted),
-                     act1 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
-
-        if (clicked && hov0 && g_lootedChestMode != 0) {
-            g_lootedChestMode = 0;
-            g_chestLootDirty = true;
-            SaveMinimapConfig();
-            changed = true;
-        } else if (clicked && hov1 && g_lootedChestMode != 1) {
-            g_lootedChestMode = 1;
-            g_chestLootDirty = true;
-            SaveMinimapConfig();
-            changed = true;
-        }
-        ry += kRowH;
-    }
-
-    // Row 6: Completed Places: [Show] | [Hide] (places the game shows with a check mark)
-    if (SetRowShown(secOpen, T(Str::CompletedPlaces))) {
-        const float segH = 22.0f, gap = 4.0f;
-        const float btn1X = ctrlRight - segW;
-        const float btn0X = btn1X - gap - segW;
-        const float by = ry + (kRowH - segH) * 0.5f;
-        DrawLabelAbs(sx + 12.0f, ry, btn0X - (sx + 12.0f) - 10.0f, kRowH, T(Str::CompletedPlaces), 0xffd6e6eeu, 0.96f,
-                     TextAlignH::Left, TextAlignV::Center);
-        const bool hov0 = isHov(btn0X, by, segW, segH), hov1 = isHov(btn1X, by, segW, segH);
-        const bool act0 = !g_hideCompletedPlaces, act1 = g_hideCompletedPlaces;
-        DrawKeyButtonAbs(widgetRaw, btn0X, by, segW, segH, hov0, act0);
-        DrawLabelAbs(btn0X, by, segW, segH, T(Str::Show), act0 ? kActiveText : (hov0 ? kText : kTextMuted),
-                     act0 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
-        DrawKeyButtonAbs(widgetRaw, btn1X, by, segW, segH, hov1, act1);
-        DrawLabelAbs(btn1X, by, segW, segH, T(Str::Hide), act1 ? kActiveText : (hov1 ? kText : kTextMuted),
-                     act1 ? 1.0f : 0.85f, TextAlignH::Center, TextAlignV::Center);
-        if (clicked && (hov0 || hov1) && g_hideCompletedPlaces != hov1) {
-            g_hideCompletedPlaces = hov1;
             SaveMinimapConfig();
             changed = true;
         }
@@ -11968,6 +12110,59 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
             changed = true;
         }
         ry += kRowH;
+    }
+
+    // Keep the same search, controller targets and accordion as the other settings.
+    const char* trackingHint=nullptr;
+    for (int i=0;i<tracking::Count;++i) {
+        if (i==0) sectionBar(4,Str::SecMap,"TRACKING & COMPLETION");
+        if (i==tracking::ChestMinutes) sectionBar(5,Str::SecMap,"RESPAWN TRACKING");
+        const auto& opt=tracking::options[i];
+        if (!SetRowShown(secOpen,opt.label)) continue;
+        int& v=tracking::value[i];
+        const float by=ry+(kRowH-22.f)*.5f;
+        const float width=std::min(202.f,cardW*.48f), start=ctrlRight-width;
+        const float labelW=start-sx-18.f;
+        DrawLabelAbs(sx+12,ry,labelW,kRowH,opt.label,0xffd6e6eeu,.96f,TextAlignH::Left,TextAlignV::Center,
+            nullptr,std::min(1.f,labelW/std::max(1.f,umm_lang::TextWidth(opt.label)*1.6f)));
+        if (haveCursor && mx>=sx && mx<=sx+cardW && my>=ry && my<ry+kRowH) trackingHint=opt.help;
+        auto button=[&](float x,float w,const char* text,bool active,int next) {
+            const bool over=isHov(x,by,w,22);
+            DrawKeyButtonAbs(widgetRaw,x,by,w,22,over,active);
+            DrawLabelAbs(x,by,w,22,text,active?kActiveText:over?kText:kTextMuted,1.f,TextAlignH::Center,TextAlignV::Center,
+                         nullptr,std::min(1.f,(w-4)/std::max(1.f,umm_lang::TextWidth(text)*1.5f)));
+            if (clicked && over && next!=v) {
+                v=tracking::Bound(i,next);
+                g_chestLootDirty=changed=true;
+                SaveMinimapConfig();
+            }
+        };
+        if (opt.high==2) {
+            button(start,width*.26f-3,T(Str::Hide),v==0,0);
+            button(start+width*.26f,width*.46f-3,T(Str::GreyedOut),v==1,1);
+            button(start+width*.72f,width*.28f,T(Str::Show),v==2,2);
+        } else if (opt.high==1) {
+            button(start,width*.5f-3,T(Str::Off),!v,0);
+            button(start+width*.5f,width*.5f,T(Str::On),v,1);
+        } else {
+            const bool pct=i==tracking::CheckSize;
+            const auto text=pct ? std::to_string(v)+"%" : v ? std::to_string(v)+" min" : std::string("Permanent");
+            // A click on the value returns it to the default.
+            button(start,27,"-",false,pct?v-10:v<=5?v-1:v<=60?(v-1)/5*5:(v-1)/30*30);
+            button(start+30,width-60,text.c_str(),false,opt.initial);
+            button(ctrlRight-27,27,"+",false,pct?v+10:v<5?v+1:v<60?(v/5+1)*5:(v/30+1)*30);
+        }
+        ry+=kRowH;
+    }
+    if (trackingHint && !g_creatureTipOpen && !g_hdTipOpen) {
+        const auto help=WrapUiText(trackingHint,cardW-42);
+        const float h=10.f+22.f*help.size();
+        float y=my-h-16>sy ? my-h-16 : my+22;
+        DrawFramedBoxAbs(widgetRaw,sx+6,y,cardW-12,h,kPanelFill,1.f,kGold,.92f,6.f);
+        for (const auto& line:help) {
+            DrawLabelAbs(sx+17,y+5,cardW-34,22,line.c_str(),kText,1.f,TextAlignH::Left,TextAlignV::Center);
+            y+=22;
+        }
     }
 
     // The Nearby Creatures notice over the card: what to turn on, [OK] [Don't show again]
@@ -13805,12 +14000,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         bool unmarkable = HideRowTargetAt(client, static_cast<int32_t>(atX), static_cast<int32_t>(atZ),
                                                           reach, g_hoveredDepositRow, under) &&
                                           !RowCanBeMarked(under.hashes[0]);
-                        int32_t placeX = 0, placeZ = 0;
                         const bool placeDone = unmarkable && g_hoveredDepositRow == 0u &&
-                                               ToggleDonePlaceAt(client, atX, atZ, reach, &placeX, &placeZ);
+                                               ToggleDonePlaceAt(client, atX, atZ, reach);
                         if (placeDone) {
                             unmarkable = false;
-                            NoteMarkStep(5, static_cast<float>(placeX), static_cast<float>(placeZ), 0, 0, 0, true);
                         }
                         if (unmarkable) {
                             if (g_log) g_log("Map: Ctrl+click on %08x: nothing to mark there", under.hashes[0]);
@@ -13823,12 +14016,11 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                         const float nearR = std::max(10.0f, 16.0f / zoom);
                         int kind = 0;
                         if (!placeDone && !unmarkable) {
-                            kind = ToggleManualBossNear(clickWx, clickWz, nearR, shiftM)                        ? 1
+                            kind = ToggleSummon(clickWx, clickWz, nearR) ? 7 : ToggleManualBossNear(clickWx, clickWz, nearR, shiftM)                        ? 1
                                    : ToggleUniqueFoundNear(clickWx, clickWz, nearR, shiftM)                     ? 2
                                    : ToggleLoreReadNear(clickWx, clickWz, nearR, shiftM, hitRadiusMeters)       ? 3
                                    : ToggleChestClearedNearWorldPos(clickWx, clickWz, hitRadiusMeters)          ? 4
                                                                                                                 : 0;
-                            NoteMarkStep(kind, clickWx, clickWz, nearR, shiftM, hitRadiusMeters, true);
                         }
                         const bool marked = placeDone || kind != 0;
                         g_markClickOnWorldMap = false;
@@ -14526,6 +14718,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                             if (!KeySearchRowShown(c, r)) continue;
                             const auto& rowSpec = grp.rows[r];
                             int count = hashCounts[hashIdx + r];
+                            if (rowSpec.typeHash==OreHash(kCapsulesFirst) && RefreshCapsules(client))
+                                count += static_cast<int>(g_liveCapsules.size());
                             if (g_scrollToRow != 0 && rowSpec.typeHash == g_scrollToRow) {
                                 // Find revealed this row: scroll it to the upper part of the list (clamped below)
                                 g_mapKeyScroll = std::max(0.0f, curY - contentTop - kItemRowH * 2.0f);
@@ -14625,7 +14819,10 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
 
                             // Place names match searches but never replace the row label.
                             const std::string label = RowText(rowSpec);
-                            const std::string suffix = count > 0 ? " (" + std::to_string(count) + ")" : "";
+                            const auto marks=TrackingTotals(rowSpec.typeHash);
+                            const std::string suffix = marks.total ?
+                                " ("+std::to_string(marks.total-marks.completed)+"/"+std::to_string(marks.total)+")" :
+                                count > 0 ? " (" + std::to_string(count) + ")" : "";
                             std::string rowText = label + suffix;
                             uint32_t textCol = rowOn ? 0xffd6e6eeu : kOffText; // #eee6d6 parchment
                             if (rowOn && rowSpec.typeHash == kGoldChestTypeHash) {
@@ -14664,7 +14861,27 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                                     " - " + umm_lang::T(S::Hide) + "\n" + umm_lang::T(S::ShowChestsHint);
                                 hintText = shortcut.c_str();
                                 hintY = py + curY + kItemRowH + 4.0f;
-                            } else if (hovRow && !hovRowLock) shortcutHint(rowSpec.typeHash, py + curY + kItemRowH, pointRow);
+                            } else if (hovRow && !hovRowLock) {
+                                shortcutHint(rowSpec.typeHash, py + curY + kItemRowH, pointRow);
+                                if (rowSpec.typeHash==OreHash(kCapsulesFirst)) {
+                                    shortcut = "Fixed pickup sites plus nearby intact capsules. Random drops appear within 75 m.";
+                                    hintText=shortcut.c_str();
+                                    hintY=py+curY+kItemRowH+4.f;
+                                }
+                                if (marks.total && hintText==shortcut.c_str()) {
+                                    const bool chest=!IsOreHash(rowSpec.typeHash);
+                                    const auto group=chest ? tracking::Chests : CompletionGroup(OreIndexOf(rowSpec.typeHash));
+                                    shortcut=std::to_string(marks.total-marks.completed)+" remaining / "+std::to_string(marks.total)+
+                                        " total, "+std::to_string(marks.completed)+" completed\n"+shortcut;
+                                    if (group<=tracking::Stones)
+                                        shortcut+="\n"+std::to_string(marks.completed-marks.inactive)+" reset or back, "+std::to_string(marks.inactive)+" marked";
+                                    if (tracking::value[group]==tracking::Hide && marks.inactive) shortcut+="\nCompleted markers hidden in Tracking";
+                                    if (hidden) shortcut+="\nChests hidden on this map in Settings";
+                                    if (chest && tracking::value[tracking::HideMini]) shortcut+="\nMinimap chests hidden";
+                                    if (chest && tracking::value[tracking::HideGlow]) shortcut+="\nChest Glow off";
+                                    hintText=shortcut.c_str();
+                                }
+                            }
                             if (rightClick && pointRow && hovRow && !hovRowLock && findHere) {
                                 QuickLocate(client, mapState, rowSpec.typeHash, "");
                             } else if (clicked && hovRow && !hovRowLock && isolate) {
@@ -16071,11 +16288,12 @@ void LoadMinimapConfig() {
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
-        const int closed = GetPrivateProfileIntA("MinimapV2", "SettingsClosed", 0, cfg.c_str());
-        for (int k = 0; k < 4; ++k) g_settingsSecClosed[k] = (closed >> k) & 1;
+        int closed = GetPrivateProfileIntA("MinimapV2", "SettingsClosed", 62, cfg.c_str());
+        if (closed<16) closed|=48;
+        for (int k = 0; k < 6; ++k) g_settingsSecClosed[k] = (closed >> k) & 1;
         // One section open at a time since 1.3.55: an older ini (all four open by default) keeps its first open one
         bool seenOpen = false;
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < 6; ++k) {
             if (!g_settingsSecClosed[k] && seenOpen) g_settingsSecClosed[k] = true;
             seenOpen = seenOpen || !g_settingsSecClosed[k];
         }
@@ -16162,8 +16380,17 @@ void LoadMinimapConfig() {
     g_minimapInfoBar = (infoBar != 0);
     g_minimapVisible = showMinimap != 0 || g_vanillaWorldMap; // Vanilla World Map: the minimap's cog leads to Settings
     g_minimapClockWeatherMode = (clockWeather != 0);
-    g_lootedChestMode = (lootedChestMode != 0) ? 1 : 0;
-    g_hideCompletedPlaces = GetPrivateProfileIntA("MinimapV2", "HideCompletedPlaces", 0, cfg.c_str()) != 0;
+    // Migrate the old shared mode and timer only when a category has no override.
+    {
+        using namespace tracking;
+        const int place=GetPrivateProfileIntA("MinimapV2","HideCompletedPlaces",0,cfg.c_str()) ? Hide : Show;
+        for (int i=0;i<Count;++i) {
+            const int fallback=Legacy(i,lootedChestMode,place==Hide,respawnMins);
+            const int raw=(i==ChestMinutes || i==Chests) ? fallback :
+                GetPrivateProfileIntA("Tracking",options[i].key,fallback,cfg.c_str());
+            tracking::value[i]=Bound(i,raw);
+        }
+    }
     {
         char order[128]{};
         GetPrivateProfileStringA("MinimapV2", "CategoryOrder", "", order, sizeof(order), cfg.c_str());
@@ -16173,8 +16400,7 @@ void LoadMinimapConfig() {
     umm_lang::SetClockFormat(g_clockFormat);
     g_customMarkerScaleIdx = std::max(0, std::min(kMarkerScaleCount - 1, markerScaleIdx));
     g_pinRevealMode = static_cast<PinRevealMode>(std::max(0, std::min(2, pinRevealMode)));
-    g_chestsStayLooted = respawnMins == 0;
-    g_chestRespawnMinutes = respawnMins == 0 ? 30.0f : std::max(1.0f, static_cast<float>(respawnMins));
+
     g_chestResetRadiusMeters = std::max(0.0f, static_cast<float>(resetRadius));
     ApplyCustomMarkerScale();
 
@@ -16378,7 +16604,7 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "HoverPanels", g_hoverPanels ? "1" : "0", cfg.c_str());
     {
         char sc[8];
-        std::snprintf(sc, sizeof(sc), "%d", (g_settingsSecClosed[0] ? 1 : 0) | (g_settingsSecClosed[1] ? 2 : 0) | (g_settingsSecClosed[2] ? 4 : 0) | (g_settingsSecClosed[3] ? 8 : 0));
+        std::snprintf(sc, sizeof(sc), "%d", (g_settingsSecClosed[0] ? 1 : 0) | (g_settingsSecClosed[1] ? 2 : 0) | (g_settingsSecClosed[2] ? 4 : 0) | (g_settingsSecClosed[3] ? 8 : 0) | (g_settingsSecClosed[4] ? 16 : 0) | (g_settingsSecClosed[5] ? 32 : 0));
         async_io::IniWrite("MinimapV2", "SettingsClosed", sc, cfg.c_str());
     }
     async_io::IniWrite("MinimapV2", "StackedPinsList", g_spreadPins ? "1" : "0", cfg.c_str());
@@ -16403,7 +16629,12 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "ClockWeather", buf, cfg.c_str());
     std::snprintf(buf, sizeof(buf), "%d", g_lootedChestMode);
     async_io::IniWrite("MinimapV2", "LootedChestMode", buf, cfg.c_str());
-    async_io::IniWrite("MinimapV2", "HideCompletedPlaces", g_hideCompletedPlaces ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("Chests","RespawnMinutes",std::to_string(g_chestRespawnMinutes).c_str(),cfg.c_str());
+    for (int i=0;i<tracking::Count;++i) {
+        if (i==tracking::ChestMinutes || i==tracking::Chests) continue;
+        async_io::IniWrite("Tracking",tracking::options[i].key,std::to_string(tracking::value[i]).c_str(),cfg.c_str());
+    }
+    async_io::IniWrite("MinimapV2", "HideCompletedPlaces", HidePlaces() ? "1" : "0", cfg.c_str());
     {
         std::string order;
         if (!g_categoryOrderSet) ResetCategoryOrder();
@@ -18000,15 +18231,12 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 float maxRadiusM = std::max(12.0f, 14.0f / pxPerMeterX);
                 const float shiftM = 13.0f * btnScale * 0.6f / pxPerMeterX; // as the deposits are drawn aside
                 const float nearR = std::max(10.0f, 10.0f / pxPerMeterX);
-                int32_t placeX = 0, placeZ = 0;
-                int kind = ToggleManualBossNear(clickWx, clickWz, nearR, shiftM)                   ? 1
+                int kind = ToggleSummon(clickWx, clickWz, nearR) ? 7 : ToggleManualBossNear(clickWx, clickWz, nearR, shiftM)                   ? 1
                                  : ToggleUniqueFoundNear(clickWx, clickWz, nearR, shiftM)                ? 2
                                  : ToggleLoreReadNear(clickWx, clickWz, nearR, shiftM, maxRadiusM)       ? 3
                                  : ToggleChestClearedNearWorldPos(clickWx, clickWz, maxRadiusM)          ? 4
-                                 : ToggleDonePlaceAt(client, clickWx, clickWz, std::max(8.0f, 12.0f / pxPerMeterX), &placeX, &placeZ) ? 5
+                                 : ToggleDonePlaceAt(client, clickWx, clickWz, std::max(8.0f, 12.0f / pxPerMeterX), true) ? 5
                                                                                                          : 0;
-                if (kind == 5) NoteMarkStep(5, static_cast<float>(placeX), static_cast<float>(placeZ), 0, 0, 0, false);
-                else NoteMarkStep(kind, clickWx, clickWz, nearR, shiftM, maxRadiusM, false);
                 // Nothing marked, but a marker under the cursor: it can't be marked (a quest, an Elixir Well, an ore)
                 HideRowTarget under;
                 if (kind == 0 && HideRowTargetAt(client, static_cast<int32_t>(clickWx), static_cast<int32_t>(clickWz),
@@ -18207,7 +18435,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 uint32_t savedId08 = isSlotSaved ? *reinterpret_cast<uint32_t*>(m + 0x4c)
                                                  : *reinterpret_cast<uint32_t*>(m + 0x08);
                 if (savedId08 == 0u) savedId08 = *reinterpret_cast<uint32_t*>(m + 0x08);
-                const uint32_t markerState = static_cast<uint32_t>(m[0x34]);
+                const bool nativeDone = vanillaData ? m[0x34] == 3 : NativePlaceDone(m, origHash);
 
                 uint32_t normHash = ((origHash == 0xafce0c5fu || origHash == 0x454e24f2u))
                                         ? ClassifyQuestOrRumorMarker(savedId08, m[0x35])
@@ -18233,8 +18461,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 if (rumorHere) {
                     normHash = 0x8ba7c122u;
                 } else {
-                    if (!vanillaData && ((g_hideCompletedPlaces && (markerState == 3u || visitedSanctum)) ||
-                                         (handDone && g_hideCompletedPlaces)) && origHash != 0xafce0c5fu &&
+                    if (!vanillaData && tracking::value[tracking::MiniPlaces]==tracking::Hide && (nativeDone || visitedSanctum || handDone) && origHash != 0xafce0c5fu &&
                         !IsWaypointMarker(m)) continue; // Completed Places: Hide, a place marked done by hand too
                                                         // (not the place your waypoint is on)
                     if (!IsFilterEnabled(filterEntries, filterCount, normHash)) {
@@ -18251,8 +18478,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
 
                 // In Enshrouded (0x140d1394d: cmp dword ptr [rdi+34h], 3), markerState == 3 is Completed/Cleared!
-                const bool isCleared = !rumorHere && ((markerState == 3u) || (normHash == kCompletedQuestTypeHash) || visitedSanctum || (handDone && !vanillaData));
-                if (hideClearedOnBigMap && isCleared && normHash != kCompletedQuestTypeHash) continue;
+                const bool isCleared = !rumorHere && (nativeDone || (normHash == kCompletedQuestTypeHash) || visitedSanctum || (handDone && !vanillaData));
+                if (vanillaData && hideClearedOnBigMap && isCleared && normHash != kCompletedQuestTypeHash) continue;
 
                 uint32_t displayHash = (normHash == kCompletedQuestTypeHash)
                                            ? GetQuestFilterHashForMarkerId(savedId08, false)
@@ -18276,7 +18503,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
                 if (!markerType) continue;
 
-                const bool useMuted = isCleared || normHash == 0x8ba7c122u;
+                const bool dimPlace = isCleared && (vanillaData || tracking::value[tracking::MiniPlaces]==tracking::Gray);
+                const bool useMuted = dimPlace || normHash == 0x8ba7c122u;
                 const void* iconRef = markerType + (useMuted ? 0x2c : 0x1c);
                 const auto* iconBytes = static_cast<const uint64_t*>(iconRef);
                 if (iconBytes[0] == 0 && iconBytes[1] == 0) {
@@ -18297,8 +18525,12 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                     iconSize = 22.0f * btnScale;
                 } else if (displayHash == 0xa447cba3u || displayHash == 0x6a56c5b3u || displayHash == 0x1095684eu) {
                     iconSize = 20.0f * btnScale;
-                } else if (isCleared) {
-                    alpha = 0.88f;
+                } else if (dimPlace) {
+                    // Some native markers have no muted texture. Tint the fallback too.
+                    if (!vanillaData && iconRef == markerType + 0x1c) {
+                        tint = 0xFF8C9296u;
+                        alpha = 0.55f;
+                    } else alpha = 0.88f;
                 }
 
                 if (sortCat == 4) {
@@ -18330,8 +18562,9 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
 
         UMM_LAP(PerfMmMarkers);
         // 2b. Gold, Silver & Wooden Chests directly from kChestSpawns (100% flicker-free!) (the drawing pass only)
-        if (!vanillaData && AnyChestRowEnabled() && !g_skipDraws) {
-            const void* goldIconRef = g_goldChestEnabled ? GetIconRefForType(client, kGoldChestTypeHash) : nullptr;
+        if (!vanillaData && !tracking::value[tracking::HideMini] && AnyChestRowEnabled() && !g_skipDraws) {
+            // Dungeon Spoils share the gold icon but have an independent filter.
+            const void* goldIconRef = (g_goldChestEnabled || g_spoilsEnabled) ? GetIconRefForType(client, kGoldChestTypeHash) : nullptr;
             const void* silverIconRef = g_silverChestEnabled ? GetIconRefForType(client, kSilverChestTypeHash) : nullptr;
             const void* woodIconRef = g_woodChestEnabled ? GetIconRefForType(client, kWoodChestTypeHash) : nullptr;
             // Nearby chests get an arrow saying whether they're above or below you (cellars, towers, cliffs).
@@ -18347,6 +18580,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             for (size_t c = 0; c < kTotalChestCount; ++c) {
                 const bool chestCleared = IsChestCurrentlyCleared(c);
                 if (chestCleared && g_lootedChestMode == 0) continue;
+                const bool dimChest=chestCleared && g_lootedChestMode==1;
                 const bool isGold = IsGoldChest(c), isWood = IsWoodChest(c);
                 if (!ChestRowEnabled(c)) continue;
 
@@ -18381,9 +18615,9 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 float iconSize = (isGold ? 16.5f : isWood ? 14.0f : 15.5f) * btnScale;
                 uint32_t tint = isGold ? 0xFF38C8FFu : isWood ? kWoodChestTint : 0xFFE8E4DCu;
                 float alpha = 0.96f;
-                if (chestCleared || (chestUnexplored && g_pinRevealMode == PinRevealMode::Hybrid)) {
+                if (dimChest || (chestUnexplored && g_pinRevealMode == PinRevealMode::Hybrid)) {
                     tint = isGold ? 0xFF6894ACu : isWood ? kWoodChestDimTint : 0xFF909498u;
-                    alpha = chestCleared ? 0.50f : 0.55f;
+                    alpha = dimChest ? 0.50f : 0.55f;
                 }
 
                 bool isPulsing = false;
@@ -18405,7 +18639,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
 
                 drawList.push_back(MinimapMarkerDraw{sx, sy, iconSize, iconRef, tint, alpha, 3, isPulsing,
-                                                     chestCleared || g_chestLootStates[c].everLooted, heightDir});
+                                                     ChestCheck(c), heightDir});
             }
         }
 
@@ -18448,8 +18682,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                     continue;
                 }
                 // read / defeated: the check mark; hidden or greyed like looted chests (not a boss that came back)
-                const bool checked = KnowledgeDone(d), done = checked && KnowledgeGrayed(d);
-                if (done && g_lootedChestMode == 0 && d!=g_revealedQuestSpot) continue;
+                const bool activeMark=KnowledgeGrayed(d), checked=SpotCheck(d,activeMark), done=activeMark && CompletionMode(d)!=tracking::Show;
+                if (done && CompletionMode(d)==tracking::Hide && d!=g_revealedQuestSpot) continue;
                 int8_t heightDir = 0;
                 // Plants and bait too (Gleam Root grows on lake beds, 15 m and more under the bank: asked 2026-11-18),
                 // from 6 m: a patch's height is its highest plant, and patches spread over slopes
@@ -18492,6 +18726,22 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 drawList.push_back(MinimapMarkerDraw{sx, sy, 13.0f * btnScale, kOreIcons[row], 0xFFFFFFFFu, 0.95f,
                                                      kOreCategory[row], false, false, heightDir,
                                                      aggro == 2 ? 0xff2828ffu : aggro == 1 ? 0xff20b4ffu : 0u});
+            }
+        }
+
+        if (!vanillaData && g_oreEnabled[kCapsulesFirst]) {
+            if (!g_nearCreatures) creature_live::Nearby(playerX,playerZ,75.f);
+            float y=0;
+            const bool haveY=LocalPlayerY(client,y);
+            for (const auto& c : g_liveCapsules) {
+                if (haveY && halls::MinimapOtherFloor(c.x,c.y,c.z,playerX,y,playerZ)) continue;
+                if (g_pinRevealMode==PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client,c.x,c.z)) continue;
+                float dx=c.x-playerX, dz=c.z-playerZ;
+                MmRotate(dx,dz);
+                const float sx=vcx+dx*pxPerMeterX, sy=vcy-dz*pxPerMeterY;
+                if (sx<vx+iconPad*.5f || sx>vx+vw-iconPad*.5f || sy<vy+iconPad*.5f || sy>vy+vh-iconPad*.5f) continue;
+                drawList.push_back(MinimapMarkerDraw{sx,sy,13.f*btnScale,kOreIcons[kCapsulesFirst],0xffffffffu,.95f,
+                                                      kOreCategory[kCapsulesFirst],false,false});
             }
         }
 
@@ -18563,7 +18813,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             }
             if (md.isCleared) {
                 // Draw the native completed checkmark (assets + 0xef30) on completed Shroud Roots, Vaults, POIs, or looted chests
-                float checkSz = std::max(10.0f, md.size * 0.62f);
+                float checkSz = tracking::Scale()*std::max(10.0f, md.size * 0.62f);
                 float checkX = md.sx + md.size * 0.45f - checkSz * 0.72f;
                 float checkY = md.sy + md.size * 0.45f - checkSz * 0.72f;
                 DrawAssetRectAbs(anchor.raw, kCirclePrimitive,
@@ -19122,7 +19372,7 @@ float g_cutKept = 6.0f;
 // floors go whatever the camera's tilt, as the 3D map leaves them out. (The slanted cut passes cut / sin(tilt) over
 // you, some 7 m at 6 m and 60 degrees: a room's ceiling stayed. The user, 2026-11-27: "some walls and ceilings should
 // be transparent but are not".) The game builds its projection in exe + 0xf6a050 (out, view angle, aspect, near, far;
-// called at exe + 0x87cfe8 and exe + 0x87d198 with the client's near and far): column vectors, 16 floats by column,
+// called at exe + 0x883908 and exe + 0x883ab8 with the client's near and far): column vectors, 16 floats by column,
 // depth 0 at the near plane, w = the view's z. Its depth row is replaced by the plane's own equation in view space, so
 // the near plane is that plane: what is over it has negative depth and is clipped. Depth then counts metres under the
 // plane (times 0.6, which keeps it under w to the view's corners).
@@ -19963,28 +20213,23 @@ bool Install(const GreeneyeHost* h, uint8_t* exe) {
     return true;
 }
 } // namespace room_cut
-bool BrickFocusWanted() {
-    greeneye::Lease lease;
-    return lease && g_on && g_focusMove && !g_leaving.load() && FocusFresh();
-}
 void* BrickFocusDetour(void* a, void* tree, uint8_t* params) {
-    greeneye::Lease held; // (over the game's own call too: see RawDetour)
-    const bool wanted = params && BrickFocusWanted();
+    // One lease spans the update and the original call. Nested acquisitions in
+    // this same stack frame look like abandoned calls to the hot reload gate.
+    greeneye::Lease held;
+    const bool wanted = held && params && g_on && g_focusMove && !g_leaving.load() && FocusFresh();
     if (wanted) BrickFocusMove(params);
-    {
-        greeneye::Lease lease;
-        if (lease && !g_leaving.load()) {
-            // (with the view off the field goes, and what it left out is staged again)
-            if (!g_on || GetTickCount64() - g_focusTick.load() > 1000) room_cut::Set(nullptr);
-            bool main = wanted;
-            if (!main && params && room_cut::g_ready) { // (the view off: the tree whose focus is by the view's last middle)
-                int64_t at[3];
-                std::memcpy(at, params, sizeof(at));
-                const float fx = static_cast<float>(at[0] / 4294967296.0), fz = static_cast<float>(at[2] / 4294967296.0);
-                main = std::fabs(fx - room_cut::g_midX.load()) < 600.0f && std::fabs(fz - room_cut::g_midZ.load()) < 600.0f;
-            }
-            room_cut::OnUpdate(static_cast<uint8_t*>(tree), main);
+    if (held && !g_leaving.load()) {
+        // (with the view off the field goes, and what it left out is staged again)
+        if (!g_on || GetTickCount64() - g_focusTick.load() > 1000) room_cut::Set(nullptr);
+        bool main = wanted;
+        if (!main && params && room_cut::g_ready) { // (the view off: the tree whose focus is by the view's last middle)
+            int64_t at[3];
+            std::memcpy(at, params, sizeof(at));
+            const float fx = static_cast<float>(at[0] / 4294967296.0), fz = static_cast<float>(at[2] / 4294967296.0);
+            main = std::fabs(fx - room_cut::g_midX.load()) < 600.0f && std::fabs(fz - room_cut::g_midZ.load()) < 600.0f;
         }
+        room_cut::OnUpdate(static_cast<uint8_t*>(tree), main);
     }
     return g_brickFocusNext(a, tree, params);
 }
@@ -20190,7 +20435,7 @@ void* ProjDetour1(float* out, float angle, float aspect, float nearZ, float farZ
     if (lease && g_on && g_cutMode == 1 && g_viewOk && out) LevelCut(out);
     return r;
 }
-// (the third caller, exe + 0x861261: the one each frame goes through; the other two were never called while playing,
+// (the third caller, exe + 0x867ce1: the one each frame goes through; the other two were never called while playing,
 // 2026-11-27)
 void* ProjDetour2(float* out, float angle, float aspect, float nearZ, float farZ) {
     greeneye::Lease lease;
@@ -20721,8 +20966,8 @@ bool HookCamera() {
         auto isTransform = [&](uint8_t* t) {
             return std::memcmp(t + 0x211, kDistanceRead, sizeof(kDistanceRead)) == 0 && std::memcmp(t + 0x16d, kShoulderRead, sizeof(kShoulderRead)) == 0;
         };
-        // (after a hot reload the call may already go to an earlier generation's stub: the places it has been then)
-        uint8_t* const tries[] = {transform, exe + 0xeb9ef0, exe + 0xeb9e20};
+        // (after a hot reload the call may already go to an earlier generation's stub: verify the current build's transform in that case)
+        uint8_t* const tries[] = {transform, exe + 0xeb9ef0};
         for (uint8_t* t : tries)
             if (site && t && !ok && isTransform(t)) ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -20852,7 +21097,7 @@ bool HookCamera() {
     if (g_log) g_log("Live view: voxel shading fixed for the level cut: %s", map_shader::BrickRaysFixed() ? "yes" : "no (coarse distant voxels until restart)");
     // (left out: with the renderer's alone the picture is right, and this one changed nothing seen, 2026-11-27)
     if (kFrameProjHook && g_camNext && g_renderProjNext && !g_frameProjNext) {
-        uint8_t* site = exe + 0x1be9fc; // (after lea rdx, [rbp + 0x5300]; lea rcx, [rbp + 0x7b0])
+        uint8_t* site = exe + 0x1c0c39; // Frame projection after the aspect helper
         static const uint8_t kFrameSite[] = {0x48, 0x8d, 0x8d, 0xb0, 0x07, 0x00, 0x00, 0xe8};
         bool okf = false;
         __try {
@@ -20864,7 +21109,7 @@ bool HookCamera() {
         if (g_log) g_log("Live view: frame projection hook %s", g_frameProjNext ? "installed" : "unavailable");
     }
     if (kLevelBuildHook && g_camNext && !g_camBuildNext) {
-        uint8_t* site = exe + 0x1be9fc; // (after lea rdx, [rbp + 0x5300]; lea rcx, [rbp + 0x7b0])
+        uint8_t* site = exe + 0x1c0c4c; // (after lea rdx, [rbp + 0x5330]; lea rcx, [rbp + 0x7b0])
         static const uint8_t kBuildSite[] = {0x48, 0x8d, 0x8d, 0xb0, 0x07, 0x00, 0x00, 0xe8};
         bool okb = false;
         __try {
@@ -20880,9 +21125,9 @@ bool HookCamera() {
         // (each call follows divss xmm2, xmm0: the aspect)
         static const uint8_t kProjSite[] = {0xf3, 0x0f, 0x5e, 0xd0, 0xe8};
         // (the last two build the projection from a view's own record, angle +0x54, aspect +0x58, near +0x5c, far +0x60:
-        // exe + 0x2ef06d and, in the renderer, exe + 0x47b02d; each follows movss [rsp + 0x20], xmm0. The first three
+        // exe + 0x2f23bd and, in the renderer, exe + 0x4813c7; each follows movss [rsp + 0x20], xmm0. The first three
         // fill a copy the picture is not drawn with: replaced there, nothing changed on screen, 2026-11-27.)
-        uint8_t* sites[5] = {exe + 0x87cfe8, exe + 0x87d198, exe + 0x861261, exe + 0x2ef06d, exe + 0x47b02d};
+        uint8_t* sites[5] = {exe + 0x883908, exe + 0x883ab8, exe + 0x867ce1, exe + 0x2f23bd, exe + 0x4813c7};
         void* detours[5] = {reinterpret_cast<void*>(&ProjDetour0), reinterpret_cast<void*>(&ProjDetour1), reinterpret_cast<void*>(&ProjDetour2),
                             reinterpret_cast<void*>(&ProjDetour3), reinterpret_cast<void*>(&ProjDetour4)};
         static const uint8_t kProjSiteB[] = {0xf3, 0x0f, 0x11, 0x44, 0x24, 0x20, 0xe8};
@@ -23085,11 +23330,11 @@ void DrawInner(uint8_t* client, void* w) {
         const void* icon = wood ? icons[2] : IsGoldChest(c) ? icons[0] : icons[1];
         if (!icon) continue;
         const float size = 22.0f, half = size * 0.5f;
-        DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 3.0f, sy - half - 3.0f, size + 6.0f, size + 6.0f, 0xff0a0e10u, cleared ? 0.4f : 0.7f);
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 3.0f, sy - half - 3.0f, size + 6.0f, size + 6.0f, 0xff0a0e10u, cleared && g_lootedChestMode==1 ? 0.4f : 0.7f);
         DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, wood ? kWoodChestTint : IsGoldChest(c) ? 0xff3cc8ffu : 0xffd9d9d9u,
-                        cleared ? 0.55f : 1.0f);
-        if (cleared || g_chestLootStates[c].everLooted)
-            DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
+                        cleared && g_lootedChestMode==1 ? 0.55f : 1.0f);
+        if (ChestCheck(c))
+            DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9*tracking::Scale(), sy + half - 9*tracking::Scale(), 13*tracking::Scale(), 13*tracking::Scale(), 0xFFFFFFFFu, 0.95f, 1.12f);
         hover(sx, sy, LiveChestName(c), x, y, z, nullptr, true);
     }
     // the Map Key's resource rows that are on (ore, plants, bait, materials, creatures, notes): each deposit's icon
@@ -23106,15 +23351,15 @@ void DrawInner(uint8_t* client, void* w) {
             if (!inRange(x, y, z)) continue;
             const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dp.x, dp.z);
             if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
-            const bool checked = KnowledgeDone(i), done = checked && KnowledgeGrayed(i);
-            if (done && g_lootedChestMode == 0) continue;
+            const bool activeMark=KnowledgeGrayed(i), checked=SpotCheck(i,activeMark), done=activeMark && CompletionMode(i)!=tracking::Show;
+            if (done && CompletionMode(i)==tracking::Hide) continue;
             const void* icon = DepositIcon(i);
             if (!icon || !toScreen(x, y + 0.5f, z, sx, sy)) continue;
             const float size = 20.0f, half = size * 0.5f;
             const bool dim = unexplored || done;
             DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f, 0xff0a0e10u, dim ? 0.35f : 0.55f);
             DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, dim ? 0xFF8C9296u : 0xffffffffu, dim ? 0.55f : 1.0f);
-            if (checked) DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9.0f, sy + half - 9.0f, 13.0f, 13.0f, 0xFFFFFFFFu, 0.95f, 1.12f);
+            if (checked) DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9*tracking::Scale(), sy + half - 9*tracking::Scale(), 13*tracking::Scale(), 13*tracking::Scale(), 0xFFFFFFFFu, 0.95f, 1.12f);
             hover(sx, sy, OreName(dp.ore), x, y, z);
             ++shown;
         }
@@ -24513,7 +24758,6 @@ bool ShouldDimWorldMapMarker(uint8_t* client, uint8_t* m, bool* outIsCustomPlaye
     const uint32_t uid = *reinterpret_cast<uint32_t*>(m + 0x00);
     const uint32_t typeHash = *reinterpret_cast<uint32_t*>(m + 0x30);
     const uint32_t origHash = GetMarkerOrigTypeHash(m);
-    const uint32_t markerState = static_cast<uint32_t>(m[0x34]);
     const bool isChest = ((uid & 0xFFFF0000u) == kChestMarkerUidPrefix);
     if (outIsChest) *outIsChest = isChest;
 
@@ -24528,7 +24772,7 @@ bool ShouldDimWorldMapMarker(uint8_t* client, uint8_t* m, bool* outIsCustomPlaye
 
     if (!isCustomPlayerPin && MarkerOutsideFocusedRegion(m)) return true;
     if (isChest) {
-        const bool lootedDim = (markerState == 3u && g_lootedChestMode == 1);
+        const bool lootedDim = g_lootedChestMode==1 && IsChestCurrentlyCleared((uid & 0xffffu)-1u);
         const bool hybridDim = (g_pinRevealMode == PinRevealMode::Hybrid && client &&
                                 !IsPositionExploredByCharacter(client,
                                                                *reinterpret_cast<int32_t*>(m + 0x14),
@@ -24536,6 +24780,8 @@ bool ShouldDimWorldMapMarker(uint8_t* client, uint8_t* m, bool* outIsCustomPlaye
         return lootedDim || hybridDim;
     }
     if (isCustomPlayerPin) return false;
+    if (tracking::value[tracking::WorldPlaces]==tracking::Gray && !IsWaypointMarker(m) &&
+        (NativePlaceDone(m, origHash) || IsVisitedSanctumMarker(m,origHash) || IsHandDoneMarker(m,origHash))) return true;
     if (IsMarkerUndiscovered(m, origHash)) return true;
     if (g_pinRevealMode == PinRevealMode::Hybrid && client) return !IsMarkerExplored(client, m, origHash);
     return false;
@@ -24590,7 +24836,10 @@ void DrawWorldMapMarkerIconWithOverrides(void* mapState, uint8_t* m, uint8_t* dr
     TimedApplyWorldMapMarkerIconOverrides(m, drawParams, bak);
     const bool quiet=SuppressQuestGlow(static_cast<const uint8_t*>(mapState),m,drawParams);
     float originalSize=0;
+    // Hide the native tick only for this draw. Preserve the game's quest state.
+    const bool unmarked = m && m[0x34] == 3 && SuppressNativeCompletion(m, GetMarkerOrigTypeHash(m));
     __try {
+        if (unmarked) m[0x34] = 0;
         if (quiet) {
             auto& size=*reinterpret_cast<float*>(drawParams+0x40);
             originalSize=size;
@@ -24602,6 +24851,7 @@ void DrawWorldMapMarkerIconWithOverrides(void* mapState, uint8_t* m, uint8_t* dr
         }
         g_origDrawWorldMapMarkerIcon(mapState, m, drawParams);
     } __finally {
+        if (unmarked) m[0x34] = 3;
         if (quiet) {
             drawParams[0x4c]=1;
             *reinterpret_cast<float*>(drawParams+0x40)=originalSize;
@@ -25873,6 +26123,11 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
     bool changed = false;
     const int mode = std::strcmp(value, "explored") == 0 ? 0 : std::strcmp(value, "hybrid") == 0 ? 1 : std::strcmp(value, "reveal_all") == 0 ? 2 : -1;
     if (status) {}
+    else if (std::strcmp(action,"settings")==0 && (std::strcmp(value,"tracking")==0 || std::strcmp(value,"respawn")==0)) {
+        for (bool& closed:g_settingsSecClosed) closed=true;
+        g_settingsSecClosed[std::strcmp(value,"tracking")==0 ? 4 : 5]=false;
+        (worldMap ? g_settingsOpen : g_minimapSettingsOpen)=true;
+    }
     else if (std::strcmp(action, "settings") == 0 && (std::strcmp(value, "open") == 0 || std::strcmp(value, "close") == 0)) {
         (worldMap ? g_settingsOpen : g_minimapSettingsOpen) = std::strcmp(value, "open") == 0;
     } else if (std::strcmp(action, "panel") == 0 && (std::strcmp(value, "expand") == 0 || std::strcmp(value, "collapse") == 0)) {
@@ -26562,6 +26817,10 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         g_lootSaveDirty = true;
         if (g_log) g_log("Dev: chest %zu%s marked %d", c, IsClam(c) ? " (a clam)" : "", state);
         changed = true;
+    } else if (std::strcmp(action, "summonmark") == 0) {
+        int x=0,z=0;
+        if (sscanf_s(value,"%d,%d",&x,&z)!=2 || !ToggleSummon(float(x),float(z),1.f)) return -1;
+        if (g_log) g_log("Dev: summon %d,%d marked %d",x,z,int(g_summonsDone.count(PlaceKey(x,z))));
     } else if (std::strcmp(action, "chestwhy") == 0) {
         // dev: why the chests within <value> m (default 30) of you show or not, in the log
         const float r = value && *value ? static_cast<float>(std::atof(value)) : 30.0f;

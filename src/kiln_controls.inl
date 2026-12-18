@@ -29,6 +29,10 @@ Area ActiveArea(bool map, bool play, bool editing, bool find, bool panel, bool p
 constexpr size_t words = 256 + N*32;
 constexpr size_t slots = 6;
 static_assert(inp::Binding::kMaxKeys==4 && inp::Binding::kMaxPads==2 && N<60);
+// Settings added later sit past the key slots: signature, 32 values, 32
+// requests (value+1, zero when idle). Older companions map less than this.
+constexpr size_t extraStart = words + 2*N*slots;
+constexpr size_t extraWords = 65;
 struct Changes { int values[slots]{}; };
 Changes changes[N]{};
 
@@ -114,6 +118,56 @@ void Settings(LONG* data) {
         InterlockedExchange(data+55,0);
     }
     InterlockedExchange(data+21,source);
+    // Bindings use words 128..170 and 192..234. Reserve their tails for tracking.
+    static_assert(N<=43 && tracking::Count<=20);
+    for (int i=0;i<tracking::Count;++i) {
+        const LONG request=InterlockedCompareExchange(data+236+i,0,0);
+        if (request>0 && tracking::Bound(i,request-1)==request-1 && tracking::value[i]!=request-1) {
+            tracking::value[i]=request-1;
+            g_chestLootDirty=save=true;
+        }
+        InterlockedExchange(data+172+i,tracking::value[i]);
+        if (request) InterlockedCompareExchange(data+236+i,0,request);
+    }
+    InterlockedExchange(data+171,140);
+    if (save) SaveMinimapConfig();
+}
+
+// Same setters as the map's own Settings menu. Append only: the order is the
+// companion's Fields order from ExtraField on.
+void ExtraSettings(LONG* data) {
+    bool save = false;
+    int slot = 0;
+    auto sync = [&](int current, int high, auto apply) {
+        ++slot;
+        const LONG request = InterlockedCompareExchange(data+32+slot,0,0);
+        if (request > 0 && request <= high+1 && request-1 != current) current = apply(request-1);
+        InterlockedExchange(data+slot,current);
+        if (request) InterlockedCompareExchange(data+32+slot,0,request);
+    };
+    auto flag = [&](bool& value) {
+        sync(value,1,[&](int v){ save = true; return int(value = v != 0); });
+    };
+    sync(int(g_fogRevealMode),2,[&](int v){ ApplyFogRevealMode(FogRevealMode(v)); save = true; return v; });
+    sync(g_fogRevealPct/50,10,[&](int v){ save = true; g_fogRevealPct = std::max(1,v)*50; return g_fogRevealPct/50; });
+    sync(int(g_pinRevealMode),2,[&](int v){ g_pinRevealMode = PinRevealMode(v); g_chestLootDirty = save = true; return v; });
+    sync(g_customMarkerScaleIdx,kMarkerScaleCount-1,[&](int v){ g_customMarkerScaleIdx = v; ApplyCustomMarkerScale(); save = true; return v; });
+    sync(g_clockFormat+1,2,[&](int v){ g_clockFormat = v-1; umm_lang::SetClockFormat(g_clockFormat); save = true; return v; });
+    flag(shared_pins::g_enabled);
+    flag(g_mapDesk);
+    // Saves by itself, and can refuse while the game's marker code is busy.
+    sync(g_vanillaWorldMap,1,[](int v){ SetVanillaWorldMap(v != 0); return int(g_vanillaWorldMap); });
+    flag(g_vanillaMinimap);
+    flag(g_nearCreatures);
+    flag(g_nearCreaturesHideMap);
+    flag(g_regionFilterEnabled);
+    flag(g_findExactMatch);
+    // Settings from here on are newer than signature 141: word 32 says how many this build publishes, so a companion
+    // does not read a missing one as "off".
+    sync(hdworld::g_islandBorders.load() != 0,1,[&](int v){ hdworld::g_islandBorders = v; save = true; return v; });
+    InterlockedExchange(data+32,slot);
+    static_assert(extraWords==65);
+    InterlockedExchange(data,141);
     if (save) SaveMinimapConfig();
 }
 
@@ -129,7 +183,9 @@ void Poll(LONG area = NoneActive) {
     HANDLE file = OpenFileMappingW(FILE_MAP_WRITE,FALSE,name);
     // Optional text snapshot for shortcuts outside Kiln's single default slot.
     constexpr size_t stride = 128;
-    auto data = file ? static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,(words+2*N*slots)*4)) : nullptr;
+    auto data = file ? static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,(extraStart+extraWords)*4)) : nullptr;
+    const bool extras = data != nullptr;
+    if (!data && file) data = static_cast<LONG*>(MapViewOfFile(file,FILE_MAP_WRITE,0,0,extraStart*4));
     const bool extended = data && InterlockedCompareExchange(data+126,0,0)==1;
     if (extended && !data[125]) {
         for (size_t i=0;i<N;++i)
@@ -167,6 +223,7 @@ void Poll(LONG area = NoneActive) {
             if (changed) memcpy(changes,pending,sizeof changes);
         }
         Settings(data);
+        if (extras) ExtraSettings(data+extraStart);
         InterlockedExchange(data+127,area);
         InterlockedExchange(data,LONG(N));
         UnmapViewOfFile(data);

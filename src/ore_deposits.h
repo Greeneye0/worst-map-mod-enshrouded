@@ -269,15 +269,16 @@ enum class Ore : uint16_t { // Count is 256: no longer fits a byte
     SurfaceWater,
     Pearl,
     SurvivorSoul,
+    HourglassCapsule,
     Count
 };
 
 // Map Key category of each row (0 Quests, 1 Fast Travel, 2 Shroud, 3 World, 5 Mining, 6 Materials, 7 Plants,
 // 8 Bait, 9 Trees, 10 Creatures, 11 Ground).
-constexpr uint8_t kOreCategory[] = {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 2, 3, 3, 0, 3, 3, 3, 3, 3, 7, 7, 7, 7, 7, 7, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 3, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 7, 7, 7, 8, 7, 7, 11, 11, 6, 0};
+constexpr uint8_t kOreCategory[] = {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 2, 3, 3, 0, 3, 3, 3, 3, 3, 7, 7, 7, 7, 7, 7, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 3, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 7, 7, 7, 8, 7, 7, 11, 11, 6, 0, 2};
 
 // English row names (other languages use the game's text from kOreNameLocaIds where it has one).
-constexpr const char* kOreLabels[] = {"Flintstone", "Salt", "Copper", "Clay", "Amber", "Tin", "Limestone", "Fossilized Bone", "Sulfur", "Iron", "Lapis Lazuli", "Coal", "Silver", "Amethyst", "Obsidian", "Gold", "Aquamarine", "Mother of Pearl", "Red Marble", "Diamond", "Celesthium", "Farm Soil", "Fertilised Farm Soil", "Flower Soil", "Twigs", "Bones", "Tar", "Toxic Slime", "Luminous Growth", "Underwater Luminous Growth", "Ice", "Gold Coins", "Archaic Essence", "Corncob", "Aureolin Flower", "Strawberry", "Forest Beet", "Flax", "Chamomile", "Stinging Nettle", "Indigo Plant", "Hazelnut", "Rooibos", "Bell Pepper", "Sage Leaves", "Sugar Cane", "Aloe", "Saffron", "Grapple Plant", "Shadowbloom", "Wolfsbane", "Gentian", "Taro", "Ginger", "Shiitake Mushroom", "Papyrus", "Algae", "Daylily", "Thyme", "Aurora Beans", "Prickle Pearl", "Grandleaf Cabbage", "Bloomheart Fruit", "Fire Fly", "Grasshoppers", "Scarab", "Pillbug", "Frog", "Maggots", "Springlands Trees", "Resin Trees", "Hornbeam", "Revelwood Trees", "Giant Trees", "Highlands Trees", "Date Palms", "Albaneve Trees", "Juniper", "Mountain Pine", "Birch", "Deadwood", "Veilwater Trees", "Mangrove", "Coconut Palms", "Licuala Palms", "Bamboo", "Coffee Trees", "Return Beacon", "Water Well", "Water Barrel", "Lore Note", "Boss", "Unique Weapons", "Unique Equipment", "Collectibles", "Fell Summoning Stone", "Gloomberry", "Midnight Lily", "Calla Luna", "Glimmer Gentian", "Stapelia Starflower", "Passionflower", "Gleam Root", "Capybara", "Common Goat", "Dune Armadillo", "Fae Deer", "Flightless Redtail", "Frizzy Goat", "Hophare", "Round-Billed Sailer", "Yak", "Bat", "Boar", "Crab", "Crocodile", "Cyclops", "Draconian Vulture", "Electric Bat", "Explosive Will-o'-the-Wisp", "Flaming Scorpion", "Frozen Will-o'-the-Wisp", "Fungal Friend", "Rat", "Raven", "Sabertooth", "Snow Sabertooth", "Spider", "Spider Mama", "Spitting Spider", "Stinger", "Summit Bat", "Summit Spider", "Summit Spider Mama", "Summit Spitting Spider", "Venomous Scorpion", "Venomous Stinger", "Vicious Vine", "Wasp Swarm", "Whitewing Vulture", "Wolf", "Armored Fell Thunderbrute", "Fell Banshee", "Fell Black Knight", "Fell Boar", "Fell Commander", "Fell Crab", "Fell Crimson Critter Queen", "Fell Critter", "Fell Critter Hatchling", "Fell Crusader", "Fell Cyclops", "Fell Defender I", "Fell Defender II", "Fell Exploding Critter", "Fell Flying Critter", "Fell Fungal Friend", "Fell Lancer", "Fell Marksman", "Fell Monstrosity", "Fell Scout", "Fell Scout II", "Fell Sentinel", "Fell Shackled Banshee", "Fell Sicklescythe", "Fell Soldier I", "Fell Soldier II", "Fell Soldier III", "Fell Spitting Critter", "Fell Sporehead", "Fell Squire", "Fell Striker", "Fell Thunderbrute", "Fell Vine", "Fell Vinebloom", "Fell Vulture", "Large Shroud Depthdweller", "Shroud Depthdweller", "Shroud Flayer", "Shroud Gazer", "Shroud Muck", "Shroud Stalker", "Scavenger Arsonist", "Scavenger Ballisteer", "Scavenger Blaster", "Scavenger Bully", "Scavenger Butcher", "Scavenger Cannoneer", "Scavenger Gorger Matron", "Scavenger Grizzler Matron", "Scavenger Hound", "Scavenger Miner", "Scavenger Pyreblade", "Scavenger Raven", "Scavenger Scab", "Scavenger Scalper", "Scavenger Scrapshield", "Scavenger Snow Sabertooth", "Scavenger Strayshooter", "Scavenger Summit Cannoneer", "Scavenger Summit Strayshooter", "Scavenger Tyrant", "Vukah", "Vukah Beastmaster Shaman", "Vukah Bonebreaker", "Vukah Bonehunter", "Vukah Brawler", "Vukah Lightning Shaman", "Vukah Ranger", "Vukah Sage", "Vukah Totem Shaman", "Drak'Dal Broodwarden", "Drak'Dal Chieftain", "Drak'Dal Hunter", "Drak'Dal Priest", "Drak'Dal Spearfisher", "Hydrak'Dal", "Hollow Cyclops", "Hollow Damned", "Hollow Hound", "Hollow Necromancer", "Hollow Reaper", "Hollow Skull", "Hollow Summoner", "Hollow Titan", "Hollow Wretch", "Ancient B.L.D.R. Construct", "Ancient C.R.T.R. Construct", "Ancient G.A.R.D. Construct (Burner)", "Ancient G.A.R.D. Construct (Dozer)", "Ancient G.A.R.D. Construct (Slicer)", "Ancient G.T.H.R. Construct I", "Ancient G.T.H.R. Construct II", "Ancient G.U.N.R. Construct I", "Ancient G.U.N.R. Construct II", "Ancient M.I.N.R. Construct", "Ancient S.I.R.N. Construct (Mobile)", "Ancient S.I.R.N. Construct (Static)", "Ancient S.P.D.R. Construct", "Cosmetics", "Granite", "Basalt", "Cinder Rock", "Shell Limestone", "Sandstone", "Revelwood Stone", "Blackmire Stone", "Fine Sand", "Sand", "Veilwater Basin Sand", "Cinder's Cradle Sand", "Moss", "Chanterelle", "Raw Rice", "Banana / Plantain", "Moth", "Date", "Yucca Fruit", "Roads", "Surface Water", "Pearl", "Survivor Souls"};
+constexpr const char* kOreLabels[] = {"Flintstone", "Salt", "Copper", "Clay", "Amber", "Tin", "Limestone", "Fossilized Bone", "Sulfur", "Iron", "Lapis Lazuli", "Coal", "Silver", "Amethyst", "Obsidian", "Gold", "Aquamarine", "Mother of Pearl", "Red Marble", "Diamond", "Celesthium", "Farm Soil", "Fertilised Farm Soil", "Flower Soil", "Twigs", "Bones", "Tar", "Toxic Slime", "Luminous Growth", "Underwater Luminous Growth", "Ice", "Gold Coins", "Archaic Essence", "Corncob", "Aureolin Flower", "Strawberry", "Forest Beet", "Flax", "Chamomile", "Stinging Nettle", "Indigo Plant", "Hazelnut", "Rooibos", "Bell Pepper", "Sage Leaves", "Sugar Cane", "Aloe", "Saffron", "Grapple Plant", "Shadowbloom", "Wolfsbane", "Gentian", "Taro", "Ginger", "Shiitake Mushroom", "Papyrus", "Algae", "Daylily", "Thyme", "Aurora Beans", "Prickle Pearl", "Grandleaf Cabbage", "Bloomheart Fruit", "Fire Fly", "Grasshoppers", "Scarab", "Pillbug", "Frog", "Maggots", "Springlands Trees", "Resin Trees", "Hornbeam", "Revelwood Trees", "Giant Trees", "Highlands Trees", "Date Palms", "Albaneve Trees", "Juniper", "Mountain Pine", "Birch", "Deadwood", "Veilwater Trees", "Mangrove", "Coconut Palms", "Licuala Palms", "Bamboo", "Coffee Trees", "Return Beacon", "Water Well", "Water Barrel", "Lore Note", "Boss", "Unique Weapons", "Unique Equipment", "Collectibles", "Fell Summoning Stone", "Gloomberry", "Midnight Lily", "Calla Luna", "Glimmer Gentian", "Stapelia Starflower", "Passionflower", "Gleam Root", "Capybara", "Common Goat", "Dune Armadillo", "Fae Deer", "Flightless Redtail", "Frizzy Goat", "Hophare", "Round-Billed Sailer", "Yak", "Bat", "Boar", "Crab", "Crocodile", "Cyclops", "Draconian Vulture", "Electric Bat", "Explosive Will-o'-the-Wisp", "Flaming Scorpion", "Frozen Will-o'-the-Wisp", "Fungal Friend", "Rat", "Raven", "Sabertooth", "Snow Sabertooth", "Spider", "Spider Mama", "Spitting Spider", "Stinger", "Summit Bat", "Summit Spider", "Summit Spider Mama", "Summit Spitting Spider", "Venomous Scorpion", "Venomous Stinger", "Vicious Vine", "Wasp Swarm", "Whitewing Vulture", "Wolf", "Armored Fell Thunderbrute", "Fell Banshee", "Fell Black Knight", "Fell Boar", "Fell Commander", "Fell Crab", "Fell Crimson Critter Queen", "Fell Critter", "Fell Critter Hatchling", "Fell Crusader", "Fell Cyclops", "Fell Defender I", "Fell Defender II", "Fell Exploding Critter", "Fell Flying Critter", "Fell Fungal Friend", "Fell Lancer", "Fell Marksman", "Fell Monstrosity", "Fell Scout", "Fell Scout II", "Fell Sentinel", "Fell Shackled Banshee", "Fell Sicklescythe", "Fell Soldier I", "Fell Soldier II", "Fell Soldier III", "Fell Spitting Critter", "Fell Sporehead", "Fell Squire", "Fell Striker", "Fell Thunderbrute", "Fell Vine", "Fell Vinebloom", "Fell Vulture", "Large Shroud Depthdweller", "Shroud Depthdweller", "Shroud Flayer", "Shroud Gazer", "Shroud Muck", "Shroud Stalker", "Scavenger Arsonist", "Scavenger Ballisteer", "Scavenger Blaster", "Scavenger Bully", "Scavenger Butcher", "Scavenger Cannoneer", "Scavenger Gorger Matron", "Scavenger Grizzler Matron", "Scavenger Hound", "Scavenger Miner", "Scavenger Pyreblade", "Scavenger Raven", "Scavenger Scab", "Scavenger Scalper", "Scavenger Scrapshield", "Scavenger Snow Sabertooth", "Scavenger Strayshooter", "Scavenger Summit Cannoneer", "Scavenger Summit Strayshooter", "Scavenger Tyrant", "Vukah", "Vukah Beastmaster Shaman", "Vukah Bonebreaker", "Vukah Bonehunter", "Vukah Brawler", "Vukah Lightning Shaman", "Vukah Ranger", "Vukah Sage", "Vukah Totem Shaman", "Drak'Dal Broodwarden", "Drak'Dal Chieftain", "Drak'Dal Hunter", "Drak'Dal Priest", "Drak'Dal Spearfisher", "Hydrak'Dal", "Hollow Cyclops", "Hollow Damned", "Hollow Hound", "Hollow Necromancer", "Hollow Reaper", "Hollow Skull", "Hollow Summoner", "Hollow Titan", "Hollow Wretch", "Ancient B.L.D.R. Construct", "Ancient C.R.T.R. Construct", "Ancient G.A.R.D. Construct (Burner)", "Ancient G.A.R.D. Construct (Dozer)", "Ancient G.A.R.D. Construct (Slicer)", "Ancient G.T.H.R. Construct I", "Ancient G.T.H.R. Construct II", "Ancient G.U.N.R. Construct I", "Ancient G.U.N.R. Construct II", "Ancient M.I.N.R. Construct", "Ancient S.I.R.N. Construct (Mobile)", "Ancient S.I.R.N. Construct (Static)", "Ancient S.P.D.R. Construct", "Cosmetics", "Granite", "Basalt", "Cinder Rock", "Shell Limestone", "Sandstone", "Revelwood Stone", "Blackmire Stone", "Fine Sand", "Sand", "Veilwater Basin Sand", "Cinder's Cradle Sand", "Moss", "Chanterelle", "Raw Rice", "Banana / Plantain", "Moth", "Date", "Yucca Fruit", "Roads", "Surface Water", "Pearl", "Survivor Souls", "Hourglass Capsule"};
 
 // Each row's icon (an item GUID, which is also its inventory icon, or a UI texture); zero for trees (drawn as
 // coloured areas).
@@ -544,14 +545,15 @@ constexpr uint8_t kOreIcons[][16] = {
     {0x8f, 0x18, 0xc9, 0x69, 0xa6, 0xc3, 0x9d, 0x4d, 0x9d, 0x61, 0x74, 0x9b, 0xbd, 0xff, 0xbf, 0x0b},
     {0xd4, 0xb3, 0x3e, 0x6b, 0xfc, 0x49, 0xb1, 0x4a, 0x8a, 0xb3, 0x2f, 0xe5, 0x85, 0x12, 0x92, 0xe3},
     {0xac, 0x11, 0xe0, 0x27, 0xe3, 0x89, 0x1e, 0x4b, 0x8a, 0xa6, 0xd6, 0x9a, 0xed, 0xac, 0x1a, 0x2d},
+    {0x60, 0xd7, 0x59, 0x83, 0x17, 0x14, 0xf5, 0x49, 0xbc, 0xfd, 0x13, 0xfd, 0xa8, 0xb3, 0xe1, 0x4f},
 };
 
 // Each row's name as a loca id (the FNV-1a of the item's name tag, ItemInfo +0x48, or the game text's id);
 // zero where the row has no single item.
-constexpr uint32_t kOreNameLocaIds[] = {0x23cd6322u, 0x873d2e8fu, 0x205a4eddu, 0xfe04f8f6u, 0x243434a7u, 0x0b6966e5u, 0xb1f1479bu, 0x7a0a7302u, 0x1c7005a7u, 0x0fb86a3du, 0x27e041c8u, 0x104004c3u, 0x0cf9b16du, 0x41ec1cc0u, 0x7ab37a10u, 0x947ca184u, 0x391ce0fbu, 0x60049343u, 0xe9ae881cu, 0x9eedc44au, 0x682c85aau, 0x79fcbc2cu, 0x8a700c24u, 0x9f20f60bu, 0xa811d792u, 0xb8328c48u, 0x13aa4b6cu, 0xa61f438au, 0x1fd3573eu, 0xcb9a03d7u, 0xaddc2617u, 0x6f163768u, 0x00000000u, 0xb94538edu, 0x8bb4408bu, 0x3cccad83u, 0x21804047u, 0x8a67b0e7u, 0x2fa840f5u, 0x18859331u, 0x94ab111au, 0xe5bdf999u, 0x46bfc0e1u, 0x2d145603u, 0x69af8800u, 0xf79e6a72u, 0xf610afe1u, 0x88acddc0u, 0x431100deu, 0x75779fa1u, 0x67c0fc43u, 0xe5037890u, 0x00000000u, 0x4e3b1728u, 0x7d63192du, 0x00000000u, 0x6ddc980fu, 0xf187fabdu, 0xb8dba1deu, 0xf483cd27u, 0x631d3ec5u, 0x079a21c2u, 0xd9a5995du, 0x745acf17u, 0x00000000u, 0x31fc9bacu, 0x5c6b07aau, 0x01ec0c84u, 0x92a259a7u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x8a0eeeccu, 0x7311a861u, 0xa30a8d80u, 0x00000000u, 0x00000000u, 0x00000000u, 0xb4fa3fbeu, 0xc24a877au, 0x00000000u, 0xb1a4e99cu, 0xb4b68442u, 0xb1a2a01fu, 0x11c7e120u, 0x87518efau, 0xf21efc7fu, 0xf3d6e2b1u, 0x218248c9u, 0x5642f65fu, 0xd4e56752u, 0x4211ed47u, 0xa0f6d80cu, 0x69e4d91du, 0x2fc1032fu, 0x3fcfaef8u, 0x94663d6du, 0xe635cc85u, 0xee681e57u, 0x0053f041u, 0x00000000u, 0x7b6ee000u, 0x636f66ebu, 0xd62efd42u, 0x7b512e8bu, 0xb9f2d562u, 0xd661d805u, 0x296cd0c5u, 0x2b867eecu, 0xcac174dfu, 0x33af8360u, 0xaefca653u, 0xc33cf73eu, 0x7e1bb4c3u, 0xf59a7869u, 0xa58ddffau, 0x2c532881u, 0xc2055e40u, 0x993e2591u, 0x3f31c1efu, 0x601f3549u, 0x94e88c79u, 0x8f438f3eu, 0x00000000u, 0x6692e9a6u, 0x456e56aeu, 0xd3c4af08u, 0x5a7e91c8u, 0xd4268548u, 0xffde0843u, 0xa844e820u, 0x061e96adu, 0x1056bb3au, 0x20365c77u, 0xc0391c95u, 0x6b8f74d8u, 0x231d4192u, 0x8672a3f2u, 0x6a403ec9u, 0xa2f11dacu, 0x3054fadfu, 0x3d8e106bu, 0x5e496345u, 0x8cc10115u, 0x2a52f262u, 0xafaec60au, 0x5f701f5fu, 0x5490523du, 0xad9bed89u, 0x3c347932u, 0x7c50e770u, 0xacc2879au, 0x28b79f6fu, 0x43712aefu, 0x507960bau, 0x6356582cu, 0xaf88ada6u, 0xf64307dfu, 0x0b73e5b7u, 0xaf761360u, 0xfc778f3cu, 0x12d29e29u, 0xa993363au, 0x23c73e49u, 0xd3868360u, 0xc0528f3eu, 0x41bcf61fu, 0xab8acbfcu, 0xb16de1ccu, 0xe02d0bdau, 0xdad942d9u, 0x78980755u, 0x7e334392u, 0x5a92669du, 0xa8208b0cu, 0x37d7626du, 0x31761e29u, 0x8896a327u, 0x0720fb60u, 0x0b1499afu, 0xb362c568u, 0x7e7000d7u, 0xd9c9f912u, 0xc0e5c00eu, 0x88f3f227u, 0xa1d8bac5u, 0x875a0d52u, 0x41f3fe21u, 0xb14d429fu, 0xb4b7fa3du, 0x8094de6au, 0x198d694fu, 0xf07a93f8u, 0x4c078c62u, 0x344ced56u, 0x17563fbau, 0xe4b4178cu, 0x76ab2838u, 0x93730a2cu, 0xfe4dc90fu, 0x1ac20b52u, 0xac12ea51u, 0xf85abcdau, 0x17a91cb3u, 0xe5af30e6u, 0xa34bd9b5u, 0x6298c73fu, 0xca12b27du, 0xe182f156u, 0x69377284u, 0xba6ca603u, 0x725ea091u, 0xed8923e6u, 0x8bdbd0c4u, 0xb47cf8dbu, 0x00199733u, 0xe3c1352fu, 0x8ced99c3u, 0x36eb442fu, 0x0f788067u, 0x10dee8aeu, 0x21fa3598u, 0x4ec45affu, 0x4416e89bu, 0xfe0a58f5u, 0x1648abb0u, 0x36796364u, 0x884ab0c2u, 0x32e45a4eu, 0x44fa2bb2u, 0xd0057999u, 0xf65122d8u, 0x80342da4u, 0x9c1e9adau, 0xde742bbdu, 0x2337c06fu, 0xccc9feb5u, 0x86c3ea70u, 0x183aff42u, 0x00000000u, 0x02fd92ebu, 0xb5195a83u, 0x8d8f073bu, 0x00000000u, 0x00000000u, 0x84aa3402u, 0x00000000u};
+constexpr uint32_t kOreNameLocaIds[] = {0x23cd6322u, 0x873d2e8fu, 0x205a4eddu, 0xfe04f8f6u, 0x243434a7u, 0x0b6966e5u, 0xb1f1479bu, 0x7a0a7302u, 0x1c7005a7u, 0x0fb86a3du, 0x27e041c8u, 0x104004c3u, 0x0cf9b16du, 0x41ec1cc0u, 0x7ab37a10u, 0x947ca184u, 0x391ce0fbu, 0x60049343u, 0xe9ae881cu, 0x9eedc44au, 0x682c85aau, 0x79fcbc2cu, 0x8a700c24u, 0x9f20f60bu, 0xa811d792u, 0xb8328c48u, 0x13aa4b6cu, 0xa61f438au, 0x1fd3573eu, 0xcb9a03d7u, 0xaddc2617u, 0x6f163768u, 0x00000000u, 0xb94538edu, 0x8bb4408bu, 0x3cccad83u, 0x21804047u, 0x8a67b0e7u, 0x2fa840f5u, 0x18859331u, 0x94ab111au, 0xe5bdf999u, 0x46bfc0e1u, 0x2d145603u, 0x69af8800u, 0xf79e6a72u, 0xf610afe1u, 0x88acddc0u, 0x431100deu, 0x75779fa1u, 0x67c0fc43u, 0xe5037890u, 0x00000000u, 0x4e3b1728u, 0x7d63192du, 0x00000000u, 0x6ddc980fu, 0xf187fabdu, 0xb8dba1deu, 0xf483cd27u, 0x631d3ec5u, 0x079a21c2u, 0xd9a5995du, 0x745acf17u, 0x00000000u, 0x31fc9bacu, 0x5c6b07aau, 0x01ec0c84u, 0x92a259a7u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x8a0eeeccu, 0x7311a861u, 0xa30a8d80u, 0x00000000u, 0x00000000u, 0x00000000u, 0xb4fa3fbeu, 0xc24a877au, 0x00000000u, 0xb1a4e99cu, 0xb4b68442u, 0xb1a2a01fu, 0x11c7e120u, 0x87518efau, 0xf21efc7fu, 0xf3d6e2b1u, 0x218248c9u, 0x5642f65fu, 0xd4e56752u, 0x4211ed47u, 0xa0f6d80cu, 0x69e4d91du, 0x2fc1032fu, 0x3fcfaef8u, 0x94663d6du, 0xe635cc85u, 0xee681e57u, 0x0053f041u, 0x00000000u, 0x7b6ee000u, 0x636f66ebu, 0xd62efd42u, 0x7b512e8bu, 0xb9f2d562u, 0xd661d805u, 0x296cd0c5u, 0x2b867eecu, 0xcac174dfu, 0x33af8360u, 0xaefca653u, 0xc33cf73eu, 0x7e1bb4c3u, 0xf59a7869u, 0xa58ddffau, 0x2c532881u, 0xc2055e40u, 0x993e2591u, 0x3f31c1efu, 0x601f3549u, 0x94e88c79u, 0x8f438f3eu, 0x00000000u, 0x6692e9a6u, 0x456e56aeu, 0xd3c4af08u, 0x5a7e91c8u, 0xd4268548u, 0xffde0843u, 0xa844e820u, 0x061e96adu, 0x1056bb3au, 0x20365c77u, 0xc0391c95u, 0x6b8f74d8u, 0x231d4192u, 0x8672a3f2u, 0x6a403ec9u, 0xa2f11dacu, 0x3054fadfu, 0x3d8e106bu, 0x5e496345u, 0x8cc10115u, 0x2a52f262u, 0xafaec60au, 0x5f701f5fu, 0x5490523du, 0xad9bed89u, 0x3c347932u, 0x7c50e770u, 0xacc2879au, 0x28b79f6fu, 0x43712aefu, 0x507960bau, 0x6356582cu, 0xaf88ada6u, 0xf64307dfu, 0x0b73e5b7u, 0xaf761360u, 0xfc778f3cu, 0x12d29e29u, 0xa993363au, 0x23c73e49u, 0xd3868360u, 0xc0528f3eu, 0x41bcf61fu, 0xab8acbfcu, 0xb16de1ccu, 0xe02d0bdau, 0xdad942d9u, 0x78980755u, 0x7e334392u, 0x5a92669du, 0xa8208b0cu, 0x37d7626du, 0x31761e29u, 0x8896a327u, 0x0720fb60u, 0x0b1499afu, 0xb362c568u, 0x7e7000d7u, 0xd9c9f912u, 0xc0e5c00eu, 0x88f3f227u, 0xa1d8bac5u, 0x875a0d52u, 0x41f3fe21u, 0xb14d429fu, 0xb4b7fa3du, 0x8094de6au, 0x198d694fu, 0xf07a93f8u, 0x4c078c62u, 0x344ced56u, 0x17563fbau, 0xe4b4178cu, 0x76ab2838u, 0x93730a2cu, 0xfe4dc90fu, 0x1ac20b52u, 0xac12ea51u, 0xf85abcdau, 0x17a91cb3u, 0xe5af30e6u, 0xa34bd9b5u, 0x6298c73fu, 0xca12b27du, 0xe182f156u, 0x69377284u, 0xba6ca603u, 0x725ea091u, 0xed8923e6u, 0x8bdbd0c4u, 0xb47cf8dbu, 0x00199733u, 0xe3c1352fu, 0x8ced99c3u, 0x36eb442fu, 0x0f788067u, 0x10dee8aeu, 0x21fa3598u, 0x4ec45affu, 0x4416e89bu, 0xfe0a58f5u, 0x1648abb0u, 0x36796364u, 0x884ab0c2u, 0x32e45a4eu, 0x44fa2bb2u, 0xd0057999u, 0xf65122d8u, 0x80342da4u, 0x9c1e9adau, 0xde742bbdu, 0x2337c06fu, 0xccc9feb5u, 0x86c3ea70u, 0x183aff42u, 0x00000000u, 0x02fd92ebu, 0xb5195a83u, 0x8d8f073bu, 0x00000000u, 0x00000000u, 0x84aa3402u, 0x00000000u, 0x00000000u};
 
 // Area colour of each tree and ground row (0xAABBGGRR), 0 for the others.
-constexpr uint32_t kOreAreaColors[] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xff5abf7fu, 0xff30a0f0u, 0xff6f9f3fu, 0xff4f7f2fu, 0xff3060c0u, 0xff60a7bfu, 0xff70c0e0u, 0xffbf9f6fu, 0xff9f8f4fu, 0xff7f6f2fu, 0xffd8e8e8u, 0xff6f7f8fu, 0xff8faf5fu, 0xff3f8f6fu, 0xff60d0a0u, 0xffa0c040u, 0xff40d0b0u, 0xff3f5f8fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffb8a4a0u, 0xff645050u, 0xff3850c0u, 0xffc4e4f0u, 0xff60a8e0u, 0xff80a078u, 0xff906880u, 0xffa8f0f8u, 0xff88c8e8u, 0xffa0e0b8u, 0xff5878b0u, 0xff40b078u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffa8dcf0u, 0xfff0a84au, 0u, 0u};
+constexpr uint32_t kOreAreaColors[] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xff5abf7fu, 0xff30a0f0u, 0xff6f9f3fu, 0xff4f7f2fu, 0xff3060c0u, 0xff60a7bfu, 0xff70c0e0u, 0xffbf9f6fu, 0xff9f8f4fu, 0xff7f6f2fu, 0xffd8e8e8u, 0xff6f7f8fu, 0xff8faf5fu, 0xff3f8f6fu, 0xff60d0a0u, 0xffa0c040u, 0xff40d0b0u, 0xff3f5f8fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffb8a4a0u, 0xff645050u, 0xff3850c0u, 0xffc4e4f0u, 0xff60a8e0u, 0xff80a078u, 0xff906880u, 0xffa8f0f8u, 0xff88c8e8u, 0xffa0e0b8u, 0xff5878b0u, 0xff40b078u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffa8dcf0u, 0xfff0a84au, 0u, 0u, 0u};
 
 constexpr size_t kMiningFirst = 0, kMiningCount = 21;
 constexpr size_t kMaterialsFirst = 21, kMaterialsCount = 12;
@@ -574,6 +576,7 @@ constexpr size_t kLatePlants2First = 256, kLatePlants2Count = 2;
 constexpr size_t kSurfaceFirst = 258, kSurfaceCount = 2;
 constexpr size_t kLateMaterialsFirst = 260, kLateMaterialsCount = 1;
 constexpr size_t kSoulsFirst = 261, kSoulsCount = 1;
+constexpr size_t kCapsulesFirst = 262, kCapsulesCount = 1;
 
 struct OreDeposit {
     uint16_t ore;       // Ore
@@ -582,7 +585,7 @@ struct OreDeposit {
     uint16_t amount;    // ore m^3, or plants in the patch
 };
 
-constexpr size_t kOreDepositCount = 64413;
+constexpr size_t kOreDepositCount = 64421;
 
 constexpr OreDeposit kOreDeposits[kOreDepositCount] = {
     {0, 349, 2275, 825, 1042},
@@ -64998,6 +65001,14 @@ constexpr OreDeposit kOreDeposits[kOreDepositCount] = {
     {260, 5962, 5602, 823, 1},
     {260, 5966, 5603, 822, 1},
     {260, 5971, 5594, 822, 1},
+    {262, 3669, 1696, 790, 1},
+    {262, 4781, 1298, 647, 1},
+    {262, 6203, 2506, 657, 1},
+    {262, 7816, 7919, 975, 1},
+    {262, 7825, 7907, 979, 1},
+    {262, 7838, 7930, 974, 1},
+    {262, 7841, 7905, 978, 1},
+    {262, 7865, 7902, 981, 1},
 };
 
 // Lore notes and bosses: for each deposit of those rows (kOreDeposits from kKnowledgeFirstDeposit on, same
@@ -65946,7 +65957,7 @@ constexpr KnowledgeSpot kKnowledgeSpots[kKnowledgeSpotCount] = {
 
 // Unique weapons and equipment (the same spots): the chest it is in (chest_spawns.h index; 0xffff: lying in the
 // world, or a container the mod doesn't track) and the item's icon (its GUID). Zero for lore notes and bosses.
-constexpr uint16_t kKnowledgeChest[kKnowledgeSpotCount] = {65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65, 65535, 65535, 128, 137, 65535, 65535, 65535, 799, 65535, 65535, 65535, 231, 65535, 237, 65535, 65535, 1004, 280, 65535, 293, 65535, 65535, 65535, 304, 312, 326, 350, 359, 65535, 1257, 1285, 1301, 1353, 65535, 65535, 434, 65535, 65535, 71, 65535, 65535, 650, 65535, 65535, 677, 140, 142, 65535, 198, 201, 65535, 65535, 1346, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 496, 65535, 65535, 65535, 81, 589, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 732, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 1816, 65535, 65535, 65535, 65535, 65535, 65535, 865, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 953, 65535, 65535, 65535, 65535, 65535, 2078, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 2167, 65535, 65535, 65535, 65535, 65535, 318, 1146, 65535, 65535, 65535, 65535, 341, 65535, 1212, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 1333, 65535, 1356, 401, 65535, 65535, 65535, 65535, 1432, 65535, 65535, 1459, 65535, 4, 4, 4, 4, 4, 487, 65535, 512, 536, 550, 2813, 2813, 2813, 2813, 2813, 103, 605, 617, 619, 65535, 65535, 673, 673, 674, 674, 676, 681, 163, 65535, 65535, 65535, 65535, 176, 176, 176, 176, 176, 178, 811, 65535, 65535, 858, 860, 207, 862, 65535, 65535, 65535, 221, 221, 221, 221, 221, 65535, 65535, 65535, 65535, 917, 928, 935, 65535, 936, 944, 954, 1014, 268, 1059, 1060, 1065, 1075, 1082, 1082, 1083, 1092, 1108, 1108, 1108, 1110, 1109, 1112, 1113, 1121, 1124, 1130, 1154, 1168, 1195, 344, 344, 344, 344, 1215, 1229, 1237, 1261, 1269, 370, 372, 1277, 1279, 1286, 65535, 65535, 65535, 65535, 1347, 1358, 1361, 1386, 1401, 1403, 1424, 1437, 1466, 1477, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535};
+constexpr uint16_t kKnowledgeChest[kKnowledgeSpotCount] = {65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65, 65535, 65535, 128, 137, 65535, 65535, 65535, 796, 65535, 65535, 65535, 229, 65535, 235, 65535, 65535, 997, 278, 65535, 291, 65535, 65535, 65535, 302, 310, 324, 348, 357, 65535, 1250, 1278, 1294, 1346, 65535, 65535, 432, 65535, 65535, 71, 65535, 65535, 648, 65535, 65535, 675, 140, 142, 65535, 196, 199, 65535, 65535, 1339, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 497, 65535, 65535, 65535, 81, 588, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 729, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 1809, 65535, 65535, 65535, 65535, 65535, 65535, 858, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 946, 65535, 65535, 65535, 65535, 65535, 2064, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 2153, 65535, 65535, 65535, 65535, 65535, 316, 1139, 65535, 65535, 65535, 65535, 339, 65535, 1205, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 1326, 65535, 1349, 399, 65535, 65535, 65535, 65535, 1424, 65535, 65535, 1449, 65535, 4, 4, 4, 4, 4, 488, 65535, 513, 537, 550, 2787, 2787, 2787, 2787, 2787, 103, 604, 615, 617, 65535, 65535, 671, 671, 672, 672, 674, 679, 163, 65535, 65535, 65535, 65535, 176, 176, 176, 176, 176, 177, 807, 65535, 65535, 851, 853, 205, 855, 65535, 65535, 65535, 219, 219, 219, 219, 219, 65535, 65535, 65535, 65535, 910, 921, 928, 65535, 929, 937, 947, 1007, 266, 1052, 1053, 1058, 1068, 1075, 1075, 1076, 1085, 1101, 1101, 1101, 1103, 1102, 1105, 1106, 1114, 1117, 1123, 1147, 1161, 1188, 342, 342, 342, 342, 1208, 1222, 1230, 1254, 1262, 368, 370, 1270, 1272, 1279, 65535, 65535, 65535, 65535, 1340, 1351, 1354, 1379, 1394, 1396, 1416, 1429, 1456, 1467, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535};
 constexpr uint8_t kKnowledgeIcon[kKnowledgeSpotCount][16] = {
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
     {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
@@ -69072,71 +69083,71 @@ constexpr StaticItem kStaticItems[kStaticItemCount] = {
     {0x7d2e2a41u, 3477, 2185, 848, 117},
     {0xb447fe89u, 4084, 3971, 805, 157},
     {0xfdfc81e1u, 4392, 3324, 800, 174},
-    {0x3ea66084u, 4871, 1843, 694, 204},
-    {0x2f36251du, 5004, 4268, 806, 209},
-    {0xb8328c48u, 5013, 5322, 763, 210},
-    {0x4fcd6ae3u, 5033, 5318, 780, 214},
-    {0xf79e9dd4u, 5108, 4127, 808, 219},
-    {0xb9204f8du, 5309, 5225, 815, 232},
-    {0xe35b90e4u, 5668, 6284, 784, 251},
-    {0xc3d77bb7u, 5744, 7494, 882, 254},
-    {0x13578d91u, 6239, 2984, 705, 294},
-    {0xc3d77bb7u, 6946, 7929, 1002, 337},
-    {0xc3d77bb7u, 7271, 7941, 1397, 351},
-    {0xab94c275u, 7279, 3488, 960, 352},
-    {0xcb08dacau, 7357, 8282, 906, 359},
-    {0x1c839a4bu, 7832, 1734, 817, 383},
-    {0xedb03205u, 8012, 5685, 1522, 394},
-    {0x00c1585eu, 8325, 1944, 810, 411},
-    {0xa36c4235u, 8489, 2062, 844, 422},
-    {0x4f5fb680u, 8504, 1252, 864, 423},
-    {0xf63b224fu, 9024, 3050, 752, 439},
-    {0x2d446aa4u, 254, 9083, 134, 449},
-    {0x1334504cu, 537, 8833, 190, 454},
-    {0x1334504cu, 537, 8999, 190, 455},
-    {0x1334504cu, 601, 8833, 190, 456},
-    {0x1334504cu, 601, 8999, 190, 457},
-    {0x4a035a17u, 1613, 8105, 622, 484},
-    {0x1f64b675u, 1729, 9531, 115, 490},
-    {0xca622b31u, 2507, 5645, 780, 505},
-    {0xfc9452bbu, 3106, 6877, 624, 572},
-    {0x484e8d71u, 3504, 1830, 846, 647},
-    {0xd945becau, 3565, 3583, 882, 652},
-    {0x014a9ca5u, 3575, 4396, 974, 653},
-    {0xcd46906eu, 3577, 1313, 853, 654},
-    {0x3606d89cu, 4045, 6625, 672, 723},
-    {0x8ffbf238u, 4143, 3799, 774, 739},
-    {0xd091a1dfu, 4369, 1202, 658, 778},
-    {0x930f273du, 4408, 2806, 765, 784},
-    {0x484f880au, 4686, 3491, 810, 822},
-    {0x6584a59au, 5002, 6498, 719, 870},
-    {0xbe2bd987u, 5178, 4233, 808, 907},
-    {0x9863680du, 5191, 4366, 860, 911},
-    {0xc3096514u, 5206, 4246, 805, 913},
-    {0x25c1ee4cu, 5253, 4058, 843, 921},
-    {0xbcb65a79u, 5563, 2208, 846, 964},
-    {0xfa761967u, 5745, 3918, 857, 991},
-    {0xe0434177u, 5921, 1354, 784, 1025},
-    {0x890a2298u, 5975, 1291, 777, 1035},
-    {0x78e3f64au, 6175, 3119, 696, 1066},
-    {0x208623a2u, 6667, 8703, 2076, 1128},
-    {0x0dda819du, 6708, 3531, 868, 1138},
-    {0x7d6078d8u, 6714, 2714, 827, 1139},
-    {0x57d74051u, 6920, 8137, 911, 1166},
-    {0xd9b52f05u, 7334, 9231, 1754, 1230},
-    {0xd336fd42u, 7410, 5949, 1608, 1241},
-    {0x5a755f29u, 7616, 2168, 772, 1281},
-    {0xadc8940fu, 7683, 3136, 816, 1290},
-    {0x8416a514u, 8129, 4716, 1032, 1354},
-    {0x3a522f04u, 8543, 3223, 765, 1418},
-    {0x41ec1cc0u, 8825, 5908, 1373, 1445},
-    {0xc280c0f6u, 3658, 1592, 825, 1709},
-    {0xc280c0f6u, 3678, 1435, 840, 1712},
-    {0xe69c6889u, 5245, 6080, 823, 1989},
-    {0xbaa5bf51u, 5349, 2919, 893, 2007},
-    {0x9005e32bu, 5961, 1375, 776, 2102},
-    {0x57cffa98u, 6283, 2357, 814, 2148},
-    {0x2f34c302u, 6705, 3528, 829, 2212},
+    {0x3ea66084u, 4871, 1843, 694, 202},
+    {0x2f36251du, 5004, 4268, 806, 207},
+    {0xb8328c48u, 5013, 5322, 763, 208},
+    {0x4fcd6ae3u, 5033, 5318, 780, 212},
+    {0xf79e9dd4u, 5108, 4127, 808, 217},
+    {0xb9204f8du, 5309, 5225, 815, 230},
+    {0xe35b90e4u, 5668, 6284, 784, 249},
+    {0xc3d77bb7u, 5744, 7494, 882, 252},
+    {0x13578d91u, 6239, 2984, 705, 292},
+    {0xc3d77bb7u, 6946, 7929, 1002, 335},
+    {0xc3d77bb7u, 7271, 7941, 1397, 349},
+    {0xab94c275u, 7279, 3488, 960, 350},
+    {0xcb08dacau, 7357, 8282, 906, 357},
+    {0x1c839a4bu, 7832, 1734, 817, 381},
+    {0xedb03205u, 8012, 5685, 1522, 392},
+    {0x00c1585eu, 8325, 1944, 810, 409},
+    {0xa36c4235u, 8489, 2062, 844, 420},
+    {0x4f5fb680u, 8504, 1252, 864, 421},
+    {0xf63b224fu, 9024, 3050, 752, 437},
+    {0x2d446aa4u, 254, 9083, 134, 450},
+    {0x1334504cu, 537, 8833, 190, 455},
+    {0x1334504cu, 537, 8999, 190, 456},
+    {0x1334504cu, 601, 8833, 190, 457},
+    {0x1334504cu, 601, 8999, 190, 458},
+    {0x4a035a17u, 1613, 8105, 622, 485},
+    {0x1f64b675u, 1729, 9531, 115, 491},
+    {0xca622b31u, 2507, 5645, 780, 506},
+    {0xfc9452bbu, 3106, 6877, 624, 571},
+    {0x484e8d71u, 3504, 1830, 846, 645},
+    {0xd945becau, 3565, 3583, 882, 650},
+    {0x014a9ca5u, 3575, 4396, 974, 651},
+    {0xcd46906eu, 3577, 1313, 853, 652},
+    {0x3606d89cu, 4045, 6625, 672, 720},
+    {0x8ffbf238u, 4143, 3799, 774, 736},
+    {0xd091a1dfu, 4369, 1202, 658, 775},
+    {0x930f273du, 4408, 2806, 765, 781},
+    {0x484f880au, 4686, 3491, 810, 1473},
+    {0x6584a59au, 5002, 6498, 719, 863},
+    {0xbe2bd987u, 5178, 4233, 808, 900},
+    {0x9863680du, 5191, 4366, 860, 904},
+    {0xc3096514u, 5206, 4246, 805, 906},
+    {0x25c1ee4cu, 5253, 4058, 843, 914},
+    {0xbcb65a79u, 5563, 2208, 846, 957},
+    {0xfa761967u, 5745, 3918, 857, 984},
+    {0xe0434177u, 5921, 1354, 784, 1018},
+    {0x890a2298u, 5975, 1291, 777, 1028},
+    {0x78e3f64au, 6175, 3119, 696, 1059},
+    {0x208623a2u, 6667, 8703, 2076, 1121},
+    {0x0dda819du, 6708, 3531, 868, 1131},
+    {0x7d6078d8u, 6714, 2714, 827, 1132},
+    {0x57d74051u, 6920, 8137, 911, 1159},
+    {0xd9b52f05u, 7334, 9231, 1754, 1223},
+    {0xd336fd42u, 7410, 5949, 1608, 1234},
+    {0x5a755f29u, 7616, 2168, 772, 1274},
+    {0xadc8940fu, 7683, 3136, 816, 1283},
+    {0x8416a514u, 8129, 4716, 1032, 1347},
+    {0x3a522f04u, 8543, 3223, 765, 1410},
+    {0x41ec1cc0u, 8825, 5908, 1373, 1436},
+    {0xc280c0f6u, 3658, 1592, 825, 1702},
+    {0xc280c0f6u, 3678, 1435, 840, 1705},
+    {0xe69c6889u, 5245, 6080, 823, 1975},
+    {0xbaa5bf51u, 5349, 2919, 893, 1993},
+    {0x9005e32bu, 5961, 1375, 776, 2088},
+    {0x57cffa98u, 6283, 2357, 814, 2134},
+    {0x2f34c302u, 6705, 3528, 829, 2198},
     {0x83edd787u, 1749, 8738, 820, 65535},
     {0x53b8f5dbu, 2502, 5778, 953, 65535},
     {0x6d86ccf5u, 3110, 3736, 943, 65535},

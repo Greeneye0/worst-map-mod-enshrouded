@@ -9,4 +9,3 @@
 - Added separate fixed-width, zoom-aware scale bars for the world map and minimap. Both start off.
 - Minimap distances for off-screen quests and waypoints are now off by default. Enable Show distances in Minimap settings to adjust size, text opacity and background opacity.
 - Collected equipment and building block badges now follow Hide or Grayed Out. Ctrl-click a badge to mark or unmark it.
-- Existing HD Map 1.1.0 users can keep their add-on.

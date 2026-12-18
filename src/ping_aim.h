@@ -2,6 +2,17 @@
 #include <cmath>
 #include <algorithm>
 namespace ping_aim {
+template<class Binding> bool StripFlightChord(Binding& b) {
+    int n=0;
+    for(int i=0;i<b.keyCount;++i){
+        const auto c=b.keys[i];
+        if(c.vk==4 && c.shift && !c.ctrl && !c.alt) continue; // Shift + VK_MBUTTON
+        b.keys[n++]=c;
+    }
+    const bool removed=n!=b.keyCount;
+    b.keyCount=n;
+    return removed;
+}
 enum class Action { Idle, Aim, Confirm };
 struct MapPress {
     bool held=false;

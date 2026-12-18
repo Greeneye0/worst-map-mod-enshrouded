@@ -96,7 +96,7 @@ bool InDungeonLift(float x, float y, float z, int d) {
     }
     return false;
 }
-// The vault whose box holds this spot: 12 m round its floors, 20 m under the lowest and 25 m over the highest; -1 none
+// Vault bounds span multiple levels and can include open terrain above underground rooms.
 int VaultAt(float x, float y, float z) {
     for (uint32_t d = kHallCount; d < g_dungeonCount; ++d) {
         if (d >= kCaveFirst) {
@@ -114,7 +114,9 @@ int VaultAt(float x, float y, float z) {
         const bool other = d >= kOtherFirst;
         const float below = other ? 3.0f : 20.0f, above = other ? 0.9f : 25.0f;
         if (x >= v.minX - 12.0f && x <= v.maxX + 12.0f && z >= v.minZ - 12.0f && z <= v.maxZ + 12.0f &&
-            y >= g_minY[d] - below && y <= g_maxY[d] + above)
+            y >= g_minY[d] - below && y <= g_maxY[d] + above &&
+            (d >= kHallCount + kVaultCount || OnDungeonFloor(x, y, z, static_cast<int>(d)) ||
+             InDungeonLift(x, y, z, static_cast<int>(d))))
             return static_cast<int>(d);
     }
     return -1;

@@ -1,0 +1,3 @@
+- New setting Shroud Island Borders (Settings > World Map, under HD Map): turn off the pale rim around ground that stands out of the Shroud on the HD map. Thanks to IsaacOscar for the suggestion and the translations in all 15 languages!
+- Search results from Find no longer stay on the maps after Find is reloaded while the game runs; new searches show at once.
+- Optional Kiln settings: Shroud Island Borders, and pictures for more settings (minimap rotation and border, level borders, distances, region filter, map desk).

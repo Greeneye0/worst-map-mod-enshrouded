@@ -194,6 +194,8 @@ std::unordered_set<uint16_t> g_uniqueNotFound;
 // click clears a note off the map once you're done with it (requested by reminder86)
 std::unordered_set<uint16_t> g_loreRead;
 std::unordered_set<uint16_t> g_loreUnread;
+std::unordered_set<uint64_t> g_summonsDone;
+summon_tracker::Tracker g_summonTracker;
 std::string g_bossCharacter; // empty: not known yet (marks not loaded)
 // Places the character has been at (within 50 m of the pin) that the game still has as undiscovered: some camps never
 // turn discovered (a Scavenger Camp west of Pikemead, reported by GARONNN), so they stayed grayed. Saved with the marks
@@ -211,7 +213,11 @@ bool PlaceVisited(int32_t x, int32_t z) {
 std::unordered_set<uint64_t> g_donePlaces;
 bool PlaceMarkedDone(int32_t x, int32_t z) {
     return !g_donePlaces.empty() && g_donePlaces.count(PlaceKey(x, z)) != 0;
-}std::unordered_set<uint64_t> g_notDonePlaces;
+}
+std::unordered_set<uint64_t> g_notDonePlaces;
+bool PlaceUnmarked(int32_t x, int32_t z) {
+    return !g_notDonePlaces.empty() && g_notDonePlaces.count(PlaceKey(x, z)) != 0;
+}
 bool PlaceNotDoneNear(float x, float z) {
     for (uint64_t k : g_notDonePlaces) {
         const float kx = static_cast<float>(static_cast<int32_t>(k >> 32)), kz = static_cast<float>(static_cast<int32_t>(k & 0xffffffffu));
@@ -273,6 +279,11 @@ void SaveManualBosses() {
                 std::to_string(static_cast<int32_t>(k & 0xffffffffu));
     }
     async_io::IniWrite(section.c_str(), "VisitedAt", text.c_str(), path.c_str());
+    std::string summons;
+    for (const auto& s : summon_tracker::sites)
+        if (g_summonsDone.count(PlaceKey(s.x,s.z)))
+            summons += (summons.empty() ? "" : ";") + std::to_string(s.x) + "," + std::to_string(s.z);
+    async_io::IniWrite(section.c_str(), "SummonsAt", summons.c_str(), path.c_str());
     std::vector<uint64_t> done(g_donePlaces.begin(), g_donePlaces.end());
     std::sort(done.begin(), done.end());
     text.clear();
@@ -292,18 +303,12 @@ void SaveManualBosses() {
 }
 
 // Marks the place at (x, z) done by hand, or clears the mark; false while the character isn't known yet
-bool TogglePlaceDone(int32_t x, int32_t z, bool& nowDone) {
+bool TogglePlaceDone(int32_t x, int32_t z, bool nativeDone, bool& nowDone) {
     if (g_bossCharacter.empty()) return false;
     const uint64_t k = PlaceKey(x, z);
-    if (SanctumVisitedRaw(static_cast<float>(x), static_cast<float>(z))) {
-        // a sanctum the game has as visited: its check mark comes from that; the click takes it off, or puts it back
-        g_donePlaces.erase(k);
-        nowDone = g_notDonePlaces.erase(k) != 0;
-        if (!nowDone) g_notDonePlaces.insert(k);
-    } else {
-        nowDone = g_donePlaces.insert(k).second;
-        if (!nowDone) g_donePlaces.erase(k);
-    }
+    NoteMarkStep(5, k, g_donePlaces.count(k)!=0, g_notDonePlaces.count(k)!=0);
+    const bool automatic = nativeDone || SanctumVisitedRaw(static_cast<float>(x), static_cast<float>(z));
+    nowDone = tracking::TogglePlace(g_donePlaces, g_notDonePlaces, k, automatic);
     SaveManualBosses();
     return true;
 }
@@ -340,9 +345,8 @@ void UpdateManualBosses(uint8_t* client) {
     }
     if (name.empty() || name == g_bossCharacter) return;
     g_bossCharacter = name;
-    // A previous character's badge undo must never write to this character.
-    for (auto* history : {&g_markUndo, &g_markRedo})
-        std::erase_if(*history, [](const MarkStep& s) { return s.kind == 6; });
+    g_markUndo.clear();
+    g_markRedo.clear();
     async_io::Flush(); // the writer's queue on disk before reading
     const std::string path = greeneye::SavePath("defeated_bosses.ini");
     const std::string section = "Character_" + name;
@@ -400,6 +404,8 @@ void UpdateManualBosses(uint8_t* client) {
     };
     loadPlaces("VisitedAt", g_visitedPlaces);
     loadPlaces("DoneAt", g_donePlaces);
+    loadPlaces("SummonsAt", g_summonsDone);
+    g_summonTracker.reset();
     loadPlaces("NotDoneAt", g_notDonePlaces);
     if (legacy) SaveManualBosses();
     if (g_log)
@@ -435,6 +441,8 @@ size_t ClamOfDeposit(size_t d) {
 }
 
 bool KnowledgeDone(size_t d) {
+    if (d < kOreDepositCount && kOreDeposits[d].ore == kSummonsFirst)
+        return g_summonsDone.count(PlaceKey(kOreDeposits[d].x,kOreDeposits[d].z)) != 0;
     // A Pearl spot: its clam, like a chest: the check mark once it has been looted
     if (const size_t clam = ClamOfDeposit(d); clam < kTotalChestCount)
         return g_chestLootStates[clam].everLooted || g_chestLootStates[clam].looted;
@@ -471,12 +479,35 @@ bool BossDeadNow(size_t d) {
     return IsBossSpot(d) && g_bossDead.count(static_cast<uint16_t>(d - kKnowledgeFirstDeposit)) != 0;
 }
 
-// Grayed out (or hidden with Looted Chests: Hide): a lore note read, a unique item found, a boss beaten and still dead.
-// The check mark goes with KnowledgeDone: a boss that came back keeps it.
+tracking::Field CompletionGroup(size_t ore) {
+    using namespace tracking;
+    if (ore==kSummonsFirst) return Stones;
+    if (ore==kBossesFirst) return Bosses;
+    if (ore==kLoreFirst) return Lore;
+    if (ore==kSoulsFirst) return Souls;
+    if (ore==kCosmeticFirst) return Cosmetics;
+    if (ore==kUniqueFirst+2) return Collectibles;
+    if (ore==kLateMaterialsFirst) return Chests;
+    return Equipment;
+}
+int CompletionMode(size_t d) { return tracking::value[CompletionGroup(kOreDeposits[d].ore)]; }
+
+// Completion history survives a reset. Only an active mark affects Hide/Gray and Glow.
 bool KnowledgeGrayed(size_t d) {
-    // a clam: grayed (or hidden) while it is looted; refilled, it keeps only its check mark
-    if (const size_t clam = ClamOfDeposit(d); clam < kTotalChestCount) return g_chestLootStates[clam].looted;
-    return KnowledgeDone(d) && (!IsBossSpot(d) || BossDeadNow(d));
+    if (d>=kOreDepositCount) return false;
+    const auto& dep=kOreDeposits[d];
+    if (dep.ore==kSummonsFirst)
+        return tracking::Active(KnowledgeDone(d),g_stoneTimers.count(PlaceKey(dep.x,dep.z))!=0,tracking::value[tracking::StoneMinutes]);
+    if (const size_t clam=ClamOfDeposit(d); clam<kTotalChestCount) return IsChestCurrentlyCleared(clam);
+    if (IsBossSpot(d)) return tracking::Active(KnowledgeDone(d),BossDeadNow(d),tracking::value[tracking::BossMinutes]);
+    return KnowledgeDone(d);
+}
+bool HiddenSpot(size_t d) { return d<kOreDepositCount && CompletionMode(d)==tracking::Hide && KnowledgeGrayed(d); }
+bool SpotCheck(size_t d,bool active) {
+    if (!KnowledgeDone(d)) return false;
+    const auto group=CompletionGroup(kOreDeposits[d].ore);
+    if (group>tracking::Stones) return true;
+    return tracking::Checked(true,active,tracking::value[tracking::KeepChest+group]);
 }
 
 std::string BossTimersText() {
@@ -782,19 +813,25 @@ void NoteVisitedPlaces(uint8_t* client) {
 
 // The dead bosses' timers: like a looted chest's, they run while the boss's scene chunk is unloaded and it is outside
 // every build zone. allAway: time while everyone was away (the chunks were all unloaded).
-void AdvanceBossTimers(double dtSec, double respawnSec, const BuildZoneBox* zones, size_t numZones, bool allAway) {
+void AdvanceBossTimers(double dtSec, const BuildZoneBox* zones, size_t numZones, bool allAway) {
+    for (const auto& site:summon_tracker::sites) {
+        auto it=g_stoneTimers.find(PlaceKey(site.x,site.z));
+        if (it==g_stoneTimers.end()) continue;
+        bool blocked=!allAway && SceneChunkLoadedAt(float(site.x),float(site.z));
+        for (size_t z=0;z<numZones && !blocked;++z)
+            blocked=site.x>=zones[z].minX && site.x<=zones[z].maxX && site.z>=zones[z].minZ && site.z<=zones[z].maxZ;
+        if (tracking::Expired(it->second,dtSec,blocked,tracking::value[tracking::StoneMinutes])) {
+            g_stoneTimers.erase(it);
+            g_lootSaveDirty=true;
+        }
+    }
     for (auto it = g_bossDead.begin(); it != g_bossDead.end();) {
         const OreDeposit& dep = kOreDeposits[kKnowledgeFirstDeposit + it->first];
         bool inZone = false;
         for (size_t z = 0; z < numZones && !inZone; ++z)
             inZone = dep.x >= zones[z].minX && dep.x <= zones[z].maxX && dep.z >= zones[z].minZ && dep.z <= zones[z].maxZ;
-        if (inZone || (!allAway && SceneChunkLoadedAt(dep.x, dep.z))) {
-            it->second = 0.0;
-            ++it;
-            continue;
-        }
-        it->second += dtSec;
-        if (it->second < respawnSec) {
+        const bool blocked=inZone || (!allAway && SceneChunkLoadedAt(dep.x,dep.z));
+        if (!tracking::Expired(it->second,dtSec,blocked,tracking::value[tracking::BossMinutes])) {
             ++it;
             continue;
         }
@@ -831,7 +868,7 @@ int StackSide(size_t d) {
     bool partnerShown = false;
     if (bossPartner[i] >= 0) {
         const size_t other = kKnowledgeFirstDeposit + static_cast<size_t>(bossPartner[i]);
-        partnerShown = g_oreEnabled[kOreDeposits[other].ore] && !(g_lootedChestMode == 0 && KnowledgeGrayed(other));
+        partnerShown = g_oreEnabled[kOreDeposits[other].ore] && !(HiddenSpot(other));
     }
     if (IsUniqueSpot(d) && kKnowledgeChest[i] < kTotalChestCount)
         partnerShown = partnerShown || ChestRowEnabled(kKnowledgeChest[i]);
@@ -853,7 +890,7 @@ bool UniqueSpotCloser(float wx, float wz, float distSq, float shiftMeters) {
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         if (!IsUniqueSpot(d) || !g_oreEnabled[kOreDeposits[d].ore]) continue;
-        if (g_lootedChestMode == 0 && KnowledgeGrayed(d)) continue; // hidden
+        if (HiddenSpot(d)) continue; // hidden
         if (MarkClickSkipsSpot(kOreDeposits[d].x, kOreDeposits[d].topY, kOreDeposits[d].z)) continue;
         const float dx = kOreDeposits[d].x + StackSide(d) * shiftMeters - wx, dz = kOreDeposits[d].z - wz;
         if (dx * dx + dz * dz <= distSq) return true;
@@ -870,7 +907,7 @@ bool ToggleManualBossNear(float wx, float wz, float maxRadiusMeters, float shift
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         if (!IsBossSpot(d)) continue;
-        if (g_lootedChestMode == 0 && KnowledgeGrayed(d)) continue; // hidden
+        if (HiddenSpot(d)) continue; // hidden
         if (MarkClickSkipsSpot(kOreDeposits[d].x, kOreDeposits[d].topY, kOreDeposits[d].z)) continue;
         const float dx = kOreDeposits[d].x + StackSide(d) * shiftMeters - wx, dz = kOreDeposits[d].z - wz;
         if (dx * dx + dz * dz < best) {
@@ -881,8 +918,10 @@ bool ToggleManualBossNear(float wx, float wz, float maxRadiusMeters, float shift
     if (bestSpot == kKnowledgeSpotCount || UniqueSpotCloser(wx, wz, best, shiftMeters)) return false;
     const auto s = static_cast<uint16_t>(bestSpot);
     const size_t d = kKnowledgeFirstDeposit + bestSpot;
+    NoteMarkStep(1, s, g_manualBosses.count(s)!=0, g_notBeatenBosses.count(s)!=0,
+                 g_bossDead.count(s) ? g_bossDead.at(s) : -1);
     // Steps: beaten (grayed, dead) -> came back (its check mark stays) -> never beaten -> beaten
-    if (BossDeadNow(d)) {
+    if (BossDeadNow(d) && tracking::value[tracking::BossMinutes]) {
         g_bossDead.erase(s);
         g_lootSaveDirty = true;
         AnnounceMarkState(KnowledgeSpotName(d), umm_lang::Str::MarkRespawned);
@@ -890,6 +929,7 @@ bool ToggleManualBossNear(float wx, float wz, float maxRadiusMeters, float shift
         return true;
     }
     const bool beaten = !KnowledgeDone(d);
+    if (!beaten && g_bossDead.erase(s)) g_lootSaveDirty=true;
     g_manualBosses.erase(s);
     g_notBeatenBosses.erase(s);
     if (beaten != KnowledgeDoneInGame(d)) (beaten ? g_manualBosses : g_notBeatenBosses).insert(s);
@@ -929,6 +969,8 @@ bool ToggleEquipment(uint32_t marker) {
     const auto* gear = EquipmentFor(marker);
     auto* client = GetUiClient();
     if (!gear || !client || g_bossCharacter.empty()) return false;
+    const int old=g_equipmentMarks.resolve(gear->item,-1);
+    NoteMarkStep(6, gear->item, old==1, old==0);
     const int found = g_equipmentMarks.toggle(gear->item, EquipmentJournal(client, *gear));
     const auto section = "Character_" + g_bossCharacter;
     const auto key = "Equipment_" + std::to_string(gear->item);
@@ -942,12 +984,11 @@ bool ToggleEquipment(uint32_t marker) {
 
 bool MarkEquipment(uint32_t marker) {
     if (!ToggleEquipment(marker)) return false;
-    NoteMarkStep(6, 0, 0, 0, 0, 0, true, marker);
     return true;
 }
 
 // Ctrl + left click near (wx, wz): marks the nearest shown unique item found, or clears the mark. One in a tracked chest
-// follows the chest, so the click marks that chest looted (or not), even with the chest rows off.
+// can be overridden independently of that chest's loot state.
 bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shiftMeters) {
     if (g_bossCharacter.empty()) return false;
     float best = maxRadiusMeters * maxRadiusMeters;
@@ -955,7 +996,7 @@ bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shif
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         if (!IsUniqueSpot(d) || !g_oreEnabled[kOreDeposits[d].ore]) continue;
-        if (g_lootedChestMode == 0 && KnowledgeGrayed(d)) continue; // hidden
+        if (HiddenSpot(d)) continue; // hidden
         if (MarkClickSkipsSpot(kOreDeposits[d].x, kOreDeposits[d].topY, kOreDeposits[d].z)) continue;
         const float dx = kOreDeposits[d].x + StackSide(d) * shiftMeters - wx, dz = kOreDeposits[d].z - wz;
         if (dx * dx + dz * dz < best) {
@@ -970,24 +1011,15 @@ bool ToggleUniqueFoundNear(float wx, float wz, float maxRadiusMeters, float shif
         for (const auto& gear : kEquipmentItems)
             if (gear.item == item) return ToggleEquipment(gear.marker);
     }
-    const uint16_t chest = kKnowledgeChest[bestSpot];
-    if (chest < kTotalChestCount) {
-        ChestLootState& st = g_chestLootStates[chest];
-        st.looted = st.everLooted = !st.everLooted; // found for good once looted, so the mark follows that
-        st.elapsedOutOfBuildZoneSec = 0.0;
-        g_chestLootDirty = true;
-        g_lootSaveDirty = true;
-        ShareChestState(chest, st.looted);
-        AnnounceMark(KnowledgeSpotName(kKnowledgeFirstDeposit + bestSpot), 0, st.looted);
-        if (g_log) g_log("Unique items: spot %zu, chest %u marked %s by hand", bestSpot, chest, st.looted ? "looted" : "not looted");
-        return true;
-    }
     const auto s = static_cast<uint16_t>(bestSpot);
-    // flipped from what it shows now: a mark by hand only where it differs from the game's answer
-    const bool found = !KnowledgeDone(kKnowledgeFirstDeposit + bestSpot);
+    NoteMarkStep(2, s, g_uniqueFound.count(s)!=0, g_uniqueNotFound.count(s)!=0);
+    const auto d = kKnowledgeFirstDeposit + bestSpot;
+    const bool found = !KnowledgeDone(d);
     g_uniqueFound.erase(s);
     g_uniqueNotFound.erase(s);
-    if (found != KnowledgeDoneInGame(kKnowledgeFirstDeposit + bestSpot)) (found ? g_uniqueFound : g_uniqueNotFound).insert(s);
+    // Compare with all automatic sources, including chest history. Changing a
+    // collectible must never change or broadcast the linked chest's loot state.
+    if (found != KnowledgeDone(d)) (found ? g_uniqueFound : g_uniqueNotFound).insert(s);
     SaveManualBosses();
     AnnounceMark(KnowledgeSpotName(kKnowledgeFirstDeposit + bestSpot), 0, found);
     if (g_log) g_log("Unique items: spot %u marked %s by hand", s, found ? "found" : "not found");
@@ -1004,7 +1036,7 @@ bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMe
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         if (!IsLoreSpot(d)) continue;
-        if (g_lootedChestMode == 0 && KnowledgeGrayed(d)) continue; // hidden
+        if (HiddenSpot(d)) continue; // hidden
         if (MarkClickSkipsSpot(kOreDeposits[d].x, kOreDeposits[d].topY, kOreDeposits[d].z)) continue;
         const float dx = kOreDeposits[d].x + StackSide(d) * shiftMeters - wx, dz = kOreDeposits[d].z - wz;
         if (dx * dx + dz * dz < best) {
@@ -1015,7 +1047,7 @@ bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMe
     if (bestSpot == kKnowledgeSpotCount) return false;
     const float chestReach = std::min(best, chestRadiusMeters * chestRadiusMeters);
     for (size_t c = 0; c < kTotalChestCount; ++c) {
-        if (!ChestRowEnabled(c) || (g_chestLootStates[c].looted && g_lootedChestMode == 0) || MarkClickSkipsChest(c)) continue;
+        if (!ChestRowEnabled(c) || (IsChestCurrentlyCleared(c) && g_lootedChestMode == 0) || MarkClickSkipsChest(c)) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float dx = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f - wx;
         const float dz = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f - wz;
@@ -1023,6 +1055,7 @@ bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMe
     }
     const auto s = static_cast<uint16_t>(bestSpot);
     const size_t d = kKnowledgeFirstDeposit + bestSpot;
+    NoteMarkStep(3, s, g_loreRead.count(s)!=0, g_loreUnread.count(s)!=0);
     const bool read = !KnowledgeDone(d);
     g_loreRead.erase(s);
     g_loreUnread.erase(s);
@@ -1035,6 +1068,7 @@ bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMe
 
 // A row whose markers Ctrl + click marks: chests, bosses, unique items, lore notes. Any other marker's click hides its row.
 bool RowCanBeMarked(uint32_t rowHash) {
+    if (rowHash == OreHash(kSummonsFirst)) return true;
     if (rowHash == kGoldChestTypeHash || rowHash == kSilverChestTypeHash || rowHash == kWoodChestTypeHash ||
         rowHash == kSpoilsTypeHash) return true;
     if (rowHash == OreHash(kLateMaterialsFirst)) return true; // Pearl: the clams are chests

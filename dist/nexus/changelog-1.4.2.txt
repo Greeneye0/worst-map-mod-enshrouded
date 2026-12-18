@@ -1,0 +1,5 @@
+- Hourglass Capsule now shows eight known sites, up from three. Thanks to Offshade and their husband for testing and reporting both issues!
+- The 75 m scanner now shows nearby intact capsules on the world map, minimap and in Find. Nearby pins disappear when you leave range.
+- The Hourglass Capsule count now includes nearby detections without counting known sites twice.
+- Find now includes nearby capsules when searching hidden categories and respects explored-area visibility when filtering.
+- Fixed the minimap switching to a dungeon map while standing outside above a vault.

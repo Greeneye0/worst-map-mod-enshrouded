@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.3.75
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.3
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -9,7 +9,7 @@ a minimap on your HUD, and G G to make what's nearby glow through walls.
 OPTIONAL KILN CONTROLS
 ----------------------
 In Kiln, import the universal ZIP and keep Greeneye enabled. For Kiln controls, enable
-The Worst Map Mod - Optional Kiln Settings
+The Worst Map Mod Settings
 in the client profile. The Greeneye runtime component must be installed in Kiln.
 After entering a world, use Kiln > Keys for map shortcuts and Kiln > Settings >
 The Worst Map Mod for map options. Map Enabled pauses or resumes the mod.
@@ -94,22 +94,21 @@ On the right of the world map.
   Backquote, Insert, Delete, Home, End, or None for no key. Under [Keys] too: Glow= (G G's
   key, G at first) and MinimapMouse= (the keys held for the minimap's mouse, Shift+Alt at
   first: up to three of Shift, Ctrl, Alt and a key, joined with +).
-- Every gold and silver chest in the world is included: all 448 gold and 1032 silver
+- Every gold and silver chest in the world is included: all 449 gold and 1031 silver
   chests have their own filter rows. WOODEN CHEST (World & Resources, off at first): the
-  world's 1562 wooden chests, wooden sarcophagi and locked wooden chests. The Hollow Halls' 66
-  end-room sarcophagi count as gold chests.
+  world's 1561 wooden chests, wooden sarcophagi and locked wooden chests. The Hollow Halls' 66
+  end-room sarcophagi have their own Dungeon Spoils Chests row.
 - FILTER LOCKS: the padlock left of a switch locks that filter. A locked filter keeps its ON
   or OFF through SHOW ALL / HIDE ALL, reloads and updates (a locked category also keeps it
   open or closed); you can still click it. Hold SHOW ALL or HIDE ALL to change locked
   filters too. Settings > Filter Locks > Remove All unlocks everything.
 - LORE NOTES (QUESTS & RUMORS): every note and diary in the world, 574. Notes you've read
-  are hidden or grayed out (Settings > Looted / Read / Beaten); unread ones are drawn
+  follow Settings > Tracking & Completion > Read lore; unread ones are drawn
   bigger on an amber ring so they stand out. Hover one for its title. Ctrl + left click one
   to mark it read (or not read) by hand, saved per character.
 - BOSSES (WORLD & RESOURCES): the world's bosses, named like their health bar. A boss you've
-  beaten gets a check mark for good; it's hidden or grayed out only while it's dead, until it
-  comes back by the same rule as a looted chest (its 256 m square reset 30 minutes after everyone
-  left). A boss you kill is seen dying when you're there, so beating one again grays it too. The
+  beaten gets a check. By default it returns to full color after an estimated 30 minutes
+  away or when seen alive. Set Boss reset to Permanent to keep it marked. The
   game keeps no record of beating some of them, and the mod can't see the Fell Critter Queens and
   the Fog Predator: Ctrl + left click a boss on the map to step it: beaten (grayed), came back
   (check mark only), never beaten. The beaten marks are saved per character, the timers per world.
@@ -273,11 +272,23 @@ ignore the keyboard.
 - Minimap Info Bar: off hides the bar under the minimap; the cog moves to the map's
   bottom-left corner, and [ and ] still zoom. With Show Minimap off and the info bar on, the
   bar (time, weather, cog) stays on screen by itself.
-- Looted / Read / Beaten  hide looted chests, read lore notes and beaten bosses, or gray them
-                         out with a check mark.
-- Completed Places     SHOW or HIDE the places the game marks done (cleared roots, used
-                       obelisks, cleared vaults) and the Flame and Night Sanctums you've
-                       visited. Shown, visited sanctums get a check mark.
+- TRACKING & COMPLETION. Choose Hide, Grayed Out or Show for each category.
+  Show keeps the usual pin color. Fog, region and Map Key filters still apply.
+  Completed places have separate world map and minimap options. Chest visibility
+  on the minimap and in Glow is independent of world and dungeon map visibility.
+  Glow skips looted chests and defeated bosses.
+- RESPAWN TRACKING. Use - and + to adjust the estimated minutes away for
+  chests and clams, bosses and Fell Summoning Stones. Click the value to restore
+  30 minutes. At zero (Permanent), the completion mode applies indefinitely.
+  Keep check controls the tick after reset. Turning it off preserves your history.
+  These settings affect the map only. They do not change game spawns.
+  The optional Kiln companion mirrors these under Tracking and Respawn.
+- Map Key counts show how many locations you still need to complete out of the
+  total, including locations hidden by filters. Hover the row for a breakdown.
+  Hover marked pins for timing. A reset can restore color without changing counts.
+- Fell Summoning Stones count when the summoned enemy is defeated. Their timer
+  estimates a marker reset. It cannot tell if you have the materials to summon.
+- Hourglass Capsule under Shroud & Vaults shows eight known sites plus intact capsules the game has loaded within 75 m horizontally. Nearby detections disappear when you leave range. A site marker does not guarantee a refill is still there.
 - Filter Locks         how many filters are locked; REMOVE ALL unlocks them.
 - Nearby Creatures Only (MINIMAP), off at first: see CREATURES. Hide on World Map is under it.
 - Map Desk (LOOK): see MAP DESK.
@@ -317,8 +328,7 @@ Everything is remembered.
 
 LOOTED CHESTS
 -------------
-Open a gold or silver chest and the mod marks it looted: hidden, or grayed out with a check
-mark (Settings > Looted / Read / Beaten). Once it refills it's drawn as usual again but keeps
+Opening a chest marks it looted (Tracking & Completion). By default a refilled chest keeps
 its check mark, so you can see which chests you've looted at least once. On the world map, Ctrl + left
 click a chest to step it: looted, refilled (check mark only), never looted. Chests you opened
 before installing the mod aren't known to it: they show until you open them again or Ctrl +
@@ -468,6 +478,33 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.3
+- New setting Shroud Island Borders (Settings > World Map, under HD Map): turn off the pale rim around ground that stands out of the Shroud on the HD map. Thanks to IsaacOscar for the suggestion and the translations in all 15 languages!
+- Search results from Find no longer stay on the maps after Find is reloaded while the game runs; new searches show at once.
+- Optional Kiln settings: Shroud Island Borders, and pictures for more settings (minimap rotation and border, level borders, distances, region filter, map desk).
+
+1.4.2
+- Hourglass Capsule now shows eight known sites, including five additional loose pickup locations. Nearby intact capsules also appear within 75 m on the world map, minimap and in Find. The count includes nearby detections without double-counting known sites. Thanks to Offshade and their husband for testing and reporting the missing markers.
+- Find now includes nearby capsules when searching hidden categories and respects explored-area visibility when filtering.
+- Fixed the minimap switching to a dungeon map while standing outside above a vault.
+
+1.4.1
+- Unmarking an automatically completed place such as the Blacksmith Ancient Vault now clears its check on both maps. World map and minimap visibility settings work independently.
+- Marking or unmarking a chest-linked item no longer changes the chest's loot status.
+- Dungeon Spoils now appear on the minimap even when the Gold Chest filter is off.
+- Undo and redo restore the original marker and its reset timer, even if marking it hid the pin or another marker overlaps it.
+
+1.4.0
+- Added Hourglass Capsule under Shroud & Vaults. Turn it on to see Shroud time refills on the map and minimap, or search for Hourglass Capsule in Find. Thanks to Offshade for the suggestion!
+- Choose Hide, Grayed Out or Show per category. Set completed places separately on the world map and minimap, adjust checkmark size and control chest visibility on the minimap and in Glow. Thanks to Pileot, NeesaLily, UnderQuestion, TheAzathos and huaonexus.
+- Set separate reset estimates for chests and clams, bosses and Fell Summoning Stones. Choose Permanent to keep marks indefinitely or keep checks after a reset. Thanks to IsaacOscar, izisot, AnkuSol, Mesto84, Loling91 and Oshuka2242.
+- Map Key counts show remaining progress out of the total. Hover a tracked row for details or a marked pin for reset information. These tracking settings are also available in Kiln.
+- Fixed repeated loader warnings during terrain updates.
+
+1.3.76
+- Corrected chest markers and Glow locations, including the silver chest north of Fawnsong Frontier. Removed 47 obsolete positions and added 46 current ones.
+- Updated locked chest types and loot tracking. Chests at unchanged locations keep their saved check marks and refill timers. New locations start unmarked.
+
 1.3.75
 - Fixed HD Map base photos not being taken since the December 15 game update. Open the World Map while standing in your base and the photo is renewed.
 - New: Settings > World Map > Base Photo > Update (under HD Map) takes a fresh photo of the base you are standing in right away, instead of waiting for the 10 minute renewal. Needs the HD Map add-on.

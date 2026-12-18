@@ -1033,7 +1033,7 @@ void LightNearbyChests(uint8_t* client) {
     std::vector<NearChest> nearChests;
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         const bool gold = IsGoldChest(c);
-        if (IsChestCurrentlyCleared(c) || !ChestRowEnabled(c)) continue;
+        if (tracking::value[tracking::HideGlow] || IsChestCurrentlyCleared(c) || !ChestRowEnabled(c)) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float x = sp.px1 + sp.px0 / 65536.0f, y = sp.py1 + sp.py0 / 65536.0f, z = sp.pz1 + sp.pz0 / 65536.0f;
         if ((x - px) * (x - px) + (z - pz) * (z - pz) > kNearMeters * kNearMeters) continue;
@@ -1043,7 +1043,7 @@ void LightNearbyChests(uint8_t* client) {
     for (size_t i = 0; i < kKnowledgeSpotCount; ++i) {
         const size_t d = kKnowledgeFirstDeposit + i;
         const OreDeposit& dep = kOreDeposits[d];
-        if ((!g_oreEnabled[dep.ore] && d!=g_revealedQuestSpot) || KnowledgeDone(d) || MissedSoul(d)) continue;
+        if ((!g_oreEnabled[dep.ore] && d!=g_revealedQuestSpot) || KnowledgeGrayed(d) || MissedSoul(d)) continue;
         if ((dep.x - px) * (dep.x - px) + (dep.z - pz) * (dep.z - pz) > kNearMeters * kNearMeters) continue;
         nearChests.push_back({float(dep.x), float(dep.topY), float(dep.z), kTotalChestCount, d, kFindGold});
     }
@@ -1205,10 +1205,10 @@ void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
             float p[3];
             if (!creature_live::Position(c.creature, p) || creature_live::Dead(c.creature)) continue; // gone or dead
             c.x = p[0], c.y = p[1] + 0.6f, c.z = p[2];
-        } else if (c.chest < kTotalChestCount  ? IsChestCurrentlyCleared(c.chest)
+        } else if (c.chest < kTotalChestCount  ? (tracking::value[tracking::HideGlow] || IsChestCurrentlyCleared(c.chest))
                    : c.questRow                ? false
                    : ClamOfDeposit(c.deposit) < kTotalChestCount ? IsChestCurrentlyCleared(ClamOfDeposit(c.deposit))
-                                                                 : KnowledgeDone(c.deposit)) {
+                                                                 : KnowledgeGrayed(c.deposit)) {
             continue;
         }
         if (hasSilhouette(c)) continue;

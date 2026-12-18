@@ -122,9 +122,37 @@ if errorlevel 1 exit /b 1
 bin\test_pan_reload.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_chest_save_ids.cpp /Fo:build\test_chest_save_ids.obj /Fe:bin\test_chest_save_ids.exe
+if errorlevel 1 exit /b 1
+bin\test_chest_save_ids.exe
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_summons.cpp /Fo:build\test_summons.obj /Fe:bin\test_summons.exe
+if errorlevel 1 exit /b 1
+bin\test_summons.exe
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_tracking.cpp /Fo:build\test_tracking.obj /Fe:bin\test_tracking.exe
+if errorlevel 1 exit /b 1
+bin\test_tracking.exe
+if errorlevel 1 exit /b 1
+
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_find_copies.cpp /Fo:build\test_find_copies.obj /Fe:bin\test_find_copies.exe
+if errorlevel 1 exit /b 1
+bin\test_find_copies.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_level_dots.cpp /Fo:build\test_level_dots.obj /Fe:bin\test_level_dots.exe
 if errorlevel 1 exit /b 1
 bin\test_level_dots.exe
 if errorlevel 1 exit /b 1
 
+if defined ENSHROUDED_PATCHCHECK goto check_chest_data
+if not exist "%USERPROFILE%\EnshroudedMods\tools\patchcheck\map_data.py" goto chest_check_done
+:check_chest_data
+python tests\test_hourglass_sites.py bin\loader\unlock-map-markers.dll
+if errorlevel 1 exit /b 1
+python scripts\check_chests.py bin\loader\unlock-map-markers.dll
+if errorlevel 1 exit /b 1
+:chest_check_done
 echo Built bin\loader\unlock-map-markers.dll for Greeneye Loader API 2

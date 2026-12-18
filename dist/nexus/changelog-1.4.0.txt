@@ -1,0 +1,5 @@
+- Added Hourglass Capsule under Shroud & Vaults. Turn it on to see Shroud time refills on the map and minimap, or search for Hourglass Capsule in Find. Thanks to Offshade for the suggestion!
+- Choose Hide, Grayed Out or Show per category. Set completed places separately on the world map and minimap, adjust checkmark size and control chest visibility on the minimap and in Glow. Thanks to Pileot, NeesaLily, UnderQuestion, TheAzathos and huaonexus.
+- Set separate reset estimates for chests and clams, bosses and Fell Summoning Stones. Choose Permanent to keep marks indefinitely or keep checks after a reset. Thanks to IsaacOscar, izisot, AnkuSol, Mesto84, Loling91 and Oshuka2242.
+- Map Key counts show remaining progress out of the total. Hover a tracked row for details or a marked pin for reset information. These tracking settings are also available in Kiln.
+- Fixed repeated loader warnings during terrain updates.

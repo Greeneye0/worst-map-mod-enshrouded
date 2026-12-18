@@ -56,6 +56,8 @@ bool g_modOff=false,g_minimapSettingsOpen=false,g_findDialogOpen=false,g_sendCom
 std::atomic<bool> g_aimClick{false};
 uint64_t g_aimClickUntil=0;
 struct {bool aimPing=false;} g_keys;
+bool reserve=false;
+bool GliderReservesPing(){return reserve;}
 bool BindingDown(bool b){return b;}
 bool PlayKeysFree(uint8_t* c){return c[0x1cd8]==1;}
 template<class... Args> void DrawAssetRectAbs(Args...){}
@@ -90,6 +92,17 @@ void TestAim(){
  fakeClient[0x1cd8]=1;
  frame(true);frame(false);assert(!live_view::sent);
  creature_live::creatures={{0,-.85f,12}};
+ struct Key{int vk;bool shift,ctrl,alt;};
+ struct {int keyCount;Key keys[3];} binds{3,{{4,true,false,false},{4,true,true,false},{70,false,false,false}}};
+ assert(StripFlightChord(binds) && binds.keyCount==2 && binds.keys[0].ctrl && binds.keys[1].vk==70);
+ assert(!StripFlightChord(binds));
+ reserve=true;
+ for(int n=0;n<20;++n){
+     frame(true);assert(!Active() && !g_aimClickUntil);
+     g_aimClick=true;frame(true);frame(false);assert(!live_view::sent);
+ }
+ puts("PASS: 20 gliding tricks without aim, click or release pings");
+ reserve=true;frame(true);reserve=false;frame(true);frame(false);assert(!live_view::sent);
  frame(true);fakeClient[0x1cd8]=5;frame(false);assert(!live_view::sent);
  fakeClient[0x1cd8]=1;
  frame(true);g_aimClick=true;frame(true);frame(false);

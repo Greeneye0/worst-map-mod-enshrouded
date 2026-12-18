@@ -219,6 +219,27 @@ extern "C" __declspec(dllexport) int MapNativeFilters(const char* action, const 
     auto* client = static_cast<uint8_t*>(uiClient);
     if (!client || (client[0x1cd8] != 1 && !MapScreen(client[0x1cd8]))) return -2;
     LoadMinimapConfig();
+    // Observe matches before deduplication, without changing the active filter or pins.
+    if (std::strcmp(action,"capsules")==0) {
+        float x=0,z=0;
+        if (!LocalPlayerXZ(client,x,z)) return -2;
+        if (*target && sscanf_s(target,"%f,%f",&x,&z)!=2) return -3;
+        std::vector<CapsuleSpot> hits;
+        std::vector<creature_live::LiveCreature> creatures;
+        creature_live::capsuleProbe=&hits;
+        const bool ok=creature_live::Scan(creatures,x,z,75.f);
+        creature_live::capsuleProbe=nullptr;
+        std::string points;
+        for (auto c:hits) {
+            char pt[96];
+            snprintf(pt,sizeof(pt),"[%.2f,%.2f,%.2f]",c.x,c.y,c.z);
+            if (!points.empty()) points+=",";
+            points+=pt;
+        }
+        const int n=snprintf(out,outCap,"{\"ok\":%d,\"on\":%d,\"fixed\":%d,\"live\":%zu,\"creatures\":%zu,\"matches\":[%s]}",
+            ok,g_oreEnabled[kCapsulesFirst],OreDepositCount(kCapsulesFirst),g_liveCapsules.size(),creatures.size(),points.c_str());
+        return n>0 && n<static_cast<int>(outCap)?1:-3;
+    }
     // A click's effect without the mouse, target "x,z,r": ctrlclicklore does what Ctrl + click does to the nearest lore
     // note (the notes are this player's own, nothing goes to other players); altclick what Alt + click hides.
     // placedone does what Ctrl + click does to the nearest place (marks it done by hand, or clears the mark).
@@ -227,9 +248,7 @@ extern "C" __declspec(dllexport) int MapNativeFilters(const char* action, const 
         if (sscanf_s(target, "%f,%f,%f", &x, &z, &r) != 3) return -3;
         bool done = false;
         if (action[0] == 'p') {
-            int32_t hx = 0, hz = 0;
-            done = ToggleDonePlaceAt(client, x, z, r, &hx, &hz);
-            if (done) NoteMarkStep(5, static_cast<float>(hx), static_cast<float>(hz), 0, 0, 0, true);
+            done = ToggleDonePlaceAt(client, x, z, r);
             g_bridgeRefreshMap = true;
         } else if (action[0] == 'c') {
             done = ToggleLoreReadNear(x, z, r, 0.0f, 0.0f);

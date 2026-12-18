@@ -26,7 +26,7 @@ void Poll(uint8_t* client,bool focused) {
         PlayKeysFree(client) && M.pingsOn && g_sendCommand && kCmdPing;
     const bool down=BindingDown(g_keys.aimPing);
     const bool clicked=g_aimClick.exchange(false);
-    action=gesture.Step(allowed,down,clicked);
+    action=gesture.Step(allowed && !(down && GliderReservesPing()),down,clicked);
     g_aimClickUntil=action==Action::Aim ? GetTickCount64()+160 : 0;
     if (!client[0x1cd8]) target={};
 }

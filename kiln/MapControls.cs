@@ -4,7 +4,7 @@ using System.IO.MemoryMappedFiles;
 using Kiln;
 
 namespace WorstMap;
-#pragma warning disable KILNX033 // Optional Kiln swatches, serialized as enum names
+#pragma warning disable KILNX033 // Optional Kiln swatches, units and previews
 public enum PlayerTint {
     [Swatch("#82878F")] Auto,
     [Swatch("#FFD228")] Yellow,
@@ -24,36 +24,55 @@ public enum PlayerTint {
     [Swatch("#828228")] Olive,
     [Swatch("#8C1E32")] Maroon,
 }
-#pragma warning restore KILNX033
 public enum Orientation { NorthUp, FacingUp, CameraUp }
 
-public enum LevelBorder { Solid, Dotted }
-public enum MinimapBorder { Ornate, Thin }
+public enum LevelBorder { [PreviewImage("previews/level-solid.png")] Solid, [PreviewImage("previews/level-dotted.png")] Dotted }
+public enum MinimapBorder { [PreviewImage("previews/border-ornate.png")] Ornate, [PreviewImage("previews/border-thin.png")] Thin }
 
 public sealed class MapSettings
 {
     [Comment("Pause or resume the map. Kiln stays loaded while paused. In Keys, map defaults in parentheses apply unless overridden. Unbound in the controller column keeps the map defaults.")]
-    public bool MapEnabled { get; set; } = true;
+    [PreviewImage("previews/map-mod.png")] public bool MapEnabled { get; set; } = true;
     [Comment("Choose a preferred color for your map arrows and pings. If it is taken, another color is assigned until yours is available. Auto uses your assigned color, including Town Portal preferences.")]
     public PlayerTint PreferredPlayerColor { get; set; } = PlayerTint.Red;
+    [Comment("Share the custom pins you place from now on with other players who have the map mod, and see theirs.")]
+    public bool ShareCustomPins { get; set; } = true;
     public WorldOptions WorldMap { get; set; } = new();
     public LevelOptions LevelAreas { get; set; } = new();
     public DungeonOptions DungeonMaps { get; set; } = new();
+    public SearchOptions SearchAndFilters { get; set; } = new();
     public MinimapOptions Minimap { get; set; } = new();
     public InfoOptions InfoBar { get; set; } = new();
-
+    public TrackingOptions Tracking { get; set; } = new();
 }
 
+// Kiln captions a nested class "Parent · Child". Keep a section's own settings
+// above its nested classes so each caption appears once.
 public sealed class WorldOptions
 {
-    [Comment("Use aerial imagery on the world map and minimap. Requires HD Map and Minimap.")]
-    public bool ShowHDMap { get; set; }
-    [Comment("Shroud opacity on the HD map. Shared with Deshrouded when active.")]
-    [Range(0,100,5)] public int MapShroudPercent { get; set; } = 100;
-    [Comment("Show a distance scale above the world map controls. It adjusts as you zoom.")]
-    public bool ShowScaleBar { get; set; }
+    [Comment("Explored only keeps the game's fog. Hybrid shades unexplored land so you can still see it. Reveal all removes the fog from the map.")]
+    [PreviewImage("previews/fog-explored.png")]
+    public FogMode Fog { get; set; }
+    [Comment("How far around you the map is uncovered as you explore. 100% is the game's own distance. Areas already uncovered stay uncovered.")]
+    [Range(50,500,50,Unit="%")] public int ExplorationRadius { get; set; } = 100;
     [Comment("Show region names on the world map.")]
     public bool RegionNames { get; set; } = true;
+    [Comment("Show a distance scale above the world map controls. It adjusts as you zoom.")]
+    public bool ShowScaleBar { get; set; }
+    [Comment("Lay the world map on a cartographer's desk. The mod turns this on at first with the game's Ultra graphics preset. Turn it off for a plain background.")]
+    [PreviewImage("previews/map-desk.png")] public bool MapDesk { get; set; }
+    [Comment("Use the game's own world map without the mod's pins and filters. The minimap stays on. If the game is busy, the switch returns to its old position. Try again in a moment.")]
+    public bool VanillaWorldMap { get; set; }
+    public PinOptions Pins { get; set; } = new();
+    [ConfigKey("HDMap")] public HDOptions HDMap { get; set; } = new();
+}
+
+public sealed class PinOptions
+{
+    [Comment("Explored only shows pins in places you have visited. Hybrid dims the others. Reveal all shows every pin in full color. Map Key filters still apply.")]
+    public PinMode Visibility { get; set; } = PinMode.RevealAll;
+    [Comment("Size of the custom pins you place yourself. Other markers keep their size.")]
+    [Range(50,200,25,Unit="%")] public int CustomPinSize { get; set; } = 100;
     [Comment("Draw a dark background behind marker names when you hover over them.")]
     public bool HoverPanels { get; set; }
     [Comment("List overlapping map markers so you can select one.")]
@@ -62,61 +81,167 @@ public sealed class WorldOptions
     public bool HideWorldChests { get; set; }
 }
 
+public sealed class HDOptions
+{
+    [Comment("Use aerial imagery on the world map and minimap. Requires HD Map and Minimap.")]
+    [PreviewImage("previews/hd-map.png")]
+    public bool ShowHDMap { get; set; }
+    [Comment("Shroud opacity on the HD map. Shared with Deshrouded when active.")]
+    [PreviewImage("previews/map-shroud.png")]
+    [Range(0,100,5,Unit="%")] public int MapShroud { get; set; } = 100;
+    [Comment("Draw the pale border around ground that stands out of the Shroud on the HD map.")]
+    public bool ShroudIslandBorders { get; set; } = true;
+}
+
 public sealed class LevelOptions
 {
     [Comment("Off hides the entire overlay. The numbers, border and tint settings below stay saved and only apply when this is on.")]
+    [PreviewImage("previews/level-areas.png")]
     public bool ShowLevelAreas { get; set; }
     [Comment("Show level badges when Level Areas is on. Turning this off leaves the tint and borders visible.")]
     public bool ShowLevelNumbers { get; set; } = true;
     [Comment("Choose solid lines or small dots between level areas. Applies when Level Areas is on.")]
     public LevelBorder BorderStyle { get; set; } = LevelBorder.Solid;
-    [Comment("Set the tint percentage for level areas. At zero, borders and any enabled level numbers remain visible.")]
-    [ConfigKey("tintStrengthPercent"), Range(0,80,10)] public int TintStrength { get; set; } = 50;
+    [Comment("Set how strong the tint over level areas is. At zero, borders and any enabled level numbers remain visible.")]
+    [Range(0,80,10,Unit="%")] public int TintStrength { get; set; } = 50;
 }
 
 public sealed class DungeonOptions
 {
     [Comment("Show floor maps in supported dungeons. Turning this off returns to the world map.")]
+    [PreviewImage("previews/dungeon-map.png")]
     public bool ShowDungeonMaps { get; set; } = true;
     [Comment("Hide chest markers when viewing a dungeon floor map.")]
     public bool HideDungeonChests { get; set; }
 }
 
+public sealed class SearchOptions
+{
+    [Comment("When searching the map, match the entire phrase instead of separate words. You can also change this in the search window.")]
+    public bool ExactMatch { get; set; }
+    [Comment("Add a Region row to the Map Key so you can limit markers to the regions you choose.")]
+    [PreviewImage("previews/region-filter.png")] public bool RegionFilter { get; set; }
+}
+
 public sealed class MinimapOptions
 {
     [Comment("Display the minimap during gameplay. The info bar can stay visible on its own.")]
+    [PreviewImage("previews/minimap.png")]
     public bool ShowMinimap { get; set; } = true;
     [Comment("Show the terrain behind minimap markers.")]
     public bool Terrain { get; set; } = true;
     [Comment("Choose the ornate frame or a thin line around the minimap.")]
     public MinimapBorder BorderStyle { get; set; } = MinimapBorder.Ornate;
-    [Comment("Set minimap opacity as a percentage. The minimap becomes opaque while using its cursor.")]
-    [ConfigKey("opacityPercent"), Range(20,100,10)] public int Opacity { get; set; } = 100;
-    [Comment("Show a distance scale at the bottom of the minimap. It adjusts as you zoom.")]
-    public bool ShowScaleBar { get; set; }
-    [Comment("Show distances beside off-screen quest and waypoint icons. Turning this off keeps the icons visible.")]
-    public bool ShowDistances { get; set; }
-    [Comment("Scale the distance text and its background together. 100% is the original size.")]
-    [Range(50,150,10)] public int DistanceSizePercent { get; set; } = 80;
-    [Comment("Set distance text opacity. At 0% both the text and its background disappear.")]
-    [Range(0,100,10)] public int DistanceTextOpacityPercent { get; set; } = 100;
-    [Comment("Set the opacity of the dark background behind distances. At 0% only the text remains.")]
-    [Range(0,100,10)] public int DistanceBackgroundOpacityPercent { get; set; } = 40;
-    [Comment("Keep north, the character's facing direction or the camera direction at the top of the minimap.")]
-    public Orientation Rotation { get; set; }
+    [Comment("Set how solid the minimap looks. It becomes opaque while using its cursor.")]
+    [Range(20,100,10,Unit="%")] public int Opacity { get; set; } = 100;
+    [Comment("Keep north, the character's facing direction or the camera direction at the top of the minimap. The picture shows North up, then Camera up.")]
+    [PreviewImage("previews/rotation.png")] public Orientation Rotation { get; set; }
     [Comment("Point the player arrow in the camera direction instead of the character's facing direction.")]
     public bool CameraArrow { get; set; }
+    [Comment("Show a distance scale at the bottom of the minimap. It adjusts as you zoom.")]
+    public bool ShowScaleBar { get; set; }
+    [Comment("Hides chest pins on the minimap only. Map Key filters still apply.")]
+    public bool HideMinimapChests { get; set; }
+    [Comment("Show only the game's own markers on the minimap. Applies when Vanilla world map is on.")]
+    public bool VanillaMarkers { get; set; }
+    public DistanceOptions Distances { get; set; } = new();
+    public CreatureOptions Creatures { get; set; } = new();
+}
+
+public sealed class DistanceOptions
+{
+    [Comment("Show distances beside off-screen quest and waypoint icons. Turning this off keeps the icons visible.")]
+    [PreviewImage("previews/distances.png")] public bool ShowDistances { get; set; }
+    [Comment("Scale the distance text and its background together. 100% is the original size.")]
+    [Range(50,150,10,Unit="%")] public int Size { get; set; } = 80;
+    [Comment("Set distance text opacity. At 0% both the text and its background disappear.")]
+    [Range(0,100,10,Unit="%")] public int TextOpacity { get; set; } = 100;
+    [Comment("Set the opacity of the dark background behind distances. At 0% only the text remains.")]
+    [Range(0,100,10,Unit="%")] public int BackgroundOpacity { get; set; } = 40;
+}
+
+public sealed class CreatureOptions
+{
+    [Comment("On the minimap, show the creatures actually near you instead of every place they can appear. Uses the creatures turned on in the Map Key.")]
+    public bool NearbyOnly { get; set; }
+    [Comment("Also hide the places creatures can appear from the world map. Applies when Nearby only is on.")]
+    public bool HideOnWorldMap { get; set; }
 }
 
 public sealed class InfoOptions
 {
     [Comment("Display the clock and zoom controls even when the minimap is hidden.")]
+    [PreviewImage("previews/info-bar.png")]
     public bool ShowInfoBar { get; set; } = true;
+    [Comment("Auto follows your game language. Choose 12 hour for 1:00 PM or 24 hour for 13:00.")]
+    public TimeFormat TimeFormat { get; set; }
     [Comment("Show the weather icon in place of the sun or moon on the info bar.")]
     public bool Weather { get; set; }
     [Comment("Show your position below the info bar.")]
     public bool ShowPosition { get; set; }
 }
+
+public enum FogMode
+{
+    [PreviewImage("previews/fog-explored.png")] ExploredOnly,
+    [PreviewImage("previews/fog-hybrid.png")] Hybrid,
+    [PreviewImage("previews/fog-reveal-all.png")] RevealAll
+}
+public enum PinMode { ExploredOnly, Hybrid, RevealAll }
+public enum TimeFormat { Auto, TwelveHour, TwentyFourHour }
+public enum CompletedMarker { Hide, Gray, Show }
+
+public sealed class TrackingOptions
+{
+    [Comment("Applies while looted. Refilled chests can keep their checkmark.")]
+    [PreviewImage("previews/looted-chests.png")]
+    public CompletedMarker Chests { get; set; }
+    [Comment("Applies until the boss returns or permanently with a zero timer.")]
+    public CompletedMarker Bosses { get; set; }
+    [Comment("Counts defeating the summoned boss. The timer estimates when to show the stone again.")]
+    public CompletedMarker FellSummoningStones { get; set; }
+    [Comment("Uses journal progress and manual marks.")]
+    public CompletedMarker Equipment { get; set; }
+    [Comment("Tracks collection history even if the item can spawn again.")]
+    public CompletedMarker Collectibles { get; set; }
+    [Comment("Tracks collected cosmetics independently of the chest.")]
+    public CompletedMarker Cosmetics { get; set; }
+    [Comment("Applies to notes you have read or marked.")]
+    public CompletedMarker Lore { get; set; }
+    [Comment("Applies to completed survivor souls.")]
+    public CompletedMarker Souls { get; set; }
+    [Comment("Size of checkmarks drawn by the mod.")]
+    [Range(50,200,10,Unit="%")] public int CheckmarkSize { get; set; } = 100;
+    [Comment("Skip chests when you highlight nearby targets. Map Key filters still apply.")]
+    public bool HideChestGlow { get; set; }
+    public PlaceOptions CompletedPlaces { get; set; } = new();
+    public RespawnOptions Respawn { get; set; } = new();
+}
+
+public sealed class PlaceOptions
+{
+    [Comment("Completed places on the world map. Your waypoint stays selectable.")]
+    public CompletedMarker OnWorldMap { get; set; } = CompletedMarker.Show;
+    [Comment("Completed places on the minimap. Independent of the world map.")]
+    public CompletedMarker OnMinimap { get; set; } = CompletedMarker.Show;
+}
+
+public sealed class RespawnOptions
+{
+    [Comment("Minutes away before a refill is expected. Zero keeps completion permanent.")]
+    [Range(0,1440,1,Unit="min")] public int ChestReset { get; set; } = 30;
+    [Comment("Keep a check on refilled chests and clams.")]
+    public bool KeepChestCheck { get; set; } = true;
+    [Comment("Estimated minutes away. Zero keeps defeated bosses marked permanently.")]
+    [Range(0,1440,1,Unit="min")] public int BossReset { get; set; } = 30;
+    [Comment("Keep the first victory visible when a boss returns.")]
+    public bool KeepBossCheck { get; set; } = true;
+    [Comment("Estimated minutes away after victory. Zero keeps the mark permanent.")]
+    [Range(0,1440,1,Unit="min")] public int SummoningStoneReset { get; set; } = 30;
+    [Comment("Keep the first victory visible when a stone resets.")]
+    public bool KeepStoneCheck { get; set; } = true;
+}
+#pragma warning restore KILNX033
 
 public sealed class MapControls : Mod
 {
@@ -139,7 +264,12 @@ public sealed class MapControls : Mod
         new(s => read(s) ? 1 : 0, (s,v) => write(s,v != 0));
 
     // Slots 21-23 belong to the optional HD map integration.
-    internal static int Slot(int i) => i switch { < 20 => i+1, 24 => 29, 25 => 31, 26 => 60, _ => i+4 };
+    internal static int Slot(int i) => i switch { < 20 => i+1, 24 => 29, 25 => 31, 26 => 60, >= ExtraField => ExtraStart/4+1+i-ExtraField, >= 27 => 172+i-27, _ => i+4 };
+    // Settings added after the tracking block get their own space past the key
+    // slots: signature, 32 values, 32 requests. Older maps never write the
+    // signature, so these settings wait there without sending anything.
+    internal const int ExtraField = 46, ExtraSignature = 141, ExtraWords = 65;
+    internal static int RequestSlot(int i) => i==26 ? 62 : i>=ExtraField ? Slot(i)+32 : i>=27 ? Slot(i)+64 : Slot(i)+32;
     internal static readonly Field[] Fields = {
         Toggle(s=>s.MapEnabled, (s,v)=>s.MapEnabled=v),
         Toggle(s=>s.Minimap.ShowMinimap, (s,v)=>s.Minimap.ShowMinimap=v),
@@ -153,21 +283,56 @@ public sealed class MapControls : Mod
         new(s=>(int)s.LevelAreas.BorderStyle, (s,v)=>s.LevelAreas.BorderStyle=(LevelBorder)v),
         Toggle(s=>s.LevelAreas.ShowLevelNumbers, (s,v)=>s.LevelAreas.ShowLevelNumbers=v),
         Toggle(s=>s.WorldMap.RegionNames, (s,v)=>s.WorldMap.RegionNames=v),
-        Toggle(s=>s.WorldMap.HoverPanels, (s,v)=>s.WorldMap.HoverPanels=v),
-        Toggle(s=>s.WorldMap.StackedPinsList, (s,v)=>s.WorldMap.StackedPinsList=v),
-        Toggle(s=>s.WorldMap.HideWorldChests, (s,v)=>s.WorldMap.HideWorldChests=v),
+        Toggle(s=>s.WorldMap.Pins.HoverPanels, (s,v)=>s.WorldMap.Pins.HoverPanels=v),
+        Toggle(s=>s.WorldMap.Pins.StackedPinsList, (s,v)=>s.WorldMap.Pins.StackedPinsList=v),
+        Toggle(s=>s.WorldMap.Pins.HideWorldChests, (s,v)=>s.WorldMap.Pins.HideWorldChests=v),
         Toggle(s=>s.DungeonMaps.HideDungeonChests, (s,v)=>s.DungeonMaps.HideDungeonChests=v),
         Toggle(s=>s.DungeonMaps.ShowDungeonMaps, (s,v)=>s.DungeonMaps.ShowDungeonMaps=v),
         new(s=>(s.LevelAreas.TintStrength+5)/10, (s,v)=>s.LevelAreas.TintStrength=v*10),
         new(s=>(s.Minimap.Opacity+5)/10, (s,v)=>s.Minimap.Opacity=v*10),
         new(s=>(int)s.Minimap.Rotation, (s,v)=>s.Minimap.Rotation=(Orientation)v),
-        new(s=>s.Minimap.ShowDistances ? 1 : 0, (s,v)=>s.Minimap.ShowDistances=v!=0),
-        new(s=>(s.Minimap.DistanceSizePercent+5)/10, (s,v)=>s.Minimap.DistanceSizePercent=v*10),
-        new(s=>(s.Minimap.DistanceTextOpacityPercent+5)/10, (s,v)=>s.Minimap.DistanceTextOpacityPercent=v*10),
-        new(s=>(s.Minimap.DistanceBackgroundOpacityPercent+5)/10, (s,v)=>s.Minimap.DistanceBackgroundOpacityPercent=v*10),
+        new(s=>s.Minimap.Distances.ShowDistances ? 1 : 0, (s,v)=>s.Minimap.Distances.ShowDistances=v!=0),
+        new(s=>(s.Minimap.Distances.Size+5)/10, (s,v)=>s.Minimap.Distances.Size=v*10),
+        new(s=>(s.Minimap.Distances.TextOpacity+5)/10, (s,v)=>s.Minimap.Distances.TextOpacity=v*10),
+        new(s=>(s.Minimap.Distances.BackgroundOpacity+5)/10, (s,v)=>s.Minimap.Distances.BackgroundOpacity=v*10),
         Toggle(s=>s.WorldMap.ShowScaleBar, (s,v)=>s.WorldMap.ShowScaleBar=v),
         Toggle(s=>s.Minimap.ShowScaleBar, (s,v)=>s.Minimap.ShowScaleBar=v),
-        new(s=>(int)s.PreferredPlayerColor, (s,v)=>s.PreferredPlayerColor=(PlayerTint)v)
+        new(s=>(int)s.PreferredPlayerColor, (s,v)=>s.PreferredPlayerColor=(PlayerTint)v),
+        new(s=>(int)s.Tracking.Chests, (s,v)=>s.Tracking.Chests=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Bosses, (s,v)=>s.Tracking.Bosses=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.FellSummoningStones, (s,v)=>s.Tracking.FellSummoningStones=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Equipment, (s,v)=>s.Tracking.Equipment=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Collectibles, (s,v)=>s.Tracking.Collectibles=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Cosmetics, (s,v)=>s.Tracking.Cosmetics=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Lore, (s,v)=>s.Tracking.Lore=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.Souls, (s,v)=>s.Tracking.Souls=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.CompletedPlaces.OnWorldMap, (s,v)=>s.Tracking.CompletedPlaces.OnWorldMap=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.CompletedPlaces.OnMinimap, (s,v)=>s.Tracking.CompletedPlaces.OnMinimap=(CompletedMarker)v),
+        new(s=>(int)s.Tracking.CheckmarkSize, (s,v)=>s.Tracking.CheckmarkSize=(int)v),
+        Toggle(s=>s.Minimap.HideMinimapChests, (s,v)=>s.Minimap.HideMinimapChests=v),
+        Toggle(s=>s.Tracking.HideChestGlow, (s,v)=>s.Tracking.HideChestGlow=v),
+        new(s=>(int)s.Tracking.Respawn.ChestReset, (s,v)=>s.Tracking.Respawn.ChestReset=(int)v),
+        new(s=>(int)s.Tracking.Respawn.BossReset, (s,v)=>s.Tracking.Respawn.BossReset=(int)v),
+        new(s=>(int)s.Tracking.Respawn.SummoningStoneReset, (s,v)=>s.Tracking.Respawn.SummoningStoneReset=(int)v),
+        Toggle(s=>s.Tracking.Respawn.KeepChestCheck, (s,v)=>s.Tracking.Respawn.KeepChestCheck=v),
+        Toggle(s=>s.Tracking.Respawn.KeepBossCheck, (s,v)=>s.Tracking.Respawn.KeepBossCheck=v),
+        Toggle(s=>s.Tracking.Respawn.KeepStoneCheck, (s,v)=>s.Tracking.Respawn.KeepStoneCheck=v),
+        // Extra block, see ExtraStart. Append only.
+        new(s=>(int)s.WorldMap.Fog, (s,v)=>s.WorldMap.Fog=(FogMode)v),
+        new(s=>(s.WorldMap.ExplorationRadius+25)/50, (s,v)=>s.WorldMap.ExplorationRadius=v*50),
+        new(s=>(int)s.WorldMap.Pins.Visibility, (s,v)=>s.WorldMap.Pins.Visibility=(PinMode)v),
+        new(s=>(s.WorldMap.Pins.CustomPinSize+12)/25-2, (s,v)=>s.WorldMap.Pins.CustomPinSize=(v+2)*25),
+        new(s=>(int)s.InfoBar.TimeFormat, (s,v)=>s.InfoBar.TimeFormat=(TimeFormat)v),
+        Toggle(s=>s.ShareCustomPins, (s,v)=>s.ShareCustomPins=v),
+        Toggle(s=>s.WorldMap.MapDesk, (s,v)=>s.WorldMap.MapDesk=v),
+        Toggle(s=>s.WorldMap.VanillaWorldMap, (s,v)=>s.WorldMap.VanillaWorldMap=v),
+        Toggle(s=>s.Minimap.VanillaMarkers, (s,v)=>s.Minimap.VanillaMarkers=v),
+        Toggle(s=>s.Minimap.Creatures.NearbyOnly, (s,v)=>s.Minimap.Creatures.NearbyOnly=v),
+        Toggle(s=>s.Minimap.Creatures.HideOnWorldMap, (s,v)=>s.Minimap.Creatures.HideOnWorldMap=v),
+        Toggle(s=>s.SearchAndFilters.RegionFilter, (s,v)=>s.SearchAndFilters.RegionFilter=v),
+        Toggle(s=>s.SearchAndFilters.ExactMatch, (s,v)=>s.SearchAndFilters.ExactMatch=v),
+        // From here on: only when the map says it publishes that many (word 32 of the block).
+        Toggle(s=>s.WorldMap.HDMap.ShroudIslandBorders, (s,v)=>s.WorldMap.HDMap.ShroudIslandBorders=v)
     };
     // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is
@@ -187,11 +352,23 @@ public sealed class MapControls : Mod
             var type = set.GetParameters()[0].ParameterType;
             var setter = type.GetProperty("Active")?.SetMethod;
             if (setter == null) return;
-            screen = Activator.CreateInstance(type);
+            // Only the host's KeyContext crosses mod load contexts. TWMM owns
+            // screen changes, while each mod owns its native input checks.
+            const string slot="Greeneye.Kiln.Screen.v1";
+            lock(type) {
+                var domain=AppDomain.CurrentDomain;
+                screen=domain.GetData(slot);
+                if(!type.IsInstanceOfType(screen)) {
+                    screen=Activator.CreateInstance(type);
+                    domain.SetData(slot,screen);
+                }
+            }
             target = Activator.CreateInstance(type);
             setScreen = setter.CreateDelegate<Action<string?>>(screen);
             setTarget = setter.CreateDelegate<Action<string?>>(target);
         }
+
+        internal void ReleaseScreen() => setScreen?.Invoke("play");
 
         internal static string? Scope(string id) => id switch {
             "ChestClick" or "HideRowClick" => "pin",
@@ -310,27 +487,27 @@ public sealed class MapControls : Mod
     }
     bool SyncHD()
     {
-        var options = config.Value.WorldMap;
+        var options = config.Value.WorldMap.HDMap;
         int source = view.ReadInt32(21*4);
         bool save = false;
         bool available = source == 2 || source == 3;
         if (!available) {
-            if (options.ShowHDMap != lastHD || options.MapShroudPercent != lastShroud)
+            if (options.ShowHDMap != lastHD || options.MapShroud != lastShroud)
                 Hud.Toast("Install or enable HD Map and Minimap, then restart the game.");
             lastHD = false;
         } else if (source == lastSource) {
             if (options.ShowHDMap != lastHD) view.Write(54*4,options.ShowHDMap ? 2 : 1);
-            if (options.MapShroudPercent != lastShroud)
-                view.Write(55*4,1+Math.Clamp((options.MapShroudPercent+2)/5,0,20));
+            if (options.MapShroud != lastShroud)
+                view.Write(55*4,1+Math.Clamp((options.MapShroud+2)/5,0,20));
         }
         lastSource = source;
         if (available) {
             lastHD = view.ReadInt32(54*4)==0 ? view.ReadInt32(22*4)!=0 : options.ShowHDMap;
-            lastShroud = view.ReadInt32(55*4)==0 ? ReadMapShroud(source) : options.MapShroudPercent;
+            lastShroud = view.ReadInt32(55*4)==0 ? ReadMapShroud(source) : options.MapShroud;
         }
-        if (options.ShowHDMap != lastHD || options.MapShroudPercent != lastShroud) {
+        if (options.ShowHDMap != lastHD || options.MapShroud != lastShroud) {
             options.ShowHDMap = lastHD;
-            options.MapShroudPercent = lastShroud;
+            options.MapShroud = lastShroud;
             save = true;
         }
         return save;
@@ -357,11 +534,11 @@ public sealed class MapControls : Mod
     {
         config = Config.Register<MapSettings>(ConfigKind.Client);
         for (int i=0; i<Fields.Length; ++i) last[i] = Fields[i].Read(config.Value);
-        file = MemoryMappedFile.CreateNew(@"Local\WorstMap.Controls.1." + Environment.ProcessId,SlotStart+2*slotValues.Length*4);
+        file = MemoryMappedFile.CreateNew(@"Local\WorstMap.Controls.1." + Environment.ProcessId,ExtraStart+ExtraWords*4);
         view = file.CreateViewAccessor();
         view.Write(126*4,1);
-        lastHD = config.Value.WorldMap.ShowHDMap;
-        lastShroud = config.Value.WorldMap.MapShroudPercent;
+        lastHD = config.Value.WorldMap.HDMap.ShowHDMap;
+        lastShroud = config.Value.WorldMap.HDMap.MapShroud;
         // Never replay a navigation action saved before shutdown.
         Context.Tick.Pre += Tick;
     }
@@ -451,6 +628,7 @@ public sealed class MapControls : Mod
 
     const int ShortcutBytes = 128;
     static readonly int SlotStart=1024+Actions.Length*ShortcutBytes;
+    internal static int ExtraStart => SlotStart+2*Actions.Length*6*4;
     readonly int[] slotValues=new int[Actions.Length*6];
     int sequence;
 
@@ -526,10 +704,14 @@ public sealed class MapControls : Mod
         for (int i=0; i<Fields.Length; ++i) {
             if (i >= 20 && view.ReadInt32(28*4) != 1) continue;
             if (i >= 24 && view.ReadInt32(32*4) != 1) continue;
+            // Tail of the two 64-word binding arrays. Older bridges leave the signature zero.
+            if (i>=27 && i<ExtraField && view.ReadInt32(171*4)!=140) continue;
+            if (i>=ExtraField && view.ReadInt32(ExtraStart)!=ExtraSignature) continue;
+            if (i>=ExtraField+13 && view.ReadInt32(ExtraStart+32*4)<i-ExtraField+1) continue;
             int slot = Slot(i)*4;
             bool color = slot == 60*4;
             if (color && view.ReadInt32(slot) is < 1 or > 17) continue;
-            int requestOffset = color ? 62*4 : 128+slot;
+            int requestOffset = RequestSlot(i)*4;
             var field = Fields[i];
             int want = field.Read(config.Value);
             // Import map preferences on first contact. Kiln edits and a saved
@@ -553,6 +735,7 @@ public sealed class MapControls : Mod
     public override void OnUnload()
     {
         Context.Tick.Pre -= Tick;
+        contexts.ReleaseScreen();
         mapSwitch?.Dispose();
         foreach (var key in keys) key?.Dispose();
         keys.Clear();

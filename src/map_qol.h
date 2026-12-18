@@ -21,7 +21,7 @@ struct EquipmentMarks {
         else overrides[item] = next;
         return next;
     }
-    static bool visible(int found, int mode) { return found != 1 || mode == 1; }
+    static bool visible(int found, int mode) { return found != 1 || mode != 0; }
     static float opacity(int found, int delta) {
         return (found == 1 ? 0.6f : 1.f) * (delta ? 0.78f : 1.f);
     }

@@ -25,13 +25,25 @@ void SaveMinimapConfig(){++saves;}
 void (*g_log)(const char*,...)=nullptr;
 namespace hdworld {
     bool available=false, g_hasKilnHD=false;
-    std::atomic<int> g_on{0};
+    std::atomic<int> g_on{0}, g_islandBorders{1};
     int shroud=90;
     bool Load(){return available;}
     int MapShroudShown(){return shroud;}
     bool SetMapShroud(int v){shroud=v;return true;}
 }
 #define GetModuleHandleW(x) true
+#include "../src/tracking.h"
+bool g_chestLootDirty=false;
+enum class FogRevealMode:int{ExploredOnly,Hybrid,RevealAll} g_fogRevealMode{};
+enum class PinRevealMode:int{ExploredOnly,Hybrid,RevealAll} g_pinRevealMode=PinRevealMode::RevealAll;
+constexpr int kMarkerScaleCount=7;
+int g_fogRevealPct=100,g_customMarkerScaleIdx=2,g_clockFormat=-1,scaled=0,langClock=-1;
+bool g_mapDesk=true,g_vanillaMinimap,g_nearCreatures,g_nearCreaturesHideMap,g_regionFilterEnabled,g_findExactMatch,vanillaBusy;
+namespace shared_pins{bool g_enabled=true;}
+namespace umm_lang{void SetClockFormat(int v){langClock=v;}}
+void ApplyFogRevealMode(FogRevealMode v){g_fogRevealMode=v;}
+void ApplyCustomMarkerScale(){++scaled;}
+bool SetVanillaWorldMap(bool v){if(vanillaBusy)return false;g_vanillaWorldMap=v;return true;}
 #include "../src/kiln_controls.inl"
 int main(){
     using namespace kiln_controls;
@@ -147,6 +159,47 @@ int main(){
     d[124]=2;
     Sleep(200); Poll();
     assert(g_keys.miniZoomIn.keyCount==1 && g_keys.miniZoomIn.keys[0].vk==VK_ADD && !g_keys.miniZoomIn.padCount);
+    assert(d[171]==140);
+    for(int i=0;i<tracking::Count;++i) {
+        d[236+i]=tracking::options[i].high+1;
+        Settings(d);
+        assert(d[236+i]==0 && d[172+i]==tracking::options[i].high);
+        d[236+i]=99999;
+        Settings(d);
+        assert(d[236+i]==0 && d[172+i]==tracking::options[i].high);
+    }
+    // A view from a companion without the extra block still connects (above).
+    assert(words+2*N*slots==extraStart);
+    LONG extra[extraWords]{};
+    g_vanillaWorldMap=false;
+    ExtraSettings(extra);
+    const LONG defaults2[]={0,2,2,2,0,1,1,0,0,0,0,0,0};
+    static_assert(std::size(defaults2)==13);
+    assert(extra[0]==141 && !memcmp(extra+1,defaults2,sizeof defaults2));
+    // Shroud Island Borders: the 14th, counted in word 32 for the companion
+    assert(extra[32]==14 && extra[14]==1);
+    extra[33+13]=1; saves=0;
+    ExtraSettings(extra);
+    assert(!extra[33+13] && extra[14]==0 && !hdworld::g_islandBorders && saves==1);
+    extra[33+13]=2;
+    ExtraSettings(extra);
+    assert(extra[14]==1 && hdworld::g_islandBorders);
+    const LONG highs[]={2,10,2,6,2,1,1,1,1,1,1,1,1};
+    saves=0;
+    for(int i=0;i<13;++i) extra[33+i]=highs[i]+1;
+    ExtraSettings(extra);
+    for(int i=0;i<13;++i) assert(!extra[33+i] && extra[1+i]==highs[i]);
+    assert(saves==1 && g_fogRevealPct==500 && scaled==1 && langClock==1 && g_clockFormat==1);
+    for(int i=0;i<13;++i) extra[33+i]=99999;
+    ExtraSettings(extra);
+    for(int i=0;i<13;++i) assert(!extra[33+i] && extra[1+i]==highs[i]);
+    vanillaBusy=true;
+    extra[33+7]=1; extra[33+1]=1;
+    ExtraSettings(extra);
+    assert(extra[1+7]==1 && g_vanillaWorldMap && g_fogRevealPct==50); // refused, and the lowest radius is 50%
+    extra[33+4]=1; extra[33]=1;
+    ExtraSettings(extra);
+    assert(g_clockFormat==-1 && langClock==-1 && g_fogRevealMode==FogRevealMode::ExploredOnly);
     zoom[0]=0; zoom[1]='J'+1; zoom[4]=0x4041;
     Sleep(200); Poll();
     assert(g_keys.miniZoomIn.keyCount==2 && g_keys.miniZoomIn.keys[1].vk=='J' && g_keys.miniZoomIn.pads[0].buttons==0x4040);

@@ -15,27 +15,38 @@ constexpr uint32_t kFindGold = 0xFF3CC8FFu;     // Find's gold (AABBGGRR)
 constexpr int kMaxFindPins = 512;
 
 FindFoundTargetsFn g_findFoundTargets = nullptr;
+unsigned g_findCopy = 0;            // the number of the Find copy it belongs to (find_copies.h)
 uint64_t g_findTargetsTryTick = 0;
 
-// The newest loaded Find's export, looked up again every 2 s while missing. A pointer whose module is gone (Find
-// hot-reloaded) is dropped before it is called.
+// The newest loaded Find's export: searched for every 2 s while missing, and once a second a look for a newer copy. A
+// replaced Find stays loaded with its last search's results, so a pointer that still works is not enough.
 FindFoundTargetsFn FindTargetsExport() {
+    const uint64_t now = GetTickCount64();
+    const unsigned long pid = GetCurrentProcessId();
     if (g_findFoundTargets) {
         HMODULE owner = nullptr;
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(g_findFoundTargets), &owner) && owner)
+                               reinterpret_cast<LPCWSTR>(g_findFoundTargets), &owner) && owner) {
+            if (now - g_findTargetsTryTick >= 1000) {
+                g_findTargetsTryTick = now;
+                if (HMODULE newer = find_copies::Newer(g_findCopy, pid, [](const wchar_t* name) { return GetModuleHandleW(name); }))
+                    if (auto fn = reinterpret_cast<FindFoundTargetsFn>(GetProcAddress(newer, "FindFoundTargets"))) {
+                        g_findFoundTargets = fn;
+                        if (g_log) g_log("Find pins: Find was reloaded, now reading its copy %u", g_findCopy);
+                    }
+            }
             return g_findFoundTargets;
+        }
         g_findFoundTargets = nullptr;
         g_findTargetsTryTick = 0;
     }
-    const uint64_t now = GetTickCount64();
     if (g_findTargetsTryTick != 0 && now - g_findTargetsTryTick < 2000) return nullptr;
     g_findTargetsTryTick = now;
     HMODULE mods[1024]{};
     DWORD needed = 0;
     if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed)) return nullptr;
     const size_t count = std::min<size_t>(needed / sizeof(HMODULE), 1024);
-    for (size_t i = count; i-- > 0;) { // the newest copy first
+    for (size_t i = count; i-- > 0;) { // in load order: the newest copy first
         wchar_t path[MAX_PATH]{};
         if (!GetModuleFileNameW(mods[i], path, MAX_PATH)) continue;
         const wchar_t* base = path;
@@ -44,6 +55,7 @@ FindFoundTargetsFn FindTargetsExport() {
         if (_wcsnicmp(base, L"find.", 5) != 0) continue;
         if (auto fn = reinterpret_cast<FindFoundTargetsFn>(GetProcAddress(mods[i], "FindFoundTargets"))) {
             g_findFoundTargets = fn;
+            g_findCopy = find_copies::Number(base, pid);
             if (g_log) g_log("Find pins: FindFoundTargets found in %ls", base);
             return fn;
         }

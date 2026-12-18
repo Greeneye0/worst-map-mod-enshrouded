@@ -73,7 +73,11 @@ std::atomic<bool> g_havePending{false};
 uint64_t Key(int ri, uint32_t entity) { return static_cast<uint64_t>(ri) << 32 | entity; }
 
 // The first kCreatureModels entry of a model, or kNotCreature.
+// Prop_FlamePower_Restore_Prop_Capsule, hint and gravity variants share
+// RenderModel 9e7f07bf54c12c49b847d181d4b530e8. Broken glass uses another model.
+constexpr int16_t kCapsule = -3;
 int16_t FindModel(uint64_t asset) {
+    if (asset == 0xd8affcb097757598ull) return kCapsule;
     size_t lo = 0, hi = sizeof(kCreatureModels) / sizeof(kCreatureModels[0]);
     while (lo < hi) {
         const size_t mid = (lo + hi) / 2;
@@ -170,7 +174,10 @@ void DetectHealthType(int ri, uint8_t** records, std::vector<LiveCreature>& out)
 }
 
 // Game thread, g_lock held: the known creatures within range; the entities not seen yet are queued for the render hook.
-void ScanInner(std::vector<LiveCreature>& out, float px, float pz, float range, uint64_t now) {
+#ifdef UMM_DEV_BRIDGE
+std::vector<CapsuleSpot>* capsuleProbe=nullptr;
+#endif
+void ScanInner(std::vector<LiveCreature>& out, float px, float pz, float range, uint64_t now, bool updateCapsules) {
     for (int ri = 0; ri < kMaxWaterRegistries; ++ri) {
         auto* reg = static_cast<uint8_t*>(g_waterRegistries[ri].load(std::memory_order_relaxed));
         if (!reg) continue;
@@ -190,7 +197,24 @@ void ScanInner(std::vector<LiveCreature>& out, float px, float pz, float range, 
                 continue;
             CacheEntry& e = g_cache[Key(ri, ids[i])];
             e.seen = now;
-            if (e.model >= 0) {
+            if (e.model == kCapsule) {
+#ifdef UMM_DEV_BRIDGE
+                if (capsuleProbe) capsuleProbe->push_back({p[0],p[1],p[2]});
+#endif
+                if (!updateCapsules) continue;
+                // The generator appends fixed capsule pins last. Suppress a second
+                // pin for those sites and for coincident render records.
+                auto sameSpot = [&](float x,float y,float z) {
+                    return std::fabs(x-p[0])<1.5f && std::fabs(y-p[1])<2.f && std::fabs(z-p[2])<1.5f;
+                };
+                bool duplicate=false;
+                for (size_t j=kOreDepositCount; j && kOreDeposits[j-1].ore==kCapsulesFirst; --j) {
+                    const auto& d=kOreDeposits[j-1];
+                    if (sameSpot(d.x,d.topY,d.z)) { duplicate=true; break; }
+                }
+                for (const auto& d : g_liveCapsules) if (sameSpot(d.x,d.y,d.z)) duplicate=true;
+                if (!duplicate) g_liveCapsules.push_back({p[0],p[1],p[2]});
+            } else if (e.model >= 0) {
                 if (out.size() >= 256) continue;
                 LiveCreature c{ids[i], ri, p[0], p[1], p[2], e.model, static_cast<uint32_t>(i)};
                 uint16_t size = 0;
@@ -214,9 +238,9 @@ void ScanInner(std::vector<LiveCreature>& out, float px, float pz, float range, 
     }
 }
 
-bool ScanSafe(std::vector<LiveCreature>& out, float px, float pz, float range, uint64_t now) {
+bool ScanSafe(std::vector<LiveCreature>& out, float px, float pz, float range, uint64_t now, bool updateCapsules) {
     __try {
-        ScanInner(out, px, pz, range, now);
+        ScanInner(out, px, pz, range, now, updateCapsules);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -224,12 +248,13 @@ bool ScanSafe(std::vector<LiveCreature>& out, float px, float pz, float range, u
 }
 
 // The live creatures within range of (px, pz), each with its model (rows). Game thread.
-bool Scan(std::vector<LiveCreature>& out, float px, float pz, float range) {
+bool Scan(std::vector<LiveCreature>& out, float px, float pz, float range, bool updateCapsules=false) {
     const uint64_t now = GetTickCount64();
     AcquireSRWLockExclusive(&g_lock);
     g_pending.clear();
-    const bool ok = ScanSafe(out, px, pz, range, now);
-    if (!ok) out.clear();
+    if (updateCapsules) g_liveCapsules.clear();
+    const bool ok = ScanSafe(out, px, pz, range, now, updateCapsules);
+    if (!ok) { out.clear(); if (updateCapsules) g_liveCapsules.clear(); }
     g_havePending.store(!g_pending.empty(), std::memory_order_release);
     ReleaseSRWLockExclusive(&g_lock);
     return ok;
@@ -301,7 +326,7 @@ const std::vector<LiveCreature>& Nearby(float px, float pz, float range) {
     if (now - last >= 250ULL) {
         last = now;
         g_near.clear();
-        Scan(g_near, px, pz, range);
+        Scan(g_near, px, pz, range, true);
 #ifdef UMM_DEV_BRIDGE
         DevWatch(g_near, px, pz);
 #endif
