@@ -10701,6 +10701,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::HdMap)),
         TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
         TextWidth(T(Str::BasePhoto)) + 14.0f, // the same
+        TextWidth(T(Str::ShroudIslandBorders)) + 14.0f + OnOffBadgeWidth() + 24.0f, // the same, with its badge
         TextWidth(T(Str::WorldScaleBar)),
         TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
@@ -11470,6 +11471,22 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     }
 
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+    // Row A3f2: Shroud Island Borders [ON / OFF], under HD Map and only with it ON (IsaacOscar's pull request 9)
+    if (SetRowShown(secOpen, T(Str::ShroudIslandBorders))) {
+        const bool usable = hdworld::Load() && hdworld::g_on.load() != 0;
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        DrawLabelAbs(sx + 26.0f, ry, cardW - 50.0f - OnOffBadgeWidth(), kRowH, T(Str::ShroudIslandBorders), usable ? 0xffd6e6eeu : kOffText,
+                     usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && hdworld::g_islandBorders.load() != 0);
+        if (clicked && hovRow) {
+            hdworld::g_islandBorders = hdworld::g_islandBorders.load() ? 0 : 1; // (the tiles are redrawn at once: hd_world.inl kNoRim)
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Row A3g: Base Photo [Update], under HD Map, with the add-on installed: the photo of the base you stand in, taken
     // again now (on its own only every 10 minutes, and only when the map is opened there; Reaper8U, 2026-12-16). Dimmed
     // where none can be taken: outside a base, HD Map off, or Settings opened from the minimap (nothing covers the world)
@@ -16050,6 +16067,7 @@ void LoadMinimapConfig() {
     g_dottedBorders = GetPrivateProfileIntA("MinimapV2", "DottedBorders", 0, cfg.c_str()) != 0;
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));
+    hdworld::g_islandBorders = GetPrivateProfileIntA("MinimapV2", "ShroudIslandBorders", 1, cfg.c_str()) != 0 ? 1 : 0;
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -16335,6 +16353,7 @@ void SaveMinimapConfig() {
         std::snprintf(share, sizeof(share), "%d", hdworld::g_ownMapShroud.load());
         async_io::IniWrite("MinimapV2", "MapShroud", share, cfg.c_str());
     }
+    async_io::IniWrite("MinimapV2", "ShroudIslandBorders", hdworld::g_islandBorders.load() ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -19908,30 +19927,34 @@ void OnUpdate(uint8_t* tree, bool main) {
 bool Install(const GreeneyeHost* h, uint8_t* exe) {
     static const uint8_t kRaw[24] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56};
     static const uint8_t kDirty[24] = {0x4c, 0x8b, 0xdc, 0x57, 0x41, 0x54, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00, 0x41, 0x8b, 0x40, 0x08, 0x48, 0x8b, 0xfa, 0x4c, 0x8b, 0xe1, 0x85};
-    static const uint32_t kCalls[11] = {0x59185, 0x5926b, 0x596e2, 0x59712, 0x59740, 0x5976e, 0x5979c, 0x597c9, 0x597fa, 0x5982b, 0x5cd62};
     constexpr uint32_t kRawAt = 0x5aad0, kDirtyAt = 0x58a40;
+    // (the eleven calls of the staging: looked for around it, in the code as the game had it (the loader's read: a
+    // generation before this one has led them elsewhere already, and the loader chains its detour to this one's).
+    // They were a list of addresses until 2026-12-16: 0x59185.. then, 0x5b055.. since a game update moved them past
+    // the staging itself, and the cut by rooms was "unavailable" from then on.)
+    constexpr uint32_t kFrom = kRawAt - 0x6000, kSpan = 0xe000;
+    static uint8_t code[kSpan];
+    uint32_t calls[12];
+    int found = 0;
     bool ok = false;
     __try {
         ok = std::memcmp(exe + kRawAt, kRaw, sizeof(kRaw)) == 0 && std::memcmp(exe + kDirtyAt, kDirty, sizeof(kDirty)) == 0;
-        // (the eleven calls: all still the game's own, or all led elsewhere already by a generation before this one,
-        // whose detour the loader chains to this one's)
-        int own = 0;
-        for (const uint32_t at : kCalls) {
+        if (ok && h->read) h->read(exe + kFrom, code, kSpan);
+        else if (ok) std::memcpy(code, exe + kFrom, kSpan);
+        for (uint32_t i = 0; ok && i + 5 <= kSpan && found < 12; ++i) {
+            if (code[i] != 0xe8) continue;
             int32_t rel = 0;
-            std::memcpy(&rel, exe + at + 1, sizeof(rel));
-            ok = ok && exe[at] == 0xe8;
-            own += static_cast<int64_t>(at) + 5 + rel == static_cast<int64_t>(kRawAt);
+            std::memcpy(&rel, code + i + 1, sizeof(rel));
+            if (static_cast<int64_t>(kFrom) + i + 5 + rel == static_cast<int64_t>(kRawAt)) calls[found++] = kFrom + i;
         }
-        ok = ok && (own == 11 || own == 0);
+        ok = ok && found == 11;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         ok = false;
     }
-    if (!ok) {
-        // (a reload: the calls already lead to the generation before's detour, which hands on to this one's)
-        return false;
-    }
+    if (!ok) return false;
     g_dirty = reinterpret_cast<DirtyFn>(exe + kDirtyAt);
-    for (const uint32_t at : kCalls) {
+    for (int i = 0; i < found; ++i) {
+        const uint32_t at = calls[i];
         void* next = h->redirectCall(exe + at, reinterpret_cast<void*>(&RawDetour));
         if (!next) return false;
         g_rawNext = reinterpret_cast<RawFn>(next);
@@ -20748,8 +20771,19 @@ bool HookCamera() {
         }
         if (g_log) g_log("Live view: renderer projection hook %s", g_renderProjNext ? "installed (level cut)" : "unavailable (the slanted cut is used)");
     }
-    if (g_camNext && !g_cullCameraNext) {
-        uint8_t* site = exe + 0xaec81; // (after movups [rbp + 0x20], xmm1)
+    // (the two culling calls: found by the sub-view call's own bytes, the camera's 0x14e before it. They were the fixed
+    // exe + 0xaedcf and exe + 0xaec81 until 2026-12-16; a game update had moved both by 0x16e0, "unavailable" since.)
+    // Only the dev build's live view uses them and the cut by rooms: the released build (base photos) leaves all three
+    // alone, as it in fact has since they went "unavailable".
+#ifdef UMM_DEV_BRIDGE
+    constexpr bool kDevLiveHooks = true;
+#else
+    constexpr bool kDevLiveHooks = false;
+#endif
+    uint8_t* cullView = kDevLiveHooks && h->find ? h->find("48 8d 8c 3d 90 16 00 00 e8", nullptr) : nullptr;
+    cullView = cullView ? cullView + 8 : exe + 0xb04af;
+    if (kDevLiveHooks && g_camNext && !g_cullCameraNext) {
+        uint8_t* site = cullView - 0x14e; // (after movups [rbp + 0x20], xmm1)
         static const uint8_t kCamSite[] = {0x0f, 0x11, 0x4d, 0x20, 0xe8};
         bool okc = false;
         void* target = nullptr;
@@ -20785,8 +20819,8 @@ bool HookCamera() {
         if (okm) g_mesherNext = reinterpret_cast<MesherFn>(h->redirectCall(site, reinterpret_cast<void*>(&MesherDetour)));
         if (g_log) g_log("Live view: terrain mesher focus hook %s", g_mesherNext ? "installed" : "unavailable (far out the rooms are drawn without detail)");
     }
-    if (g_camNext && !g_cullViewNext) {
-        uint8_t* site = exe + 0xaedcf; // (after lea rcx, [rbp + rdi + 0x1690])
+    if (kDevLiveHooks && g_camNext && !g_cullViewNext) {
+        uint8_t* site = cullView; // (after lea rcx, [rbp + rdi + 0x1690])
         static const uint8_t kCullSite[] = {0x48, 0x8d, 0x8c, 0x3d, 0x90, 0x16, 0x00, 0x00, 0xe8};
         bool okc = false;
         __try {
@@ -20808,7 +20842,7 @@ bool HookCamera() {
         }
         if (okf) g_brickFocusNext = reinterpret_cast<BrickFocusFn>(h->redirectCall(site, reinterpret_cast<void*>(&BrickFocusDetour)));
         if (g_log) g_log("Live view: voxel detail focus hook %s", g_brickFocusNext ? "installed" : "unavailable (far out the rooms are drawn without detail)");
-        if (g_brickFocusNext && !room_cut::g_ready) {
+        if (kDevLiveHooks && g_brickFocusNext && !room_cut::g_ready) {
             const bool in = room_cut::Install(h, exe);
             if (g_log) g_log("Live view: cut by rooms %s", in ? "ready (off until asked for)" : "unavailable (the staging calls are not as known)");
         }
@@ -25756,6 +25790,7 @@ bool CaptureOp(const char* value) {
     else if (std::strncmp(value, "basephoto testclose ", 20) == 0) base_photo::g_testClose = std::atoi(value + 20);
     else if (std::strncmp(value, "basephoto noon ", 15) == 0) base_photo::g_noon = std::atoi(value + 15); // dev: noon on this client for the shot
     else if (std::strncmp(value, "basephoto sweep ", 16) == 0) base_photo::g_sweep = std::atoi(value + 16); // dev: photos of removed bases taken off
+    else if (std::strncmp(value, "basephoto rim ", 14) == 0) hdworld::g_islandBorders = std::atoi(value + 14) != 0; // dev: Shroud Island Borders (not saved)
     else if (std::strcmp(value, "basephoto ask") == 0) g_basePhotoAsk = 1; // dev: as the Settings row's [Update] button
     else if (std::strcmp(value, "basephoto row") == 0) { // dev: Settings with the World Map section open (the row is in it)
         for (bool& c : g_settingsSecClosed) c = true;

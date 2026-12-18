@@ -282,6 +282,10 @@ bool SetMapShroud(int pct) {
     return true;
 }
 // The Shroud's share on the HD map, 0..kFullShroud
+// "Shroud Island Borders" (Settings > World Map, under HD Map; IsaacOscar's pull request 9, 2026-12-18): the pale rim
+// drawn around ground that stands out of the Shroud. Off: the islands stay clear of the Shroud, without the rim.
+std::atomic<int> g_islandBorders{1};
+constexpr int kNoRim = 0x80; // in a tile's strength byte, so tiles of either look are told apart and redrawn at once
 int ShroudStrength() {
     if (g_flameForce.load() >= 0) return kFullShroud;
     return std::clamp((MapShroudShown() + 2) / 5, 0, kFullShroud);
@@ -403,6 +407,8 @@ inline float LumAt(float u, float v) {
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
 void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength) {
+    const bool rimOn = !(strength & kNoRim);
+    strength &= ~kNoRim;
     if (flame == kNoShroud || strength <= 0) return; // "Shroud on the Map" at 0
     const float share = std::min(strength, kFullShroud) / static_cast<float>(kFullShroud);
     const float ppm = static_cast<float>(g_lod[k].n) / kWorld, tileMetres = kTilePx / ppm;
@@ -478,7 +484,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
                 const int top = std::max(0, int((mz0 - z - radius) / cs));
                 const int bottom = std::min(H, int((mz0 - z + radius) / cs) + 1);
                 const float high = box(sumHigh,left,top,right,bottom) / ((right-left)*(bottom-top));
-                rim = 4.f * high * (1.f-high) * m * share;
+                if (rimOn) rim = 4.f * high * (1.f-high) * m * share;
                 const float cover = 1.f - high*high*(3.f-2.f*high);
                 dead *= cover;
                 m *= cover;
@@ -749,7 +755,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
             (1+(right-left)/(tm*zoom))*(1+(bottom-top)/(tm*zoom)) <= kMaxOnScreen)) break;
         tm = range(++k, tx0, tx1, ty0, ty1);
     }
-    const int flame = FlameLevel(), strength = ShroudStrength();
+    const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim);
     if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m (%.3f on screen)", flame, k, zoom, screenZoom);
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
