@@ -11499,6 +11499,25 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     }
 #endif
 
+    // Row A3f: Shroud on the Map [ON / OFF], under HD Map, and only with it ON
+    if (SetRowShown(secOpen, T(Str::MapShroudIslandBorders))) {
+        const bool usable = hdworld::Load() && hdworld::g_on.load() != 0;
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) {
+            DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        }
+        DrawLabelAbs(sx + 26.0f, ry, cardW - 50.0f - OnOffBadgeWidth(), kRowH, T(Str::MapShroudIslandBorders),
+                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && hdworld::g_shroudIslandBorders);
+        if (clicked && hovRow) {
+            hdworld::g_shroudIslandBorders = !hdworld::g_shroudIslandBorders;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
+
     // Section: the minimap
     sectionBar(1, Str::SecMinimap);
 
@@ -16050,6 +16069,7 @@ void LoadMinimapConfig() {
     g_dottedBorders = GetPrivateProfileIntA("MinimapV2", "DottedBorders", 0, cfg.c_str()) != 0;
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));
+    hdworld::g_shroudIslandBorders = GetPrivateProfileIntA("MinimapV2", "ShroudIslandBorders", 1, cfg.c_str()) != 0 ? 1 : 0;
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -16335,6 +16355,7 @@ void SaveMinimapConfig() {
         std::snprintf(share, sizeof(share), "%d", hdworld::g_ownMapShroud.load());
         async_io::IniWrite("MinimapV2", "MapShroud", share, cfg.c_str());
     }
+    async_io::IniWrite("MinimapV2", "ShroudIslandBorders", hdworld::g_shroudIslandBorders.load() ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);

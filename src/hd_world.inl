@@ -354,6 +354,7 @@ void BuildGrown() {
     if (g_log) g_log("HD world: Shroud zones grown by %d m (seams and pockets filled)", kGrowCells * kGridM);
 }
 
+std::atomic<int> g_shroudIslandBorders {0};
 void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
     static std::once_flag s_grown;
     std::call_once(s_grown, BuildGrown);
@@ -367,17 +368,19 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
         x += c, r += 3;
     }
     if (g_grown.empty()) return;
-    // Islands only undo synthetic fill. Elevated decks can also reveal terrain
-    // over normal Shroud. Keep the zone itself intact for the valley below.
-    auto reveal = [&](const auto& runs, int maxLevel) {
-        auto it = std::lower_bound(std::begin(runs), std::end(runs), z,
-                                   [](const IslandRun& run, int row) { return run.z < row; });
-        for (; it != std::end(runs) && it->z == z && it->west < xb; ++it)
-            for (int x = std::max<int>(it->west, xa); x < std::min<int>(it->east, xb); ++x)
-                raised[x-xa] = out[x-xa] <= maxLevel;
-    };
-    reveal(kIslands, 0);
-    reveal(kBridges, 1);
+
+    if (g_shroudIslandBorders.load()) {
+        // Islands only undo synthetic fill. Elevated decks can also reveal terrain
+        // over normal Shroud. Keep the zone itself intact for the valley below.
+        auto reveal = [&](const auto& runs, int maxLevel) {
+            auto it = std::lower_bound(std::begin(runs), std::end(runs), z,
+                                    [](const IslandRun& run, int row) { return run.z < row; });
+            for (; it != std::end(runs) && it->z == z && it->west < xb; ++it)
+                for (int x = std::max<int>(it->west, xa); x < std::min<int>(it->east, xb); ++x)
+                    raised[x-xa] = out[x-xa] <= maxLevel;
+        };
+        reveal(kIslands, 0);
+        reveal(kBridges, 1); }
     const uint8_t* g = g_grown.data() + static_cast<size_t>(z / kGridM) * kGrid;
     for (int x = xa; x < xb; ++x)
         if (!out[x - xa]) out[x - xa] = g[x / kGridM];

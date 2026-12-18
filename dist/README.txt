@@ -468,6 +468,9 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.3
+- World Map > HD Map > Shroud Island Borders lets you turn off the thick border around islands that go out of the shroud.
+
 1.3.75
 - Fixed HD Map base photos not being taken since the December 15 game update. Open the World Map while standing in your base and the photo is renewed.
 - New: Settings > World Map > Base Photo > Update (under HD Map) takes a fresh photo of the base you are standing in right away, instead of waiting for the 10 minute renewal. Needs the HD Map add-on.

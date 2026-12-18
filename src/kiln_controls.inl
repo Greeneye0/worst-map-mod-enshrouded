@@ -26,7 +26,7 @@ Area ActiveArea(bool map, bool play, bool editing, bool find, bool panel, bool p
 }
 // Extended bridge follows the legacy text snapshot. Each slot uses zero
 // for inheritance and value+1 for an override (including explicit None).
-constexpr size_t words = 256 + N*32;
+constexpr size_t words = 256 + N*33;
 constexpr size_t slots = 6;
 static_assert(inp::Binding::kMaxKeys==4 && inp::Binding::kMaxPads==2 && N<60);
 struct Changes { int values[slots]{}; };
@@ -61,10 +61,10 @@ void Settings(LONG* data) {
         &g_chestsOffWorldMap, &g_chestsOffDungeonMap};
     // Slot 0 is reserved for absence of a request. Acknowledge after writing the result.
     auto sync = [&](int i, int current, int max, auto apply) {
-        const LONG request = InterlockedCompareExchange(data+32+i,0,0);
+        const LONG request = InterlockedCompareExchange(data+33+i,0,0);
         if (request > 0 && request <= max+1 && request-1 != current) current = apply(request-1);
         InterlockedExchange(data+i, current);
-        if (request) InterlockedCompareExchange(data+32+i,0,request);
+        if (request) InterlockedCompareExchange(data+33+i,0,request);
     };
     sync(1,!g_modOff,1,[](int v){ SetModOff(!v); return !g_modOff; });
     bool save = false;
@@ -109,6 +109,12 @@ void Settings(LONG* data) {
             if (hdworld::SetMapShroud(v*5)) save = true;
             return hdworld::MapShroudShown()/5;
         });
+        sync(33,hdworld::g_shroudIslandBorders.load() != 0,1,[&](int v){
+            hdworld::g_shroudIslandBorders = v;
+            save = true;
+            return v;
+        });
+
     } else {
         InterlockedExchange(data+54,0);
         InterlockedExchange(data+55,0);

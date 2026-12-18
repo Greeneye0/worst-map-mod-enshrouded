@@ -862,6 +862,10 @@ const Row kTable[] = {
     {"Shroud on the Map", "Miasma auf der Karte", "Brume sur la carte", "Manto sulla mappa", "Velo en el mapa",
      "Mortalha no mapa", "Mgła na mapie", "Пелена на карте", "Саван на мапі", "Haritada Pus", "マップ上のシュラウド",
      "지도의 어둠의 장막", "地图上的瘴气", "地圖上的瘴氣", "ชราวด์บนแผนที่"},
+    // MapShroudIslandBorders: Settings > World Map, under HD Map: wether to show borders around shroud islands
+    {"Shroud Island Borders", "Miasma-Inselgrenzen", "Bordures des îles de la brume", "Confini delle isole del manto",
+        "Bordes de las islas del velo", "Bordas das ilhas da mortalha", "Granice wysp mgły", "Границы островов пелены",
+        "Межі островів савану", "Pus adası sınırları", "シュラウド島の境界", "어둠의 장막 섬 경계", "瘴气岛屿边界", "瘴氣島嶼邊界", "ขอบเกาะชราวด์"},
     // QSolo
     {"Show only / restore", "Isolieren / zurück", "Isoler / rétablir", "Isola / ripristina", "Aislar / restaurar", "Isolar / restaurar", "Pokaż tylko / przywróć", "Только это / вернуть", "Лише це / відновити", "Yalnız bunu göster / geri al", "単独表示 / 元に戻す", "단독 표시 / 복원", "仅显示此项 / 恢复", "僅顯示此項 / 還原", "แสดงเฉพาะรายการนี้ / คืนค่า"},
     // QNearest

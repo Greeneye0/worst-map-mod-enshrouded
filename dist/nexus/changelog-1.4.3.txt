@@ -1,0 +1,1 @@
+- World Map > HD Map > Shroud Island Borders lets you turn off the thick border around islands that go out of the shroud.
