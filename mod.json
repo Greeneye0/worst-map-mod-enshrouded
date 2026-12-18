@@ -1,5 +1,6 @@
 {
     "id": "unlock-map-markers",
+    "kilnSharedFunctions": "engine",
     "name": "The Worst Map Mod",
     "version": "1.4.3",
     "dll": "unlock-map-markers.dll",
