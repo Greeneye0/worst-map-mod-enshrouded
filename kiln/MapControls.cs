@@ -35,6 +35,8 @@ public sealed class MapSettings
     [PreviewImage("previews/map-mod.png")] public bool MapEnabled { get; set; } = true;
     [Comment("Choose a preferred color for your map arrows and pings. If it is taken, another color is assigned until yours is available. Auto uses your assigned color, including Town Portal preferences.")]
     public PlayerTint PreferredPlayerColor { get; set; } = PlayerTint.Red;
+    [Comment("Scale other players’ names on the map and minimap. Set to 0% to hide names and keep their arrows.")]
+    [Range(0,150,10,Unit="%")] public int PlayerNameSize { get; set; } = 100;
     [Comment("Share the custom pins you place from now on with other players who have the map mod, and see theirs.")]
     public bool ShareCustomPins { get; set; } = true;
     public WorldOptions WorldMap { get; set; } = new();
@@ -332,7 +334,9 @@ public sealed class MapControls : Mod
         Toggle(s=>s.SearchAndFilters.RegionFilter, (s,v)=>s.SearchAndFilters.RegionFilter=v),
         Toggle(s=>s.SearchAndFilters.ExactMatch, (s,v)=>s.SearchAndFilters.ExactMatch=v),
         // From here on: only when the map says it publishes that many (word 32 of the block).
-        Toggle(s=>s.WorldMap.HDMap.ShroudIslandBorders, (s,v)=>s.WorldMap.HDMap.ShroudIslandBorders=v)
+        Toggle(s=>s.WorldMap.HDMap.ShroudIslandBorders, (s,v)=>s.WorldMap.HDMap.ShroudIslandBorders=v),
+        new(s=>0, (s,v)=>{}), // Reserved for the night map.
+        new(s=>s.PlayerNameSize/10, (s,v)=>s.PlayerNameSize=v*10)
     };
     // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is

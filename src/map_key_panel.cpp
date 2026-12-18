@@ -483,6 +483,7 @@ int g_fogRevealPct = 100;          // Settings > Fog Reveal Radius, 50 to 500 % 
 int g_minimapOpacityPct = 100;     // Settings > Minimap Opacity, 20 to 100 % (MinimapOpacity; Meagermean)
 bool g_minimapDistances = false;
 bool g_worldScaleBar = false, g_miniScaleBar = false;
+int g_playerNamePct = 100; // 0 hides remote labels, preserving markers and height indicators
 int g_distanceSizePct = 80, g_distanceTextPct = 100, g_distanceBackgroundPct = 40;
 bool g_dottedBorders = false;
 bool g_levelNumbers = true;         // Level Areas' level badges; off leaves the tint and the borders alone (LevelNumbers=0)
@@ -10893,6 +10894,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::ShowMinimap)),
         TextWidth(T(Str::MinimapOpacity)) + 14.0f, // indented under Show Minimap
         TextWidth(T(Str::MinimapDistances)),
+        TextWidth(T(Str::PlayerNameSize)) + 14.0f,
         TextWidth(T(Str::DistanceSize)) + 14.0f,
         TextWidth(T(Str::DistanceTextOpacity)) + 14.0f,
         TextWidth(T(Str::DistanceBackground)) + 14.0f,
@@ -11723,7 +11725,8 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f,
                      TextAlignH::Center, TextAlignV::Center);
         char pct[8];
-        std::snprintf(pct, sizeof(pct), "%d%%", value);
+        if (label == Str::PlayerNameSize && !value) std::snprintf(pct, sizeof(pct), "%s", T(Str::Off));
+        else std::snprintf(pct, sizeof(pct), "%d%%", value);
         DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
         DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f, TextAlignH::Center,
                      TextAlignV::Center);
@@ -11738,6 +11741,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     };
     percentRow(Str::MinimapOpacity, g_minimapOpacityPct, 20, 100, g_minimapVisible);
+    percentRow(Str::PlayerNameSize, g_playerNamePct, 0, 150, true);
     if (SetRowShown(secOpen, T(Str::MiniScaleBar))) {
         bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
         if (hovRow) {
@@ -12439,7 +12443,13 @@ void ApplyMapZoomSteps(uint8_t* mapState) {
     std::memcpy(steps, kMapZoomSteps + g_mapZoomWindowStart, kMapZoomWindow * sizeof(float));
 }
 
-void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState); // below
+// Native world markers combine the name and arrow. Keep the native local
+// locator and use our remote renderer only when a different size was requested.
+bool CustomRemotePlayers() {
+    return g_playerNamePct != 100 && g_origBuildWorldMapPlayers &&
+           (kHdOnly || (g_worldMapModded && !g_modOff)) && !g_liveWorldMap;
+}
+void DrawMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState); // below
 bool s_lmbRmbWas = false;
 uint64_t g_spinPivotTick = 0; // the spin view last turned: its pivot's mark shows, and fades out after
 // The spin view's pins (step 2: you and the chests on the level shown; no stems, nothing hidden behind walls yet)
@@ -13681,7 +13691,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         for (DrawExclusion& e : g_locators) e.active = false;
         halls::g_clickedPad = -1;
         if (!g_liveWorldMap && halls::DrawMapBeacons(root.raw, rootRect, mapState, haveCursor, mx, my, clicked, padClick)) ClearMapViewClickLatch(mapState);
-        if (!g_liveWorldMap) DrawDungeonMapPlayers(root.raw, rootRect, client, mapState);
+        if (!g_liveWorldMap) DrawMapPlayers(root.raw, rootRect, client, mapState);
         if (halls::g_clickedPad >= 0) {
             FollowMapPad(mapState,halls::g_clickedPad);
             clicked = false;
@@ -15990,6 +16000,8 @@ void HdOnlyMapLayerInner(void* mapState) {
         const bool drawing = UiDrawPass(root.raw);
         SkipDrawsScope skipDraws(!drawing);
         ++g_uiPassSerial;
+        if (drawing && CustomRemotePlayers())
+            DrawMapPlayers(root.raw, rootRect, GetUiClient(), static_cast<uint8_t*>(mapState));
         HWND foreground = GetForegroundWindow();
         DWORD pid = 0;
         if (foreground) GetWindowThreadProcessId(foreground, &pid);
@@ -16476,6 +16488,7 @@ void LoadMinimapConfigBody() {
         int value = static_cast<int>(GetPrivateProfileIntA("MinimapV2", key, fallback, cfg.c_str()));
         return std::clamp(value, low, high) / 10 * 10;
     };
+    g_playerNamePct = readPercent("PlayerNameSize", 100, 0, 150);
     g_distanceSizePct = readPercent("DistanceSize", 80, 50, 150);
     g_distanceTextPct = readPercent("DistanceTextOpacity", 100, 0, 100);
     g_distanceBackgroundPct = readPercent("DistanceBackgroundOpacity", 40, 0, 100);
@@ -16794,6 +16807,8 @@ void SaveMinimapConfig() {
         async_io::IniWrite("MinimapV2", "WorldScaleBar", g_worldScaleBar ? "1" : "0", cfg.c_str());
         async_io::IniWrite("MinimapV2", "MiniScaleBar", g_miniScaleBar ? "1" : "0", cfg.c_str());
         async_io::IniWrite("MinimapV2", "ShowDistances", g_minimapDistances ? "1" : "0", cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", g_playerNamePct);
+        async_io::IniWrite("MinimapV2", "PlayerNameSize", tint, cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_distanceSizePct);
         async_io::IniWrite("MinimapV2", "DistanceSize", tint, cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_distanceTextPct);
@@ -17094,15 +17109,15 @@ void DrawDottedPlayerArrow(void* widget, float sx, float sy, float faceDirX, flo
 }
 
 
-void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState) {
-    const bool dungeon=halls::MapActive();
-    if (!dungeon || !widget || !client) return;
+void DrawMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_t* mapState) {
+    const bool dungeon = !kHdOnly && halls::MapActive();
+    if ((!dungeon && !CustomRemotePlayers()) || !widget || !client) return;
     float zoom = 0.0f, originX = 0.0f, originY = 0.0f, mapWorldH = 0.0f;
     if (!LevelMapView(mapState, zoom, originX, originY, mapWorldH)) return;
     const float top = rootRect[1] + 114.0f;
     constexpr float kScale = 1.25f;
-    uint8_t* playerArray = (dungeon && M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
-    const uint64_t playerCount = (dungeon && M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
+    uint8_t* playerArray = (M.players ? *reinterpret_cast<uint8_t**>(client + M.playerList) : nullptr);
+    const uint64_t playerCount = (M.players ? *reinterpret_cast<uint64_t*>(client + M.playerCount) : 0);
     const uint32_t localPlayerId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
     static minimap_players::Roster roster;
     uint8_t localHidden = 0; // p[0x207]: in a hidden place (the Hollow Halls); the players in there with you
@@ -17120,7 +17135,7 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
         }
     }
     roster.Retain(activeIds, activeCount);
-    if (g_otherPlayersEnabled && playerArray && playerCount > 0 && playerCount <= 64) {
+    if ((kHdOnly || g_otherPlayersEnabled) && playerArray && playerCount > 0 && playerCount <= 64) {
         for (uint64_t i = 0; i < playerCount; ++i) {
             uint8_t* p = playerArray + i * 0x240;
             const uint32_t pid = *reinterpret_cast<uint32_t*>(p);
@@ -17133,9 +17148,9 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
                 oz = static_cast<float>(*reinterpret_cast<int32_t*>(p + 0x64)) +
                      static_cast<float>(*reinterpret_cast<uint16_t*>(p + 0x60)) / 65536.0f;
             }
-            if (!(ox > 100.0f && ox < 12000.0f && oz > 100.0f && oz < 12000.0f) || halls::MapHides(ox, oz)) continue;
+            if (!(ox > 100.0f && ox < 12000.0f && oz > 100.0f && oz < 12000.0f) || (dungeon && halls::MapHides(ox, oz))) continue;
             const float sx = originX + ox * zoom, sy = originY + (mapWorldH - oz) * zoom;
-            if (sy < top) continue;
+            if (sy < top || sx < rootRect[0] || sx > rootRect[0]+rootRect[2] || sy > rootRect[1]+rootRect[3]) continue;
             auto& marker = roster.Update(pid, ox, oz);
             DrawPlayerTriangle(widget, sx, sy, marker.dirX, marker.dirZ, kScale, marker.color, marker.color, 1.0f);
             const char* namePtr = *reinterpret_cast<const char**>(p + 0xc0);
@@ -17144,16 +17159,18 @@ void DrawDungeonMapPlayers(void* widget, const float* rootRect, uint8_t* client,
                 namePtr = *reinterpret_cast<const char**>(p + 0xd8);
                 nameLen = *reinterpret_cast<size_t*>(p + 0xe0);
             }
-            if (namePtr && nameLen > 0 && nameLen <= 48) {
+            if (g_playerNamePct && namePtr && nameLen > 0 && nameLen <= 48) {
                 char nameBuf[56]{};
                 std::memcpy(nameBuf, namePtr, nameLen);
-                const float lblW = 140.0f, lblH = 18.0f, lblY = sy - 14.0f * kScale - lblH;
+                const float nameScale = g_playerNamePct / 100.f;
+                const float lblW = 140.0f * nameScale, lblH = 18.0f * nameScale, lblY = sy - 14.0f * kScale - lblH;
                 DrawLabelAbs(sx - lblW * 0.5f + 1.0f, lblY + 1.0f, lblW, lblH, nameBuf, 0xFF080A0Cu, 0.9f, TextAlignH::Center,
-                             TextAlignV::Center);
-                DrawLabelAbs(sx - lblW * 0.5f, lblY, lblW, lblH, nameBuf, 0xFFF4ECDCu, 1.0f, TextAlignH::Center, TextAlignV::Center);
+                             TextAlignV::Center, nullptr, nameScale);
+                DrawLabelAbs(sx - lblW * 0.5f, lblY, lblW, lblH, nameBuf, 0xFFF4ECDCu, 1.0f, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
             }
         }
     }
+    if (!dungeon) return; // the game still draws the local locator
     // Local arrow, including the optional client-side colour.
     float px = 0.0f, pz = 0.0f;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
@@ -19141,21 +19158,22 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         namePtr = *reinterpret_cast<const char**>(p + 0xd8);
                         nameLen = *reinterpret_cast<size_t*>(p + 0xe0);
                     }
-                    if (namePtr && nameLen > 0 && nameLen <= 48) {
+                    if (g_playerNamePct && namePtr && nameLen > 0 && nameLen <= 48) {
                         char nameBuf[56]{};
                         std::memcpy(nameBuf, namePtr, nameLen);
                         nameBuf[nameLen] = '\0';
-                        float lblW = 110.0f * btnScale;
-                        float lblH = 14.0f * btnScale;
+                        const float nameScale = g_playerNamePct / 100.f;
+                        float lblW = 110.0f * btnScale * nameScale;
+                        float lblH = 14.0f * btnScale * nameScale;
                         float lblY = osy - pSz * 0.5f - lblH - 1.0f * btnScale;
                         if (lblY < vy + 2.0f * btnScale) {
                             lblY = osy + pSz * 0.5f + 1.0f * btnScale;
                         }
                         // Subtle shadow + crisp bright label
                         DrawLabelAbs(osx - lblW * 0.5f + 1.0f, lblY + 1.0f, lblW, lblH,
-                                     nameBuf, 0xFF080A0Cu, 0.90f * pAlpha, TextAlignH::Center, TextAlignV::Center);
+                                     nameBuf, 0xFF080A0Cu, 0.90f * pAlpha, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
                         DrawLabelAbs(osx - lblW * 0.5f, lblY, lblW, lblH,
-                                     nameBuf, 0xFFF4ECDCu, pAlpha, TextAlignH::Center, TextAlignV::Center);
+                                     nameBuf, 0xFFF4ECDCu, pAlpha, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
                     }
                 }
             }
@@ -24834,7 +24852,7 @@ void LogPerf() {
 #endif
 
 void FilterWorldMapPlayerMarkers(void* outVec) {
-    if (!outVec || (g_otherPlayersEnabled && !g_liveWorldMap)) return;
+    if (!outVec || ((kHdOnly || g_otherPlayersEnabled) && !g_liveWorldMap && !CustomRemotePlayers())) return;
     __try {
         auto* vecBytes = static_cast<uint8_t*>(outVec);
         uint8_t* data = *reinterpret_cast<uint8_t**>(vecBytes + 0x00);
@@ -24850,7 +24868,7 @@ void FilterWorldMapPlayerMarkers(void* outVec) {
         uint64_t writeIdx = 0;
         for (uint64_t i = 0; i < count; ++i) {
             uint8_t* src = data + i * 0x40;
-            if (src[0] != 0 || g_otherPlayersEnabled) {
+            if (src[0] != 0) {
                 if (writeIdx != i) {
                     std::memcpy(data + writeIdx * 0x40, src, 0x40);
                 }
@@ -24942,8 +24960,9 @@ void BuildWorldMapPlayersHook(void* outVec, void* mapState) {
         g_origBuildWorldMapPlayers(outVec, mapState);
     }
     greeneye::Lease lease;
-    if (lease && g_worldMapModded) {
+    if (lease && (g_worldMapModded || (kHdOnly && CustomRemotePlayers())))
         FilterWorldMapPlayerMarkers(outVec);
+    if (lease && g_worldMapModded) {
         // BuildWorldMapPlayers is called by 0x140d8f270 immediately before iterating arr0..arr3
         // to populate mapState+0x542f0. Syncing arr0 here ensures newly replicated ECS markers
         // are always filtered (hiding duplicate 0x98b2d65d spires and locked 0xa17072be spires)
@@ -27419,7 +27438,7 @@ void ImportSharedSettings(LogFn log) {
     static constexpr const char* kShared[] = {
         "HdMap", "MapShroud", "ShroudIslandBorders", "ShowMinimap", "MinimapOpacity", "CustomPos", "PosX", "PosY", "Size", "ZoomIdx",
         "ShowTerrain", "ThinBorder", "HeadingUp", "ArrowCamera", "InfoBar", "ShowPosition", "MiniScaleBar", "ShowDistances",
-        "DistanceSize", "DistanceTextOpacity", "DistanceBackgroundOpacity", "ClockWeather", "ClockFormat"};
+        "PlayerNameSize", "DistanceSize", "DistanceTextOpacity", "DistanceBackgroundOpacity", "ClockWeather", "ClockFormat"};
     static constexpr const char* kSharedKeys[] = {"MinimapMouse", "MinimapZoomIn", "MinimapZoomOut"};
     wchar_t game[MAX_PATH]{};
     greeneye::GameDir(game, MAX_PATH);

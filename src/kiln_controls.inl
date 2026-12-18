@@ -165,6 +165,8 @@ void ExtraSettings(LONG* data) {
     // Settings from here on are newer than signature 141: word 32 says how many this build publishes, so a companion
     // does not read a missing one as "off".
     sync(hdworld::g_islandBorders.load() != 0,1,[&](int v){ hdworld::g_islandBorders = v; save = true; return v; });
+    ++slot; // Reserved for the night map.
+    sync(g_playerNamePct/10,15,[&](int v){ save = true; g_playerNamePct = v*10; return v; });
     InterlockedExchange(data+32,slot);
     static_assert(extraWords==65);
     InterlockedExchange(data,141);

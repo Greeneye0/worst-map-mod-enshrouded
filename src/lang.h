@@ -42,7 +42,7 @@ enum class Str : int {
     HdMap, HdMapGet, OpenPage, MapShroud, ShroudIslandBorders, HintSettings,
     QSolo, QNearest, QRecent, QRefill, QDisabled, QProtected, QNearby, QReady,
     HiddenBadge, ShowChestsHint, MixedBadge,
-    MinimapDistances, DistanceSize, DistanceTextOpacity, DistanceBackground,
+    MinimapDistances, PlayerNameSize, DistanceSize, DistanceTextOpacity, DistanceBackground,
     WorldScaleBar, MiniScaleBar, PlayerColor, AutoColor,
     BasePhoto, UpdatePhoto,
     Count

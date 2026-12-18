@@ -17,7 +17,7 @@ bool g_minimapVisible=true, g_minimapInfoBar=true, g_minimapShowTerrain=true,g_m
      g_minimapHeadingUp,g_minimapConfigLoaded=true;
 namespace minimap_players {int playerColor=0;}
 bool g_minimapDistances=false, g_worldScaleBar=false, g_miniScaleBar=false;
-int g_distanceSizePct=80,g_distanceTextPct=100,g_distanceBackgroundPct=40;
+int g_playerNamePct=100,g_distanceSizePct=80,g_distanceTextPct=100,g_distanceBackgroundPct=40;
 int g_levelTintPct=50,g_minimapOpacityPct=100,g_minimapRotMode=0,saves=0;
 void SetModOff(bool v){g_modOff=v;}
 void SetDungeonMaps(bool v){g_dungeonMaps=v;}
@@ -177,13 +177,18 @@ int main(){
     static_assert(std::size(defaults2)==13);
     assert(extra[0]==141 && !memcmp(extra+1,defaults2,sizeof defaults2));
     // Shroud Island Borders: the 14th, counted in word 32 for the companion
-    assert(extra[32]==14 && extra[14]==1);
+    assert(extra[32]==16 && extra[16]==10 && extra[14]==1 && extra[15]==0);
     extra[33+13]=1; saves=0;
     ExtraSettings(extra);
     assert(!extra[33+13] && extra[14]==0 && !hdworld::g_islandBorders && saves==1);
     extra[33+13]=2;
     ExtraSettings(extra);
     assert(extra[14]==1 && hdworld::g_islandBorders);
+    for (int step : {0, 6, 15, 10}) {
+        extra[48]=step+1; saves=0;
+        ExtraSettings(extra);
+        assert(!extra[48] && extra[16]==step && g_playerNamePct==10*step && saves==1);
+    }
     const LONG highs[]={2,10,2,6,2,1,1,1,1,1,1,1,1};
     saves=0;
     for(int i=0;i<13;++i) extra[33+i]=highs[i]+1;

@@ -2,7 +2,8 @@
 // Never retain a mapped view between ticks; unloading the client removes it.
 struct KilnHD {
     LONG magic, ready, enabled, shroud, setEnabled, setShroud;
-    wchar_t directory[2048];
+    wchar_t directory[2040];
+    LONG reserved[2], nameSize, setNameSize; // steps + 1, zero means unsupported
 };
 static_assert(sizeof(KilnHD) == 4120);
 struct HDView {
@@ -21,8 +22,8 @@ struct HDView {
     }
     std::wstring Directory() const {
         if (!data || InterlockedCompareExchange(&data->magic,0,0) != 0x48444D31) return {};
-        size_t n = wcsnlen_s(data->directory, 2048);
-        if (!n || n == 2048) return {};
+        size_t n = wcsnlen_s(data->directory, 2040);
+        if (!n || n == 2040) return {};
         return std::wstring(data->directory,n);
     }
 };
@@ -76,6 +77,13 @@ void PollKilnHD() {
     }
     auto pct = InterlockedCompareExchange(&d.setShroud,0,0);
     if (pct >= 1 && pct <= 101 && (pct-1)%5 == 0 && SetMapShroud(pct-1)) save = true;
+    const auto names = InterlockedCompareExchange(&d.setNameSize,0,0);
+    if (names >= 1 && names <= 16 && g_playerNamePct != (names-1)*10) {
+        g_playerNamePct = (names-1)*10;
+        save = true;
+    }
+    InterlockedExchange(&d.nameSize, g_playerNamePct/10+1);
+    if (names) InterlockedCompareExchange(&d.setNameSize,0,names);
     if (save) SaveMinimapConfig();
     InterlockedExchange(&d.enabled,g_on.load() ? 1 : 0);
     InterlockedExchange(&d.shroud,MapShroudShown());

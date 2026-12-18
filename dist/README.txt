@@ -252,6 +252,9 @@ folded groups included; Esc clears it. While you type, the game and the other Gr
 ignore the keyboard.
 - Custom Marker Size   the size of your own pins.
 - Show Minimap, Minimap Terrain, Minimap Icon (sun/moon or weather).
+- Player name size under Minimap scales other players' names on both maps in 10% steps.
+  Choose 0% to keep just their arrows, 100% for the original size or up to 150% to enlarge names.
+  The game's own Vanilla World Map mode keeps its normal labels. Thanks to Oller222 for the suggestion!
 - Minimap Opacity, under Show Minimap: how see-through the minimap and its info bar are, 20% to
   100% (100% at first). While you hold Shift+Alt to use the minimap it is drawn solid.
 - World map scale and Minimap scale each add a distance scale at the bottom of that map.
