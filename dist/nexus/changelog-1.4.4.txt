@@ -1,0 +1,1 @@
+Kiln no longer warns about a clash when this mod and another Greeneye mod change the same game function: the Greeneye loader runs both. Needs Kiln 0.2.0-dev.33.15 or newer.

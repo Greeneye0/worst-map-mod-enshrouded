@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.3
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.4
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -478,6 +478,9 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.4
+- Kiln no longer warns about a clash when this mod and another Greeneye mod change the same game function: the Greeneye loader runs both. Needs Kiln 0.2.0-dev.33.15 or newer.
+
 1.4.3
 - New setting Shroud Island Borders (Settings > World Map, under HD Map): turn off the pale rim around ground that stands out of the Shroud on the HD map. Thanks to IsaacOscar for the suggestion and the translations in all 15 languages!
 - Search results from Find no longer stay on the maps after Find is reloaded while the game runs; new searches show at once.
