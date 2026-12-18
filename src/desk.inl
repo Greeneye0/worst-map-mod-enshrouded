@@ -420,7 +420,7 @@ bool g_bareOff = false; // the bare pass faulted: off until the map opens again 
 int g_bareFaults = 0;    // faults this session: after kBareFaultsMax it stays off (IsaacOscar, 2026-12-13: one fault left the HD map off until a restart)
 constexpr int kBareFaultsMax = 3;
 void DrawBareLayer(const float* screen) {
-    if (g_bareOff || !g_worldMapModded || halls::MapActive() || screen[2] < 100.0f) return;
+    if (g_bareOff || (!g_worldMapModded && !kHdOnly) || halls::MapActive() || screen[2] < 100.0f) return;
     static const UiText kName = MakeUiText("mapDesk");
     Widget w;
     g_namedWidget(w.raw, &kName);

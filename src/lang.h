@@ -39,7 +39,7 @@ enum class Str : int {
     SharedPins, ChestsOnDungeonMaps, Teleporter, ResetView, RegionDungeonFmt,
     LiveView, LiveHintMouse, LiveBackToYou, LiveSeeInside, LiveFocus, SetWaypoint, ClearWaypoint, SendPing,
     PlayerArrow, ArrowCharacter, ArrowCamera, LevelNumbers, DottedBorders,
-    HdMap, HdMapGet, OpenPage, MapShroud, ShroudIslandBorders,
+    HdMap, HdMapGet, OpenPage, MapShroud, ShroudIslandBorders, HintSettings,
     QSolo, QNearest, QRecent, QRefill, QDisabled, QProtected, QNearby, QReady,
     HiddenBadge, ShowChestsHint, MixedBadge,
     MinimapDistances, DistanceSize, DistanceTextOpacity, DistanceBackground,

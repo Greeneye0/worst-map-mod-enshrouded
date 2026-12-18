@@ -48,6 +48,14 @@
 #include "async_io.h" // the saves are written off the game's thread
 #include "map_control.h"
 #include "hd_pool_policy.h"
+// The stand-alone HD Map add-on (build-hd.bat, UMM_HD_ONLY): this same source with the map mod switched off for good
+// (g_modOff, the game's own World Map, no minimap, no keys, no Settings), and only the HD photo on the game's map and
+// the base photos at work. Its settings are in greeneye\hd-map\hd_map.ini and in Kiln.
+#ifdef UMM_HD_ONLY
+constexpr bool kHdOnly = true;
+#else
+constexpr bool kHdOnly = false;
+#endif
 #include "surface_coverage.h"
 #include "map_natives.h"
 #include "ui_mesh.h" // smooth chest silhouettes (shared with Find and Quick Deposit)
@@ -451,7 +459,7 @@ bool g_otherPlayersEnabled = true;
 bool g_townPortalsEnabled = true; // Fast Travel & Altars > Town Portals (town_portals.inl)
 size_t TownPortalCount();
 bool g_minimapShowTerrain = true;
-bool g_minimapThinBorder = false; // a thin line instead of the ornate frame
+bool g_minimapThinBorder = true; // a thin line instead of the ornate frame (the default since 2026-12-18, the owner)
 int g_minimapRotMode = 0;          // Minimap Rotation: 0 North Up, 1 Facing Up, 2 Camera Up (HeadingUp=0/1/2)
 bool g_minimapArrowCamera = false; // Settings > Player Arrow: your arrow points the way the camera looks, not the character (ArrowCamera=1)
 bool g_minimapHeadingUp = false;  // Settings > Minimap Rotation: the map turns so the way you face is up (HeadingUp=1)
@@ -504,6 +512,7 @@ int g_clockFormat = -1;                 // -1 by language, 0 12-hour (1:00 PM), 
 int g_customMarkerScaleIdx = 2;         // Default 1.0x
 PinRevealMode g_pinRevealMode = PinRevealMode::RevealAll;
 bool g_settingsOpen = false, g_hdTipOpen = false;
+bool g_hdLiteHover = false; // (kHdOnly) the cursor is over the lite Settings' cog or card: the map under it takes no click
 // Settings > World Map > Base Photo [Update] (base_photo.inl sets the state while Settings is open on the World Map):
 // 0 no photo can be taken here (not in a base, HD Map off), 1 ready, 2 one is being taken; Ask: the button was pressed
 std::atomic<int> g_basePhotoState{0}, g_basePhotoAsk{0};
@@ -972,11 +981,11 @@ constexpr uint8_t kCanonicalDrawWorldMapMarkerPlatePrologue[15] = {
 using DoPlayStateUiFn = void (*)();
 using BuildWorldMapPlayersFn = void (*)(void* outVec, void* mapState);
 DrawMapFilterMenuFn g_origDrawMapFilterMenu = nullptr;
-bool g_modOff = false;             // Ctrl + Shift + F12: the whole mod switched off (SetModOff)
+bool g_modOff = kHdOnly;             // Ctrl + Shift + F12: the whole mod switched off (SetModOff)
 // Settings > Advanced > Vanilla World Map: the World Map as the game draws it, as players without the mod see it; the
 // minimap and the rest stay on. g_worldMapModded is what is in force: the marker patches on and the mod's World Map
 // hooks at work. It follows !g_modOff && !g_vanillaWorldMap once the patches could be switched (SwitchWorldMap).
-bool g_vanillaWorldMap = false;
+bool g_vanillaWorldMap = kHdOnly;
 // Settings > Advanced > Dungeon Maps: inside a Hollow Hall, Ancient Vault or Spire the World Map and minimap show its
 // own floor plan (halls.inl); off, they show the overworld as the game does
 std::atomic<int> g_openDungeonMap{-1}; // "Dungeon Map" picked in a dungeon pin's menu: opened on the map's next frame
@@ -11028,7 +11037,19 @@ void TypeIntoSettingsSearch() {
     if (!g_setSearchFocused) ClearTextInputFlag();
 }
 // A Settings row is drawn: with a search, when its label holds the text (folded sections too); else when its section is open
+// The stand-alone HD Map add-on's lite card: the HD rows of the World Map section and the minimap's own rows
+int g_liteSection = -1;
+bool LiteRow(const char* label) {
+    using umm_lang::Str;
+    using umm_lang::T;
+    if (!label) return false;
+    auto is = [&](Str s) { return std::strcmp(label, T(s)) == 0; };
+    if (g_liteSection == 0) return is(Str::HdMap) || is(Str::MapShroud) || is(Str::ShroudIslandBorders) || is(Str::BasePhoto);
+    if (g_liteSection == 1) return !is(Str::NearbyCreatures) && !is(Str::HideOnWorldMap);
+    return false;
+}
 bool SetRowShown(bool secOpen, const char* label) {
+    if (kHdOnly) return secOpen && LiteRow(label);
     if (g_setSearch.empty()) return secOpen;
     if (!label) return false;
     return umm_lang::ToLowerUtf8(label).find(umm_lang::ToLowerUtf8(g_setSearch)) != std::string::npos;
@@ -11080,7 +11101,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     // Search: narrows the rows below to those whose name holds the text (requested 2026-11-16). Click to type. The
     // game's keys are taken in the message hook (TypingNow); other mods' keyboard hotkeys stay off through the shared
     // typing flag (inp::NoteTyping): "chest" typed over the HUD had opened a town portal
-    {
+    if (!kHdOnly) {
         static uint64_t s_lastFrame = 0;
         const uint64_t now = GetTickCount64();
         if (now - s_lastFrame > 1000) g_setSearchFocused = false, g_setSearch.clear(); // closed meanwhile: start empty
@@ -11139,8 +11160,9 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
-    const PanelLayout& lay = CurrentPanelLayout();
     (void)mapState; // was for Show All / Hide All, which moved to the Map Key
+    if (!kHdOnly) { // (the Fog and Pins rows: the map mod's own)
+    const PanelLayout& lay = CurrentPanelLayout();
 
     const float actionY = ry - sy;
 
@@ -11214,12 +11236,18 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     }
 
     ry += 2.0f * kRowH + 6.0f; // the FOG and PINS rows
+    }
 
     bool secOpen = true; // the section the rows below are in is unfolded
     // A section's bar, drawn like the Map Key's category bars (gold + / -, capital title), the whole bar clickable.
     // Opening one folds the others, so the card always fits the screen (with all four open it ran past the bottom at
     // 1080 lines: izisot, StrangeJoe2613, 2026-11-17). Remembered (SettingsClosed).
     auto sectionBar = [&](int idx, Str title, const char* custom=nullptr) {
+        g_liteSection = idx;
+        if (kHdOnly && idx >= 2) { // (the lite card: no such section)
+            secOpen = false;
+            return;
+        }
         const float bh = umm_lang::TallScript() ? 24.0f : 23.0f; // the Map Key's kCatRowH
         const float bx = sx + 8.0f, by = ry + 3.0f, bw = cardW - 16.0f;
         const bool hovSec = isHov(bx, by, bw, bh);
@@ -11671,7 +11699,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
                      TextAlignH::Left, TextAlignV::Center);
         DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_minimapVisible);
         // With Vanilla World Map on, the minimap's cog is the only way to Settings: it stays on
-        if (clicked && hovRow && !(g_vanillaWorldMap && g_minimapVisible)) {
+        if (clicked && hovRow && !(g_vanillaWorldMap && !kHdOnly && g_minimapVisible)) {
             g_minimapVisible = !g_minimapVisible;
             SaveMinimapConfig();
             changed = true;
@@ -15777,6 +15805,7 @@ void WorldMapInputHook(void* mapRootWidget, uint8_t* mapState) {
     {
         greeneye::Lease lease; // released before the game's code runs on
         if (lease && g_worldMapModded && BlockWorldMapInput(mapState)) return;
+        if (lease && kHdOnly && g_hdLiteHover) return;
     }
     // (the grey first, under what the map's own pass draws: after it, it covered the key hints' upper row, and the
     // whole bar once the hints took one row, 2026-11-14)
@@ -15925,7 +15954,136 @@ void SafeDeskDrawInner(void* mapState) {
                                                                         : "Map layer pass: a fault while drawing; off until the map opens again");
     }
 }
+// The stand-alone HD Map add-on: the photo in the game's own map layer. The screen's rect in UI units is read off an
+// empty layer's root, as the map mod's overlay reads its own.
+void HdOnlyMapLayerInner(void* mapState) {
+    g_lastMapState = static_cast<uint8_t*>(mapState);
+    g_ringQueue.clear();
+    // The screen in UI units: the UI window's canvas (an empty layer's root has no size of its own)
+    float rootRect[4]{};
+    if (auto* g = static_cast<uint8_t*>(GetUiG())) {
+        if (uint8_t* uiWin = *reinterpret_cast<uint8_t**>(g + 0x10)) {
+            rootRect[2] = *reinterpret_cast<float*>(uiWin + 0x20);
+            rootRect[3] = *reinterpret_cast<float*>(uiWin + 0x24);
+        }
+    }
+    if (rootRect[2] <= 100.0f || rootRect[3] <= 100.0f) rootRect[2] = 1920.0f, rootRect[3] = 1080.0f;
+    std::memcpy(g_overlayRootRect, rootRect, sizeof(rootRect));
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        if (g_log) g_log("HD Map: first World Map frame; screen %.0f x %.0f UI units, picture pool %s, pictures %s, dungeon map %s",
+                         rootRect[2], rootRect[3], hdpool::Available() ? "ready" : "NOT ready", hdworld::Load() ? "found" : "NOT found",
+                         halls::MapActive() ? "active" : "no");
+    }
+    desk::DrawBareLayer(g_overlayRootRect);
+
+    // The lite Settings: a cog under the game's People & Places icons, and the map mod's Settings card with only the HD
+    // rows and the minimap's. Mouse only (no key opens it; a controller has no way in yet).
+    static const UiText kLayerName = MakeUiText("hdMapSettingsLayer");
+    alignas(16) uint8_t layer[0x400]{};
+    g_beginLayer(layer, &kLayerName, 1, kLayerOrder, -1, 0);
+    {
+        Widget root;
+        g_namedWidget(root.raw, &kLayerName);
+        g_opaque(root.raw);
+        const bool drawing = UiDrawPass(root.raw);
+        SkipDrawsScope skipDraws(!drawing);
+        ++g_uiPassSerial;
+        HWND foreground = GetForegroundWindow();
+        DWORD pid = 0;
+        if (foreground) GetWindowThreadProcessId(foreground, &pid);
+        const bool focused = pid == GetCurrentProcessId();
+        POINT cursor{};
+        RECT clientRect{};
+        bool haveCursor = focused && GetCursorPos(&cursor) && ScreenToClient(foreground, &cursor) &&
+                          GetClientRect(foreground, &clientRect) && clientRect.right > 0 && clientRect.bottom > 0;
+        float mx = haveCursor ? cursor.x * rootRect[2] / static_cast<float>(clientRect.right) : -1.0f;
+        float my = haveCursor ? cursor.y * rootRect[3] / static_cast<float>(clientRect.bottom) : -1.0f;
+        // (a click or key press counts once, in the pass that draws)
+        static bool s_wasDown = false, s_keyWas = false;
+        const bool down = focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        bool clicked = drawing && down && !s_wasDown;
+        if (drawing) s_wasDown = down;
+        using namespace key_style;
+        const float cogX = 34.0f, cogY = 236.0f, cogS = 30.0f;
+        const float cardX = cogX, cardY = cogY + cogS + 8.0f;
+        // [Keys] OpenSettings (Alt+Shift+M), kept from the game while its map is up, as on the map mod's game-map setting
+        g_vanillaMapKeysTick = GetTickCount64();
+        EnsureKeyMsgHook(foreground);
+        const bool keyDown = inp::GameHasFocus() && !GameTextInputActive() && inp::KeysHeld(g_keys.openSettings, KeyIsDown);
+        if (drawing) {
+            if (keyDown && !s_keyWas) g_settingsOpen = !g_settingsOpen;
+            s_keyWas = keyDown;
+        }
+        // A controller: [Keys] MapKeyEnter (View) opens the card and takes the D-pad and A to it; B or View closes it
+        // (the map mod's Map Key code, with the cog standing for its panel)
+        g_lastPanelX = cogX, g_lastPanelY = cogY, g_lastPanelW = cogS, g_lastPanelH = cogS;
+        g_lastSettingsX = cardX, g_lastSettingsY = cardY, g_lastSettingsW = g_settingsOpen ? SettingsCardWidth() : 0.0f, g_lastSettingsH = SettingsCardH();
+        if (drawing) {
+            const bool wasFocus = g_padKeyFocus, wasOpen = g_settingsOpen;
+            float scroll = 0.0f;
+            // (inp::GameHasFocus: also true under tools/inputtest.py in dev builds, so the pad can be tested with no focus)
+            const bool padAllowed = (focused || inp::GameHasFocus()) && !down && mapState && *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(mapState) + 0xf8) == 0;
+            if (PadKeyFrame(padAllowed, mx, my, clicked, scroll)) haveCursor = true;
+            if (g_padKeyFocus && !wasFocus) g_settingsOpen = true;
+            if (!g_padKeyFocus && wasFocus) g_settingsOpen = false;
+            if (g_padKeyFocus && wasOpen && !g_settingsOpen) { // (B closed the card: nothing else of the mod's to be in)
+                g_padKeyFocus = false;
+                for (auto& sw : g_padSwallow) sw = 0xFFFF;
+            }
+        }
+        bool hovCog = haveCursor && mx >= cogX && mx <= cogX + cogS && my >= cogY && my <= cogY + cogS;
+#ifdef GREENEYE_INPUT_TEST
+        if (inp::KeyDown(VK_F24)) hovCog = true; // (tools/inputtest.py key:0x87: the cog's tooltip with no mouse)
+#endif
+        DrawKeyButtonAbs(root.raw, cogX, cogY, cogS, cogS, hovCog || g_settingsOpen, false);
+        DrawGearIconAbs(root.raw, cogX + cogS * 0.5f, cogY + cogS * 0.5f, 7.5f, hovCog || g_settingsOpen ? kActiveText : kTitle, 0.95f, kPanelFill);
+        bool overCard = false;
+        if (clicked && hovCog) g_settingsOpen = !g_settingsOpen;
+        else if (g_settingsOpen) {
+            overCard = haveCursor && mx >= cardX && mx <= cardX + SettingsCardWidth() && my >= cardY && my <= cardY + SettingsCardH();
+            DrawSettingsCardAbs(root.raw, cardX, cardY, mx, my, haveCursor, clicked, g_settingsOpen, static_cast<uint8_t*>(mapState));
+        } else if (hovCog) { // the tooltip: what the cog is, and its key
+            inp::Binding keysOnly = g_keys.openSettings;
+            keysOnly.padCount = 0;
+            // ("Settings  [Shift+Alt+M]": the keys alone, without the binding text's "NoPad"; the box by the drawn width,
+            // 1.12 of the measured one as the info bar's texts, and clear of the cog. It was cramped and ran over, 2026-12-18)
+            std::string tip = umm_lang::T(umm_lang::Str::HintSettings);
+            if (keysOnly.keyCount) {
+                std::string keys = inp::BindingToText(keysOnly);
+                if (const size_t cut = keys.find(", NoPad"); cut != std::string::npos) keys.erase(cut, 7);
+                tip += "   [" + keys + "]";
+            }
+            const float tw = umm_lang::TextWidth(tip.c_str()) * 1.26f + 28.0f, tx = cogX + cogS + 12.0f; // (measured: drawn 1.26 of TextWidth at this size)
+            DrawFramedBoxAbs(root.raw, tx, cogY, tw, cogS, kPanelFill, 0.97f, kGold, 0.9f, 5.0f);
+            DrawLabelAbs(tx, cogY, tw, cogS, tip.c_str(), kText, 1.0f, TextAlignH::Center, TextAlignV::Center);
+        }
+        g_hdLiteHover = hovCog || overCard;
+        g_endWidget(root.raw);
+    }
+    g_endLayer(layer);
+}
+void HdOnlyMapLayer(void* mapState) {
+    __try {
+        HdOnlyMapLayerInner(mapState);
+    } __except (NoteLayerFault(GetExceptionInformation())) {
+        desk::g_bareOff = true;
+        LogLayerFault("HD Map: a fault while drawing; off for this session");
+    }
+}
 void DrawMapFilterMenuHook(void* mapState) {
+    if (kHdOnly) {
+        {
+            greeneye::Lease lease;
+            if (lease) {
+                g_mapMenuDrawnTick = GetTickCount64();
+                HdOnlyMapLayer(mapState);
+            }
+        }
+        if (g_origDrawMapFilterMenu) g_origDrawMapFilterMenu(mapState);
+        return;
+    }
     // Note: We intentionally do NOT call g_origDrawMapFilterMenu(mapState) so the vanilla
     // "Filter Map Markers" / "Hidden types: 0" box is cleanly replaced by our Map Key & Filters panel
     // instead of rendering and highlighting behind it. An older generation after a hot reload
@@ -16107,7 +16265,7 @@ void SetMinimapMouseControl(bool enable, HWND hwnd) {
 
 // The mod's folder, not the DLL's: a hot-reloaded generation runs from a shadow copy in .hot\.
 std::string GetMinimapConfigPath() {
-    return greeneye::SavePath("minimap_config.ini");
+    return greeneye::SavePath(kHdOnly ? "hd_map.ini" : "minimap_config.ini");
 }
 
 // Refresh the hint bar and pad capture masks for either source of bindings.
@@ -16210,13 +16368,56 @@ bool GameGraphicsUltra() {
     return ultra;
 }
 
+// The stand-alone HD Map add-on (kHdOnly) keeps its settings as the map mod does, in its own hd_map.ini ([MinimapV2]):
+// the same rows of the same Settings card write them. A new file starts with the HD map on and the minimap off. What
+// the add-on does not have stays as set here whatever the file says: the game's own World Map and markers, no keys.
+void LoadMinimapConfigBody();
 void LoadMinimapConfig() {
+    const bool first = !g_minimapConfigLoaded;
+    LoadMinimapConfigBody();
+    if (!kHdOnly || !first || !g_minimapConfigLoaded) return;
+    const bool fresh = GetPrivateProfileIntA("MinimapV2", "HdMap", -1, GetMinimapConfigPath().c_str()) == -1;
+    if (fresh) hdworld::g_on = 1, g_minimapVisible = false;
+    g_vanillaWorldMap = g_vanillaMinimap = true;
+    g_dungeonMaps = g_mapDesk = g_nearCreatures = g_nearCreaturesHideMap = false;
+    g_minimapSettingsOpen = false;
+    { // [Keys]: only what opens the lite Settings on the World Map, moves a controller through it and works the minimap, named as in the map mod
+        const std::string cfg = GetMinimapConfigPath();
+        MapKeys keys{};
+        for (const MapKeySetting& k : kMapKeySettings) {
+            const bool open = std::strcmp(k.name, "OpenSettings") == 0;
+            // (and the minimap's own: the mouse on it to move and resize it and reach its cog, its zoom)
+            if (!open && std::strncmp(k.name, "MapKey", 6) != 0 && std::strncmp(k.name, "MinimapMouse", 12) != 0 &&
+                std::strncmp(k.name, "MinimapZoom", 11) != 0) continue;
+            // (OpenSettings as in the map mod, Alt+Shift+M and LB+Down: in play both open the minimap's Settings; on
+            // the World Map, where LB changes the menu's tab, a controller comes in by MapKeyEnter, View)
+            const char* fallbackText = k.defaultText;
+            const inp::Binding fallback = inp::MakeBinding(fallbackText);
+            char text[128]{};
+            keys.*k.field = fallback;
+            if (!GetPrivateProfileStringA("Keys", k.name, "", text, sizeof(text), cfg.c_str())) {
+                WritePrivateProfileStringA("Keys", k.name, fallbackText, cfg.c_str());
+                continue;
+            }
+            std::string why;
+            if (!inp::ParseBinding(text, fallback, keys.*k.field, &why) && g_log)
+                g_log("Settings: [Keys] %s: '%s' is not a key or button this mod knows; using %s", k.name, why.c_str(), fallbackText);
+        }
+        ApplyMapKeys(keys);
+    }
+    for (int k = 0; k < 6; ++k) g_settingsSecClosed[k] = false; // (the lite card: both of its sections open)
+    if (fresh) SaveMinimapConfig();
+    if (g_log) g_log("HD Map settings%s: HD map %s, Shroud on the map %d%%, island borders %s, minimap %s", fresh ? " (new file)" : "",
+                     hdworld::g_on.load() ? "on" : "off", hdworld::g_ownMapShroud.load(), hdworld::g_islandBorders.load() ? "on" : "off",
+                     g_minimapVisible ? "on" : "off");
+}
+void LoadMinimapConfigBody() {
     // A hand edit of [Keys] applies within two seconds. The file is only looked at that often, and read once.
     {
         static uint64_t keysCheckedAt = 0;
         static inp::FileWatch keysWatch;
         const uint64_t tick = GetTickCount64();
-        if (g_minimapConfigLoaded && tick - keysCheckedAt >= 2000) {
+        if (!kHdOnly && g_minimapConfigLoaded && tick - keysCheckedAt >= 2000) {
             keysCheckedAt = tick;
             if (keysWatch.Changed(GetMinimapConfigPath().c_str())) ReadMapKeys(false);
         }
@@ -16257,7 +16458,7 @@ void LoadMinimapConfig() {
     int otherPlayers = GetPrivateProfileIntA("MinimapV2", "OtherPlayers", 1, cfg.c_str());
     const int townPortals = GetPrivateProfileIntA("MinimapV2", "TownPortals", 1, cfg.c_str());
     int showTerrain = GetPrivateProfileIntA("MinimapV2", "ShowTerrain", 1, cfg.c_str());
-    int thinBorder = GetPrivateProfileIntA("MinimapV2", "ThinBorder", 0, cfg.c_str());
+    int thinBorder = GetPrivateProfileIntA("MinimapV2", "ThinBorder", 1, cfg.c_str());
     const int headingUp = GetPrivateProfileIntA("MinimapV2", "HeadingUp", 0, cfg.c_str());
     int infoBar = GetPrivateProfileIntA("MinimapV2", "InfoBar", 1, cfg.c_str());
     g_minimapShowPosition = GetPrivateProfileIntA("MinimapV2", "ShowPosition", 0, cfg.c_str()) != 0;
@@ -16352,7 +16553,7 @@ void LoadMinimapConfig() {
         ores[kFertilised] = ores[kFertilised - 1];
     }
     for (size_t o = 0; o < kOreCount; ++o) g_oreEnabled[o] = ores[o] == '1';
-    ReadMapKeys(true);
+    if (!kHdOnly) ReadMapKeys(true);
 
     // Any place it was moved to, the screen's edges too (it was dropped within 10 px of the left or top edge: a minimap
     // in the lower-left corner went back to its default place on every start; reported by Grezexx)
@@ -16378,7 +16579,7 @@ void LoadMinimapConfig() {
     g_minimapHeadingUp = (g_minimapRotMode != 0);
     g_minimapArrowCamera = GetPrivateProfileIntA("MinimapV2", "ArrowCamera", 0, cfg.c_str()) != 0;
     g_minimapInfoBar = (infoBar != 0);
-    g_minimapVisible = showMinimap != 0 || g_vanillaWorldMap; // Vanilla World Map: the minimap's cog leads to Settings
+    g_minimapVisible = showMinimap != 0 || (g_vanillaWorldMap && !kHdOnly); // Vanilla World Map: the minimap's cog leads to Settings
     g_minimapClockWeatherMode = (clockWeather != 0);
     // Migrate the old shared mode and timer only when a category has no override.
     {
@@ -17952,9 +18153,14 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         g_minimapPosY = frameY;
     }
 
-    // Clamp inside screen bounds
-    frameX = std::max(rootX - frameSize * 0.05f, std::min(rootX + rootW - frameSize * 0.95f, frameX));
-    frameY = std::max(rootY - frameSize * 0.05f, std::min(rootY + rootH - trayBottomRel - 6.0f, frameY));
+    // Clamp inside the screen: the minimap's own corners stop flush with the screen's edges. With the thin border that
+    // is the frame itself; the ornate frame's corner rings sit 15 art units inside it (measured off the art: 15..285 of
+    // 300), whatever the size (the art's margin stops growing past the design size, so 5% of a large frame let it hang
+    // off the screen; the owner, 2026-12-18). The place kept is the clamped one, so a drag back starts at once.
+    const float edgeSlack = thinBorder ? 0.0f : 15.0f * artUnit;
+    frameX = std::max(rootX - edgeSlack, std::min(rootX + rootW - frameSize + edgeSlack, frameX));
+    frameY = std::max(rootY - edgeSlack, std::min(rootY + rootH - trayBottomRel, frameY));
+    if (g_minimapCustomPos && !g_minimapDraggingMove) g_minimapPosX = frameX, g_minimapPosY = frameY;
 
     // Inner map viewport: the inner edges of the frame's inner rails, or almost the whole frame with the thin border.
     constexpr float kThinInset = 3.0f;
@@ -24265,6 +24471,18 @@ void DrawHudMinimapOverlay() {
         SetMinimapMouseControl(false, nullptr);
         return;
     }
+    if (kHdOnly) { // the stand-alone HD Map: its settings, the world's name (the base photos' file goes by it), the photos
+        LoadMinimapConfig();
+        if (UiDrawPassNow()) UpdateChestLootTracking(client, false);
+#if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
+        live_view::Draw(client);
+        base_photo::Tick(client);
+#endif
+        if (!g_minimapVisible) { // (Settings > Minimap > Show Minimap, off in a new install)
+            SetMinimapMouseControl(false, nullptr);
+            return;
+        }
+    }
     if(!g_modOff && (!g_readHints.empty() || g_exactHint.key)) RefreshHints();
 
     LoadMinimapConfig();
@@ -24275,11 +24493,11 @@ void DrawHudMinimapOverlay() {
     const bool appFocused = (fgPid == GetCurrentProcessId()) || inp::GameHasFocus();
 
     // Update chest loot detection and 30-game-minute respawn timer (even while inventory/loot UI is open)
-    {
+    if (!kHdOnly) {
         UMM_PERF(PerfLoot);
         if (UiDrawPassNow()) UpdateChestLootTracking(client, appFocused); // (once a frame: the UI pass that draws)
     }
-    {
+    if (!kHdOnly) {
         UMM_PERF(PerfGlowDraw);
         minimap_players::localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
         if (UiDrawPassNow()) ping_aim::Poll(client,appFocused && !g_minimapMouseLocked);
@@ -24500,6 +24718,10 @@ void SyncWorldMapMode() {
 void PollModOffKey() {
     // Kiln uses this snapshot for shortcut contexts. Native hit testing still
     // decides every action immediately, including during screen transitions.
+    if (kHdOnly) { // (no keys, no Kiln controls of the map mod: only the add-on's own Kiln settings)
+        if (g_minimapConfigLoaded) hdworld::PollKilnHD();
+        return;
+    }
     const auto now = GetTickCount64();
     const bool map = g_worldMapWasOpen && now - g_mapKeyLastFrameTick < 250;
     kiln_controls::Poll(kiln_controls::ActiveArea(map, now - g_playingKeysTick < 250,
@@ -24561,9 +24783,9 @@ void PlayStateUiHook() {
             g_padEnterPending = true;
         }
 #ifdef UMM_DEV_BRIDGE
-        if (!g_modOff && !g_devSkipHud) {
+        if ((!g_modOff || kHdOnly) && !g_devSkipHud) {
 #else
-        if (!g_modOff) {
+        if (!g_modOff || kHdOnly) {
 #endif
             UMM_PERF(PerfHud);
             SafeDrawHudMinimapOverlay();
@@ -27186,6 +27408,45 @@ bool InstallMapKeyPanelHook(LogFn logger) {
             g_playStateHookTarget, g_drawWorldMapMarkerIconHookTarget);
     }
     return true;
+}
+
+// The settings The Worst Map Mod and the stand-alone HD Map add-on have in common (the lite card's rows) are shared:
+// each keeps its own file (minimap_config.ini, hd-map\hd_map.ini), and at its start takes these from the other's when
+// that one was written later. So whichever was set up last is what the other starts with: the map mod installed after
+// the add-on takes the add-on's, the add-on left alone after the map mod was removed takes the map mod's (the owner,
+// 2026-12-18). Only values the other file really holds are taken; everything else of this file stays.
+void ImportSharedSettings(LogFn log) {
+    static constexpr const char* kShared[] = {
+        "HdMap", "MapShroud", "ShroudIslandBorders", "ShowMinimap", "MinimapOpacity", "CustomPos", "PosX", "PosY", "Size", "ZoomIdx",
+        "ShowTerrain", "ThinBorder", "HeadingUp", "ArrowCamera", "InfoBar", "ShowPosition", "MiniScaleBar", "ShowDistances",
+        "DistanceSize", "DistanceTextOpacity", "DistanceBackgroundOpacity", "ClockWeather", "ClockFormat"};
+    static constexpr const char* kSharedKeys[] = {"MinimapMouse", "MinimapZoomIn", "MinimapZoomOut"};
+    wchar_t game[MAX_PATH]{};
+    greeneye::GameDir(game, MAX_PATH);
+    char dir[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_ACP, 0, game, -1, dir, sizeof(dir), nullptr, nullptr);
+    if (!dir[0]) return;
+    const std::string mine = GetMinimapConfigPath();
+    const std::string other = std::string(dir) + (kHdOnly ? "greeneye\\unlock-map-markers\\minimap_config.ini" : "greeneye\\hd-map\\hd_map.ini");
+    WIN32_FILE_ATTRIBUTE_DATA theirs{}, ours{};
+    if (!GetFileAttributesExA(other.c_str(), GetFileExInfoStandard, &theirs)) return;
+    const bool have = GetFileAttributesExA(mine.c_str(), GetFileExInfoStandard, &ours) != 0;
+    if (have && CompareFileTime(&theirs.ftLastWriteTime, &ours.ftLastWriteTime) <= 0) return;
+    int taken = 0;
+    auto take = [&](const char* section, const char* key) {
+        char value[256]{};
+        if (!GetPrivateProfileStringA(section, key, "", value, sizeof(value), other.c_str())) return;
+        char now[256]{};
+        GetPrivateProfileStringA(section, key, "", now, sizeof(now), mine.c_str());
+        if (std::strcmp(value, now) != 0 && WritePrivateProfileStringA(section, key, value, mine.c_str())) ++taken;
+    };
+    for (const char* key : kShared) take("MinimapV2", key);
+    for (const char* key : kSharedKeys) take("Keys", key);
+    take("General", "PotatoPC");
+    // (this file is now the later one, whether or not a value differed: the other's is not looked through again)
+    if (!taken) WritePrivateProfileStringA("General", "SharedWith", kHdOnly ? "The Worst Map Mod" : "HD Map", mine.c_str());
+    if (log) log("Settings: %d shared setting(s) taken from %s (%s)", taken, kHdOnly ? "The Worst Map Mod" : "the HD Map add-on",
+                 have ? "set up later than this mod's" : "this mod has none yet");
 }
 
 // At load (main.cpp): with Vanilla World Map saved on, the patches aren't written at all.

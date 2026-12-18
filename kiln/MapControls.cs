@@ -131,7 +131,7 @@ public sealed class MinimapOptions
     [Comment("Show the terrain behind minimap markers.")]
     public bool Terrain { get; set; } = true;
     [Comment("Choose the ornate frame or a thin line around the minimap.")]
-    public MinimapBorder BorderStyle { get; set; } = MinimapBorder.Ornate;
+    public MinimapBorder BorderStyle { get; set; } = MinimapBorder.Thin;
     [Comment("Set how solid the minimap looks. It becomes opaque while using its cursor.")]
     [Range(20,100,10,Unit="%")] public int Opacity { get; set; } = 100;
     [Comment("Keep north, the character's facing direction or the camera direction at the top of the minimap. The picture shows North up, then Camera up.")]

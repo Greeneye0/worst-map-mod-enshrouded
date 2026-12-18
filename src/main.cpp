@@ -25,6 +25,26 @@
 #define UMM_VERSION "dev"
 #endif
 
+// The stand-alone HD Map add-on (build-hd.bat): the same source as its own mod, greeneye\hd-map\hd-map.dll, for players
+// without The Worst Map Mod. See kHdOnly in map_key_panel.cpp.
+#ifdef UMM_HD_ONLY
+#define UMM_TITLE "HD Map"
+#define UMM_ID "hd-map"
+#define UMM_LOG_FILE "hd_map.log"
+#define UMM_STATUS_FILE "HDMap.status"
+#define UMM_CLAIM L"HDMapStandalone"
+#define UMM_KEPT "hd-map.state"
+constexpr bool kHdOnlyBuild = true;
+#else
+#define UMM_TITLE "The Worst Map Mod"
+#define UMM_ID "unlock-map-markers"
+#define UMM_LOG_FILE "unlock_map_markers.log"
+#define UMM_STATUS_FILE "UnlockMapMarkers.status"
+#define UMM_CLAIM L"UnlockMapMarkers"
+#define UMM_KEPT "unlock-map-markers.state"
+constexpr bool kHdOnlyBuild = false;
+#endif
+
 namespace {
 
 bool g_patchesApplied = false;
@@ -47,12 +67,12 @@ void LogMessage(const char* fmt, ...) {
     char line[1100];
     std::snprintf(line, sizeof(line), "[%04u-%02u-%02u %02u:%02u:%02u.%03u] %s\n", st.wYear, st.wMonth, st.wDay,
                   st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, message);
-    async_io::Append(greeneye::SavePath("unlock_map_markers.log"), line);
+    async_io::Append(greeneye::SavePath(UMM_LOG_FILE), line);
 }
 
 void WriteStatusFile(const char* state) {
     FILE* fp = nullptr;
-    if (fopen_s(&fp, greeneye::SavePath("UnlockMapMarkers.status"), "w") == 0 && fp) {
+    if (fopen_s(&fp, greeneye::SavePath(UMM_STATUS_FILE), "w") == 0 && fp) {
         std::fprintf(fp, "state=%s\n", state);
         std::fprintf(fp, "patched=%d\n", g_patchesApplied ? 1 : 0);
         std::fprintf(fp, "image_base=0x%llx\n", static_cast<unsigned long long>(g_imageBase));
@@ -140,7 +160,7 @@ bool ApplyAllPatches() {
 
     // Settings > Advanced > Vanilla World Map: the game's bytes stay (a hot reload finding them patched leaves that to
     // the mod's switch, which waits until no thread is in them)
-    const bool vanilla = unlock_map_markers::VanillaWorldMapInConfig();
+    const bool vanilla = kHdOnlyBuild || unlock_map_markers::VanillaWorldMapInConfig();
     bool allPatched = true;
     for (size_t i = 0; i < unlock_map_markers::kNumPatchSites; ++i) {
         const auto& spec = unlock_map_markers::kPatchSites[i];
@@ -174,7 +194,8 @@ bool ApplyAllPatches() {
     }
 
     WriteStatusFile("active");
-    LogMessage("All %zu map marker unlock patches + MapKeyPanel hooks are ACTIVE.", unlock_map_markers::kNumPatchSites);
+    if (kHdOnlyBuild) LogMessage("HD Map hooks are ACTIVE (the game's map and markers are left as they are).");
+    else LogMessage("All %zu map marker unlock patches + MapKeyPanel hooks are ACTIVE.", unlock_map_markers::kNumPatchSites);
     return true;
 }
 
@@ -289,6 +310,21 @@ static void RaiseMapTextureBudget(bool firstStart) {
 
 #include "save_move.inl"
 
+// The stand-alone HD Map add-on steps aside where The Worst Map Mod is installed: that one draws the HD map itself, from
+// the same pictures (it looks for them in this add-on's folder too).
+static bool MapModInstalled(const GreeneyeHost* host) {
+    wchar_t claim[96];
+    swprintf_s(claim, L"Local\\Greeneye-UnlockMapMarkers-%lu", GetCurrentProcessId());
+    if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, claim)) { // (it started before this one)
+        CloseHandle(m);
+        return true;
+    }
+    wchar_t path[MAX_PATH * 2]{};
+    if (!host->modDir || !*host->modDir) return false;
+    swprintf_s(path, L"%s\\..\\unlock-map-markers\\unlock-map-markers.dll", host->modDir);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
 // Greeneye Loader (greeneye\unlock-map-markers\unlock-map-markers.dll). With the loader's API 2
 // every hook goes through the loader, so the mod can be hot reloaded while the game runs.
 GREENEYE_MOD_START
@@ -298,15 +334,22 @@ GREENEYE_MOD_START
     }
     greeneye::UseHost(host);
     greeneye::SetDataDir(host->modDir);
-    if (!greeneye::ClaimProcess(L"UnlockMapMarkers", host)) {
+    if (!greeneye::ClaimProcess(UMM_CLAIM, host)) {
         return false;
     }
-    if (greeneye::SetSaveDir(host->modDir, "unlock-map-markers")) save_move::Run(host->modDir);
+    const bool moved = greeneye::SetSaveDir(host->modDir, UMM_ID);
+    if (kHdOnlyBuild && MapModInstalled(host)) {
+        LogMessage("HD Map " UMM_VERSION ": The Worst Map Mod is installed and draws the HD map itself; this add-on's own code stays off.");
+        WriteStatusFile("off_map_mod_installed");
+        return true;
+    }
+    if (moved && !kHdOnlyBuild) save_move::Run(host->modDir);
+    if (!greeneye::Host() || host->generation <= 1u) unlock_map_markers::ImportSharedSettings(&LogMessage); // (not on a hot reload)
     if (greeneye::Host()) {
         unlock_map_markers::UseKeptState(static_cast<unlock_map_markers::KeptState*>(
-            host->keep("unlock-map-markers.state", sizeof(unlock_map_markers::KeptState))));
+            host->keep(UMM_KEPT, sizeof(unlock_map_markers::KeptState))));
     }
-    LogMessage("The Worst Map Mod " UMM_VERSION " loaded (Greeneye Loader%s, generation %u).",
+    LogMessage(UMM_TITLE " " UMM_VERSION " loaded (Greeneye Loader%s, generation %u).",
                greeneye::Host() ? "" : " without hooks API",
                greeneye::Host() ? host->generation : 1u);
     if (!unlock_map_markers::CheckMapMenu(&LogMessage)) {

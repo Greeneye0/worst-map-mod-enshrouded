@@ -867,6 +867,9 @@ const Row kTable[] = {
     {"Shroud Island Borders", "Miasma-Inselränder", "Bordures des îles de la brume", "Bordi delle isole del manto",
      "Bordes de las islas del velo", "Bordas das ilhas da mortalha", "Granice wysp mgły", "Границы островов пелены",
      "Межі островів савану", "Pus adası sınırları", "シュラウド島の境界", "어둠의 장막 섬 경계", "瘴气岛屿边界", "瘴氣島嶼邊界", "ขอบเกาะชราวด์"},
+    // HintSettings: the World Map's hint bar in the stand-alone HD Map add-on, beside the key that opens its Settings
+    {"Settings", "Einstellungen", "Paramètres", "Impostazioni", "Ajustes", "Configurações", "Ustawienia", "Настройки",
+     "Налаштування", "Ayarlar", "設定", "설정", "设置", "設定", "การตั้งค่า"},
     // QSolo
     {"Show only / restore", "Isolieren / zurück", "Isoler / rétablir", "Isola / ripristina", "Aislar / restaurar", "Isolar / restaurar", "Pokaż tylko / przywróć", "Только это / вернуть", "Лише це / відновити", "Yalnız bunu göster / geri al", "単独表示 / 元に戻す", "단독 표시 / 복원", "仅显示此项 / 恢复", "僅顯示此項 / 還原", "แสดงเฉพาะรายการนี้ / คืนค่า"},
     // QNearest

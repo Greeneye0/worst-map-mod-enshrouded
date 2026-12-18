@@ -39,6 +39,7 @@ bool SetMarkerUnlockPatches(bool on); // false: a thread stood in the code every
 // they are on once main.cpp is done with them.
 bool VanillaWorldMapInConfig();
 bool PotatoPcInConfig();
+void ImportSharedSettings(LogFn log); // the settings shared with the HD Map add-on / the map mod, from the later file
 void SetWorldMapPatchedAtLoad(bool patched);
 
 } // namespace unlock_map_markers

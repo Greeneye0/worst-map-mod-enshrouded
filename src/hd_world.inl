@@ -99,7 +99,10 @@ std::string AddonPath(const char* file) {
     char dir[MAX_PATH * 3] = "";
     WideCharToMultiByte(CP_ACP, 0, game, -1, dir, sizeof(dir), nullptr, nullptr);
     const std::string unpacked = std::string(dir) + "greeneye\\unlock-map-markers\\" + file;
-    return GetFileAttributesA(unpacked.c_str()) != INVALID_FILE_ATTRIBUTES ? unpacked : beside;
+    if (GetFileAttributesA(unpacked.c_str()) != INVALID_FILE_ATTRIBUTES) return unpacked;
+    // (the add-on as its own mod since its 1.2.0: greeneye\hd-map\, where its stand-alone DLL lives; the map mod draws from there)
+    const std::string addon = std::string(dir) + "greeneye\\hd-map\\" + file;
+    return GetFileAttributesA(addon.c_str()) != INVALID_FILE_ATTRIBUTES ? addon : beside;
 }
 
 #include "hd_kiln.inl"

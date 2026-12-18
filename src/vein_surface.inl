@@ -794,11 +794,13 @@ void UpscaleHook(void* scope, uint8_t* upscalers, uint8_t* inputs) {
     UMM_COUNT(HcUpscale);
     g_origUpscale(scope, upscalers, inputs);
     greeneye::Lease lease;
-    if (!lease || g_modOff || g_failed.load()) return;
+    // (the stand-alone HD Map add-on is "off" for good, yet takes base photos: its frame never came back, 2026-12-18)
+    if (!lease || (g_modOff && !kHdOnly) || g_failed.load()) return;
     CheckUiFresh();
 #if defined(UMM_DEV_BRIDGE) || defined(UMM_BASE_PHOTOS)
     grab::Tick(scope, upscalers - 0xf38); // the base photos' frame copy-back (hd_grab.inl)
 #endif
+    if (g_modOff) return; // (the stand-alone add-on: the frame copy-back alone)
     DrawPass(scope, upscalers - 0xf38);
 }
 

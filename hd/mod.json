@@ -1,0 +1,11 @@
+{
+  "id": "hd-map",
+  "name": "HD Map and Minimap",
+  "version": "1.2.0",
+  "dll": "hd-map.dll",
+  "side": "client",
+  "api": 2,
+  "description": "The World Map as a photo of Embervale from straight above, with the Shroud for your Flame level and photos of your own bases. Works on its own; with The Worst Map Mod installed, that mod draws it on the minimap too.",
+  "author": "GreeneyeDS",
+  "kilnSharedFunctions": "engine"
+}

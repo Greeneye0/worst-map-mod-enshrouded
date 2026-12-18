@@ -94,6 +94,11 @@ inp::Binding MapHintBinding(int kind) {
     case 13: b = g_keys.liveInside; break;
     case 14: b = inp::MakeBinding("Mouse1"); break;
     case 15: b = inp::MakeBinding("Mouse2"); break;
+    case 16: // (the stand-alone HD Map add-on: its Settings; a controller comes in by MapKeyEnter)
+        b = g_keys.openSettings; // (its keys; on the map the controller's way in is MapKeyEnter, whatever OpenSettings' own chord)
+        b.pads[0] = g_keys.padMapKey.pads[0];
+        b.padCount = g_keys.padMapKey.padCount ? 1 : 0;
+        break;
     }
     return b;
 }
@@ -109,6 +114,10 @@ int MapHintKinds(int out[10]) {
         add(7);
         add(8);
         add(9);
+        return n;
+    }
+    if (kHdOnly) { // the stand-alone HD Map add-on has the one: its Settings
+        add(16);
         return n;
     }
     if (g_liveWorldMap) {
@@ -191,7 +200,7 @@ void DrawCombinedMapHints(MapHintSpan* span, void* options) {
         uint8_t* e = entries + i * kMapHintSize;
         std::memcpy(e, model, kMapHintSize);
         const int kind = MapHintKind(i);
-        UiText text = MakeUiText(kind == 14 ? "Drag to move" : kind == 15 ? "Drag to turn"
+        UiText text = MakeUiText(kind == 16 ? umm_lang::T(umm_lang::Str::HintSettings) : kind == 14 ? "Drag to move" : kind == 15 ? "Drag to turn"
                                  : kind == 12 ? umm_lang::T(umm_lang::Str::LiveFocus)
                                  : kind == 13 ? umm_lang::T(umm_lang::Str::LiveSeeInside)
                                  : kind == 11 ? umm_lang::T(halls::g_mapOverworld ? umm_lang::Str::DungeonMap : umm_lang::Str::OverworldMap)
@@ -229,7 +238,7 @@ bool WorldMapTabShowing() {
 
 void MapHintsHook(MapHintSpan* span, void* options) {
     greeneye::Lease lease;
-    auto* client = lease && g_worldMapModded ? GetUiClient() : nullptr;
+    auto* client = lease && (g_worldMapModded || kHdOnly) ? GetUiClient() : nullptr;
     if (client && MapScreen(client[0x1cd8]) && WorldMapTabShowing() && !g_findDialogOpen && span && span->data && span->count &&
         span->count <= 16 && g_originalMapHint) {
         if (g_deskMapState) { // the map desk first (desk.inl), so the hints' key caps draw over it
