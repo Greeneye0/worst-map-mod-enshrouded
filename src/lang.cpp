@@ -870,6 +870,15 @@ const Row kTable[] = {
     // HintSettings: the World Map's hint bar in the stand-alone HD Map add-on, beside the key that opens its Settings
     {"Settings", "Einstellungen", "Paramètres", "Impostazioni", "Ajustes", "Configurações", "Ustawienia", "Настройки",
      "Налаштування", "Ayarlar", "設定", "설정", "设置", "設定", "การตั้งค่า"},
+    // DayNightMap: Settings > World Map, under HD Map [ON / OFF]: the HD map shows its night pictures from nightfall
+    // until dawn (needs the add-on's night pictures; the user, 2026-12-18)
+    {"Day and Night Map", "Tag- und Nachtkarte", "Carte jour et nuit", "Mappa giorno e notte", "Mapa de día y noche",
+     "Mapa de dia e noite", "Mapa dnia i nocy", "Карта дня и ночи", "Мапа дня і ночі", "Gündüz ve gece haritası", "昼夜マップ",
+     "낮과 밤 지도", "昼夜地图", "晝夜地圖", "แผนที่กลางวันและกลางคืน"},
+    // MapTips: Settings > World Map [ON / OFF]: the key hints along the World Map's bottom edge (the user, 2026-12-19)
+    {"Map Tips", "Kartentipps", "Astuces de carte", "Suggerimenti mappa", "Consejos del mapa", "Dicas do mapa",
+     "Wskazówki mapy", "Подсказки карты", "Підказки мапи", "Harita ipuçları", "マップのヒント", "지도 도움말", "地图提示", "地圖提示",
+     "คำแนะนำแผนที่"},
     // QSolo
     {"Show only / restore", "Isolieren / zurück", "Isoler / rétablir", "Isola / ripristina", "Aislar / restaurar", "Isolar / restaurar", "Pokaż tylko / przywróć", "Только это / вернуть", "Лише це / відновити", "Yalnız bunu göster / geri al", "単独表示 / 元に戻す", "단독 표시 / 복원", "仅显示此项 / 恢复", "僅顯示此項 / 還原", "แสดงเฉพาะรายการนี้ / คืนค่า"},
     // QNearest

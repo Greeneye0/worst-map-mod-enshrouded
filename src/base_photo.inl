@@ -26,6 +26,14 @@ float PatchPpm() { return hdworld::g_lods > 0 ? static_cast<float>(hdworld::g_lo
 constexpr ULONGLONG kSettleMs = 6000, kGrabWaitMs = 4000, kAgainMs = 10 * 60 * 1000, kMapOpenMs = 700;
 
 enum class Step { Idle, Settling, Waiting };
+// The midnight photo, right after the noon one while the camera is still up there ("Unless you can take both shots at
+// once?", the user, 2026-12-19): only with Day and Night Map on and the night pictures there. g_nightShot: the second
+// half is on. The noon frame's exposure is the night frame's too, so the night stays as dark as it is.
+std::atomic<int> g_night{1}; // dev op "basephoto night 0|1"
+bool g_nightShot = false;
+std::atomic<float> g_dayExposure{0.0f};
+std::atomic<int> g_dayKept{0};
+std::set<std::pair<int, int>> g_nightTried; // zones whose missing night photo was gone after once this run
 Step g_step = Step::Idle;
 ULONGLONG g_stepTick = 0, g_mapOpenTick = 0;
 int g_seqWas = 0, g_failWas = 0;
@@ -159,9 +167,10 @@ struct NoonState {
 };
 NoonState g_noonState;
 uint8_t* Daytime(uint8_t* client) { return client && M.time ? *reinterpret_cast<uint8_t**>(client + M.daytime) : nullptr; }
-void NoonTick(uint8_t* client) {
+void NoonTick(uint8_t* client, int hour) {
     uint8_t* d = Daytime(client);
     if (!d) return;
+    hdworld::g_clockBorrowedUntil = GetTickCount64() + 500;
     NoonState& s = g_noonState;
     const int64_t sync = *reinterpret_cast<int64_t*>(d + 0x10);
     if (!s.on || s.daytime != d || sync != s.syncSeen) { // the first frame, or the server's values just came in
@@ -184,7 +193,7 @@ void NoonTick(uint8_t* client) {
                 return c >= 6 * kHour && c < 22 * kHour ? static_cast<double>(c - 6 * kHour) / (16.0 * kHour) * dayLen
                                                         : dayLen + static_cast<double>(c >= 22 * kHour ? c - 22 * kHour : c + 2 * kHour) / (8.0 * kHour) * nightLen;
             };
-            const int64_t target = static_cast<int64_t>(g_noon.load() % 24) * kHour; // (12; a dev test may ask for another hour)
+            const int64_t target = static_cast<int64_t>(hour % 24) * kHour; // (12, then 0 for the midnight photo; a dev test may ask for another hour)
             const double extra = place(target) - place(clock); // real ns to move on (or back)
             if (std::fabs(extra) > static_cast<double>(dayLen) / 960.0) s.shift += static_cast<int64_t>(extra), s.hold = 3, ++s.writes; // (more than a game minute off)
         }
@@ -210,7 +219,7 @@ void Restore() {
     g_clean = g_kept.clean, g_lights = g_kept.lights, g_shroudOff = g_kept.shroudOff, g_cutAuto = g_kept.cutAuto, g_northUp = g_kept.northUp, g_distChosen = g_kept.distChosen, g_glide = g_kept.glide;
     g_cutMode = g_kept.cutMode, g_cut = g_kept.cut, g_distMax = g_kept.distMax, g_tilt = g_kept.tilt, g_yaw = g_kept.yaw, g_fovWant = g_kept.fovWant, g_dist = g_kept.dist, g_distGoal = g_kept.distGoal;
     g_panX = g_kept.panX, g_panZ = g_kept.panZ;
-    g_step = Step::Idle;
+    g_step = Step::Idle, g_nightShot = false;
 }
 
 bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
@@ -244,7 +253,7 @@ bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
 }
 
 // The frame to a patch. Worker thread.
-void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float cz, float half, float camX, float camZ, float fov, float hour) {
+void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float cz, float half, float camX, float camZ, float fov, float hour, bool night = false) {
     greeneye::Lease lease;
     struct Done {
         ~Done() { g_working = false; }
@@ -266,7 +275,8 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     // exposure from the frame's middle brightness, then a plain shoulder and the display curve: 0..255
     std::vector<float> sorted = lum;
     std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
-    const float exposure = 0.18f / std::max(sorted[sorted.size() / 2], 1e-6f);
+    const float ownExposure = 0.18f / std::max(sorted[sorted.size() / 2], 1e-6f);
+    const float exposure = night ? g_dayExposure.load() : ownExposure; // (the midnight frame as the noon one was exposed)
     for (float& v : lin) {
         const float x = v * exposure;
         v = std::pow(x / (1.0f + x), 1.0f / 2.2f) * 255.0f;
@@ -299,11 +309,26 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     // Rain or fog between the camera and the ground washes the photo out (the user's map, 2026-12-12: a flat green square,
     // "yikes, what happened?"): every colour then has far less contrast than the stock map. Such a photo is thrown away.
     int hazy = 0;
-    if (hdworld::hdpatch::StockPixels(cx - half, cz + half, n, stock)) {
+    bool haveStock = false;
+    if (!night) haveStock = hdworld::hdpatch::StockPixels(cx - half, cz + half, n, stock);
+    else {
+        // the night pack starts one level up (half the detail): each of its pixels for two of the patch's
+        std::vector<uint32_t> coarse;
+        const int m = (n + 1) / 2;
+        if (hdworld::g_lods > 1 && std::fabs(hdworld::g_lod[1].n * 2.0f - hdworld::g_lod[0].n) < 1.0f && hdworld::hdpatch::StockPixels(cx - half, cz + half, m, coarse, true, 1)) {
+            stock.resize(static_cast<size_t>(n) * n);
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x) stock[static_cast<size_t>(y) * n + x] = coarse[static_cast<size_t>(y / 2) * m + x / 2];
+            haveStock = true;
+        }
+    }
+    bool matched = false;
+    if (haveStock) {
         constexpr int kBlock = 8;
         for (int c = 0; c < 3; ++c) {
             double sa = 0, sa2 = 0, sb = 0, sb2 = 0;
             int blocks = 0;
+            std::vector<float> as, bs; // (night: every block, for the quartiles)
             for (int by = 0; by + kBlock <= n; by += kBlock) {
                 for (int bx = 0; bx + kBlock <= n; bx += kBlock) {
                     double a = 0, b = 0;
@@ -321,9 +346,24 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
                     if (!whole) continue;
                     a /= kBlock * kBlock, b /= kBlock * kBlock;
                     sa += a, sa2 += a * a, sb += b, sb2 += b * b, ++blocks;
+                    if (night) as.push_back(static_cast<float>(a)), bs.push_back(static_cast<float>(b));
                 }
             }
             if (blocks < 16) continue;
+            if (night) {
+                // By the quartiles, not the spread: a base's own lights are far brighter than anything in the empty
+                // world's picture, and would otherwise flatten the ground round them.
+                auto at = [](std::vector<float>& v, double q) {
+                    const size_t i = static_cast<size_t>(q * (v.size() - 1));
+                    std::nth_element(v.begin(), v.begin() + i, v.end());
+                    return static_cast<double>(v[i]);
+                };
+                const double a25 = at(as, 0.25), a50 = at(as, 0.5), a75 = at(as, 0.75), b25 = at(bs, 0.25), b50 = at(bs, 0.5), b75 = at(bs, 0.75);
+                gain[c] = static_cast<float>(std::clamp((b75 - b25) / std::max(a75 - a25, 0.5), 0.3, 3.0));
+                offset[c] = static_cast<float>(b50 - a50 * gain[c]);
+                matched = true;
+                continue;
+            }
             const double ma = sa / blocks, mb = sb / blocks, da = std::sqrt(std::max(0.0, sa2 / blocks - ma * ma)), db = std::sqrt(std::max(0.0, sb2 / blocks - mb * mb));
             if (db / std::max(da, 1e-3) > 1.6) ++hazy;
             gain[c] = static_cast<float>(std::clamp(db / std::max(da, 1e-3), 0.6, 1.6));
@@ -331,7 +371,8 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
         }
     }
     hdworld::hdpatch::Patch p;
-    p.west = cx - half, p.north = cz + half, p.ppm = kPpm, p.w = p.h = static_cast<uint32_t>(n), p.hour = hour;
+    p.west = cx - half, p.north = cz + half, p.ppm = kPpm, p.w = p.h = static_cast<uint32_t>(n), p.hour = night ? 0.0f : hour;
+    p.taken = static_cast<uint64_t>(std::time(nullptr));
     p.px.resize(static_cast<size_t>(n) * n);
     const float feather = kFeather * kPpm;
     size_t covered = 0;
@@ -350,8 +391,19 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     // Noon light or nothing: every noon frame so far needed an exposure of 1.69; one taken 6 s after a world load, with the
     // clock moved from 5:00 to noon before the lighting followed, needed 40.8 and came out as a night shot brightened up
     // (teal and orange glow; the user, 2026-12-12: "did not capture at the right time of day"). Retried later as usual.
+    if (night) {
+        // Midnight light or nothing: the frame must be far darker than the noon one was (the lighting has followed the
+        // clock), and its light matched to the night pack's picture of the place.
+        const bool nightLight = ownExposure > exposure * 2.5f; // (4.45 times in the first test: moonlit grass)
+        const bool kept = nightLight && matched && g_dayKept.load() && covered > p.px.size() / 2 && hdworld::hdpatch::Add(std::move(p));
+        if (g_log)
+            g_log("Base photo (midnight): %ux%u frame, own exposure %.2f against noon's %.2f, patch %d px, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, ownExposure, exposure, n, gain[0], gain[1],
+                  gain[2], offset[0], offset[1], offset[2], kept ? "saved" : !nightLight ? "not midnight light (the lighting had not followed the clock), NOT saved" : !matched ? "no night picture of the place to match, NOT saved" : "NOT saved");
+        return;
+    }
     const bool noonLight = exposure > 0.6f && exposure < 5.0f;
     const bool saved = noonLight && hazy < 3 && covered > p.px.size() / 2 && hdworld::hdpatch::Add(std::move(p));
+    g_dayExposure = exposure, g_dayKept = saved ? 1 : 0;
     if (g_log)
         g_log("Base photo: %ux%u frame, exposure %.2f, %.2f frame px a metre, patch %d px, %.0f%% covered, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, exposure, scale, n,
               100.0 * covered / (static_cast<double>(n) * n), gain[0], gain[1], gain[2], offset[0], offset[1], offset[2], saved ? "saved" : !noonLight ? "not noon light (the lighting had not followed the clock), NOT saved" : hazy >= 3 ? "washed out (rain or fog), NOT saved" : "NOT saved");
@@ -383,9 +435,30 @@ void LogNoZone(uint8_t* client, float px, float pz) {
 }
 
 // Every UI frame (the pass that draws), right after the live view's own turn
+// The bases here are the ones of the world the photos' file belongs to. The world's name comes from the looted-chest
+// record, which was checked against the altars only every 5 s and only on the play screen: with the map opened right
+// after a change of worlds, the new world's bases were still under the old world's name for 20 s. Its photos were then
+// "of bases that are gone" and taken off, and the new world's photo went into its file (the user's worlds, 2026-12-19
+// 11:42: "like it isn't cashed between worlds"). So: nothing is taken, kept or taken off unless an altar of the record
+// stands here right now (asked every second). A world left with no altar at all keeps its photos until it has one.
+bool WorldSure(uint8_t* client) {
+    static ULONGLONG s_next = 0;
+    static bool s_sure = false;
+    const ULONGLONG now = GetTickCount64();
+    if (now >= s_next) {
+        s_next = now + 1000;
+        std::vector<std::pair<int32_t, int32_t>> altars;
+        if (!g_lootSection.empty()) CollectAltarPositions(client, altars);
+        const bool sure = !altars.empty() && AltarsShared(altars, g_lootAltars);
+        if (sure != s_sure && g_log) g_log("Base photo: %s", sure ? "this world's altars are its record's; photos on" : "the altars here are not the record's (another world, or none loaded yet); photos wait");
+        s_sure = sure;
+    }
+    return s_sure;
+}
 void Tick(uint8_t* client) {
     if (!client || !UiDrawPassNow()) return;
-    Sweep(client);
+    const bool worldSure = WorldSure(client);
+    if (worldSure) Sweep(client);
     const ULONGLONG now = GetTickCount64();
     const bool mapOpen = Covered(client);
     if (!mapOpen) g_mapOpenTick = 0;
@@ -396,7 +469,7 @@ void Tick(uint8_t* client) {
         int state = 0;
         if (g_step != Step::Idle || g_working.load()) state = 2;
         else if (g_settingsOpen && mapOpen && client[0x1cd8] == 5 && !g_noCamera && !live_view::g_on && hdworld::g_on.load() &&
-                 hdworld::Load() && hdworld::hdpatch::HaveWorld()) {
+                 hdworld::Load() && hdworld::hdpatch::HaveWorld() && worldSure) {
             float sx = 0, sz = 0;
             BuildZoneBox box{};
             if (GetHudPlayerWorldPos(client, sx, sz) && PlayerZone(client, sx, sz, box)) state = 1;
@@ -414,7 +487,8 @@ void Tick(uint8_t* client) {
             if (g_testClose.load()) vein_surface::grab::g_askW = 100000, vein_surface::grab::g_askH = 100000, vein_surface::grab::g_ask = 2; // dev: this very frame to hdgrab.bin
             return;
         }
-        if (g_noon.load()) NoonTick(client);
+        if (g_nightShot) NoonTick(client, 24);
+        else if (g_noon.load()) NoonTick(client, g_noon.load());
         if (g_step == Step::Settling) {
             const float fraction = vein_surface::grab::g_photoFraction.load();
             // Build uses the cropped image height and its original vertical
@@ -438,10 +512,28 @@ void Tick(uint8_t* client) {
                     frame.swap(vein_surface::grab::g_result);
                     w = vein_surface::grab::g_resultW, h = vein_surface::grab::g_resultH;
                 }
-                Restore();
+                if (g_nightShot) {
+                    Restore();
+                    // after the noon photo's worker (its exposure and whether it was kept decide this one)
+                    std::thread([frame = std::move(frame), w, h, cx = g_cx, cz = g_cz, half = g_half, camX = g_camX, camZ = g_camZ, fov = g_fov]() mutable {
+                        greeneye::Lease lease;
+                        if (!lease) return;
+                        for (int i = 0; i < 1200 && g_working.exchange(true); ++i) Sleep(50);
+                        Build(std::move(frame), w, h, cx, cz, half, camX, camZ, fov, 0.0f, true);
+                    }).detach();
+                    return;
+                }
                 g_lastShot[{static_cast<int>(g_cx), static_cast<int>(g_cz)}] = now;
                 g_working = true;
-                std::thread(Build, std::move(frame), w, h, g_cx, g_cz, g_half, g_camX, g_camZ, g_fov, g_hour).detach();
+                g_dayKept = 0;
+                std::thread(Build, std::move(frame), w, h, g_cx, g_cz, g_half, g_camX, g_camZ, g_fov, g_hour, false).detach();
+                if (g_night.load() && g_noon.load() && hdworld::g_dayNight.load() && hdworld::NightPackReady()) {
+                    g_nightShot = true, g_step = Step::Settling, g_stepTick = now;
+                    g_nightTried.insert({static_cast<int>(g_cx), static_cast<int>(g_cz)});
+                    if (g_log) g_log("Base photo: noon frame taken; the clock to midnight here for the night photo");
+                } else {
+                    Restore();
+                }
             } else if (vein_surface::grab::g_failSeq.load() != g_failWas || now - g_stepTick >= kGrabWaitMs) {
                 Restore();
                 g_lastShot[{static_cast<int>(g_cx), static_cast<int>(g_cz)}] = now;
@@ -451,7 +543,7 @@ void Tick(uint8_t* client) {
         return;
     }
     const bool force = g_force.load() != 0;
-    if ((!g_auto.load() && !force) || !mapOpen || now - g_mapOpenTick < kMapOpenMs || g_working.load() || live_view::g_on || g_noCamera) return;
+    if ((!g_auto.load() && !force) || !mapOpen || now - g_mapOpenTick < kMapOpenMs || g_working.load() || live_view::g_on || g_noCamera || !worldSure) return;
     if (!hdworld::g_on.load() || !hdworld::Load() || !hdworld::hdpatch::HaveWorld()) return; // (a photo is kept with its world)
     const float hour = g_noon.load() ? 12.0f : GameHour(client); // (noon is made for the shot)
     float px = 0, pz = 0;
@@ -466,7 +558,24 @@ void Tick(uint8_t* client) {
                 for (const auto& q : *set)
                     if (std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) had = std::max(had, LightOf(q.hour));
             const auto last = g_lastShot.find({static_cast<int>(cx), static_cast<int>(cz)});
-            const bool recent = last != g_lastShot.end() && now - last->second < kAgainMs;
+            bool recent = last != g_lastShot.end() && now - last->second < kAgainMs;
+            // Ten minutes from when the photo it has was taken, in an earlier run too: every start of the game and every
+            // hot reload used to take the base again at once ("I feel like my base gets loaded in a lot, like it isn't
+            // cashed between worlds or runs", the user, 2026-12-19)
+            if (!recent)
+                if (const auto set = hdworld::hdpatch::Current())
+                    for (const auto& q : *set)
+                        if (!hdworld::hdpatch::IsNight(q) && std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f &&
+                            static_cast<uint64_t>(std::time(nullptr)) < q.taken + kAgainMs / 1000)
+                            recent = true;
+            // Day and Night Map on and this base has no midnight photo yet: once a run, without waiting the ten minutes
+            if (recent && had == 2 && g_night.load() && hdworld::g_dayNight.load() && hdworld::NightPackReady() && !g_nightTried.count({static_cast<int>(cx), static_cast<int>(cz)})) {
+                bool dark = false;
+                if (const auto set = hdworld::hdpatch::Current())
+                    for (const auto& q : *set)
+                        if (hdworld::hdpatch::IsNight(q) && std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) dark = true;
+                if (!dark) recent = false;
+            }
             if (light < 2) return; // only at noon (made on this client for the shot, or real with that off): never a dim photo
             if (light < had || (light == had && (light == 0 || recent))) return;
             if (recent && last != g_lastShot.end() && now - last->second < 30000) return; // (never two within half a minute)

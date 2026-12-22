@@ -23,6 +23,7 @@
 #include <deque>
 #include <utility>
 #include <atomic>
+#include <functional>
 #include <set>
 #include <thread>
 #include <wincodec.h>
@@ -483,6 +484,9 @@ int g_fogRevealPct = 100;          // Settings > Fog Reveal Radius, 50 to 500 % 
 int g_minimapOpacityPct = 100;     // Settings > Minimap Opacity, 20 to 100 % (MinimapOpacity; Meagermean)
 bool g_minimapDistances = false;
 bool g_worldScaleBar = false, g_miniScaleBar = false;
+// Settings > World Map, Map Tips [ON / OFF]: the key hints along the World Map's bottom edge, the game's and the mod's
+// (the user, 2026-12-19: "an option to hide the map tips at the bottom"; on by default)
+bool g_mapTips = true;
 int g_playerNamePct = 100; // 0 hides remote labels, preserving markers and height indicators
 int g_distanceSizePct = 80, g_distanceTextPct = 100, g_distanceBackgroundPct = 40;
 bool g_dottedBorders = false;
@@ -3865,13 +3869,30 @@ struct PresetSettings {
     int fog = 0, pins = 0, markerScale = 2, looted = 0, levelTint = 50;
     bool hideCompleted = false, regionFilter = false, regionHide = false, regionNames = true, levelAreas = false;
     uint32_t regionMask = 0xffffffffu;
+    // Every other setting of the Settings card, by its [MinimapV2] key ("it isn't considering all of the settings and
+    // filters. For example if I turn off or on the map tips and save the preset it should reflect that", the user,
+    // 2026-12-19). A key a preset doesn't hold (saved by an older version) leaves that setting as it is.
+    std::map<std::string, int> more;
+    // What this preset holds is what the settings are now (for the slot drawn lit)
+    bool Covers(const PresetSettings& now) const {
+        PresetSettings mine = *this, theirs = now;
+        mine.more.clear(), theirs.more.clear();
+        if (!(mine == theirs)) return false;
+        for (const auto& [key, v] : more) {
+            const auto it = now.more.find(key);
+            if (it != now.more.end() && it->second != v) return false;
+        }
+        return true;
+    }
     bool operator==(const PresetSettings& o) const {
         return hasMarks==o.hasMarks && marks==o.marks && has == o.has && fog == o.fog && pins == o.pins && markerScale == o.markerScale && looted == o.looted &&
                levelTint == o.levelTint && hideCompleted == o.hideCompleted && regionFilter == o.regionFilter &&
                regionHide == o.regionHide && regionNames == o.regionNames && levelAreas == o.levelAreas &&
-               regionMask == o.regionMask;
+               regionMask == o.regionMask && more == o.more;
     }
 };
+void PresetMoreGet(std::map<std::string, int>& out);       // defined before kiln_controls.inl: the same setters
+void PresetMoreSet(const std::map<std::string, int>& in);
 PresetSettings CurrentPresetSettings();                              // defined with the settings card
 void ApplyPresetSettings(uint8_t* client, const PresetSettings& s); // the same
 struct FilterPreset {
@@ -4020,6 +4041,22 @@ void LoadFilterPresets() {
                 }
             }
         }
+        if (st.has) {
+            // Key:value,Key:value,...
+            std::snprintf(key, sizeof(key), "Preset%dMore", p + 1);
+            std::vector<char> more(2048);
+            GetPrivateProfileStringA("Presets", key, "", more.data(), static_cast<DWORD>(more.size()), cfg.c_str());
+            for (const char* s = more.data(); *s;) {
+                const char* colon = std::strchr(s, ':');
+                if (!colon) break;
+                char* end = nullptr;
+                const long v = std::strtol(colon + 1, &end, 10);
+                if (end == colon + 1) break;
+                st.more[std::string(s, colon)] = static_cast<int>(v);
+                s = *end == ',' ? end + 1 : end;
+                if (*end && *end != ',') break;
+            }
+        }
         g_presets[p].states.clear();
         // hhhhhhhh1,hhhhhhhh0,...: a type hash and ON (1) / OFF (0)
         for (const char* s = buf.data(); *s;) {
@@ -4058,6 +4095,10 @@ void SaveFilterPreset(int p) {
     if (s.hasMarks) for(int i=0;i<tracking::Count;++i)
         serialized+=(i ? "," : "|")+std::to_string(s.marks[i]);
     async_io::IniWrite("Presets", key, s.has ? serialized.c_str() : nullptr, cfg.c_str());
+    std::string more;
+    for (const auto& [name, v] : s.more) more += (more.empty() ? "" : ",") + name + ":" + std::to_string(v);
+    std::snprintf(key, sizeof(key), "Preset%dMore", p + 1);
+    async_io::IniWrite("Presets", key, s.has && !more.empty() ? more.c_str() : nullptr, cfg.c_str());
 }
 
 void ApplyFilterPreset(uint8_t* client, uint8_t* mapState, int p) {
@@ -4088,7 +4129,7 @@ int MatchingFilterPreset(uint8_t* client) {
     const PresetSettings settings = CurrentPresetSettings();
     auto matches = [&](int p) {
         const PresetSettings& s = g_presets[p].settings;
-        return (!s.has || s == settings) && PresetTarget(client, p, now) == now;
+        return (!s.has || s.Covers(settings)) && PresetTarget(client, p, now) == now;
     };
     if (g_presetLastApplied >= 0 && matches(g_presetLastApplied)) return g_presetLastApplied;
     for (int p = 0; p < kPresetCount; ++p) {
@@ -4462,6 +4503,21 @@ std::vector<std::pair<int32_t, int32_t>> ParseAltars(const char* text) {
     return out;
 }
 
+// The altars standing when the world was last played ("Standing"), beside every altar it ever had ("Altars", which
+// only grows). A world is matched by the standing ones: with the ever-had list, a player who had moved a base or taken
+// down a few travel altars fell under "half of them stand here", the next start made an empty record and every chest
+// was back on the map (tesjvcom, 2026-12-19). A record of before this has no Standing: its Altars are used.
+std::vector<std::pair<int32_t, int32_t>> g_lootStanding;
+// No call of the chest update for 1.5 s (main menu, a loading screen: the world may be another one), and when the
+// altars here were last seen to be this record's
+uint64_t g_lootBreakTick = 0, g_lootConfirmTick = 0, g_lootLastCallTick = 0;
+std::vector<std::pair<int32_t, int32_t>> RuleAltars(const char* name, const std::string& path, const std::vector<std::pair<int32_t, int32_t>>& saved) {
+    std::vector<char> text(64 * 1024);
+    GetPrivateProfileStringA(name, "Standing", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
+    auto standing = ParseAltars(text.data());
+    return standing.empty() ? saved : standing;
+}
+
 #include "built_water.inl"
 
 void SaveLootedChests() {
@@ -4487,6 +4543,14 @@ void SaveLootedChests() {
         opened += buf;
     }
     async_io::IniWrite(g_lootSection.c_str(), "Altars", altars.c_str(), path.c_str());
+    if (!g_lootStanding.empty()) {
+        std::string standing;
+        for (const auto& p : g_lootStanding) {
+            std::snprintf(buf, sizeof(buf), "%s%d,%d", standing.empty() ? "" : ";", p.first, p.second);
+            standing += buf;
+        }
+        async_io::IniWrite(g_lootSection.c_str(), "Standing", standing.c_str(), path.c_str());
+    }
     async_io::IniWrite(g_lootSection.c_str(), "Looted", looted.c_str(), path.c_str());
     async_io::IniWrite(g_lootSection.c_str(), "Opened", opened.c_str(), path.c_str());
     async_io::IniWrite(g_lootSection.c_str(), "Stones", StoneTimerText().c_str(), path.c_str());
@@ -4672,7 +4736,7 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
     for (const char* name = names.data(); len && *name; name += std::strlen(name) + 1) {
         std::vector<char> text(64 * 1024);
         GetPrivateProfileStringA(name, "Altars", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
-        const auto saved = ParseAltars(text.data());
+        const auto saved = RuleAltars(name, path, ParseAltars(text.data()));
         const size_t here = SavedAltarsHere(saved, altars);
         if (here == 0 || (here * 2 < saved.size() && here < 3)) {
             if (here && g_log) g_log("Looted chests: %s shares %zu of its %zu altars only; not this world", name, here, saved.size());
@@ -4695,6 +4759,7 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
         auto saved = ParseAltars(text.data());
         g_lootSection = name;
         g_lootAltars = saved;
+        saved = RuleAltars(name, path, saved); // (the fold below goes by the standing ones too)
         LoadBuiltWater(name, path);
         // A server keeps running while you're away: its chests come back meanwhile (counted once we know it's one)
         const long long lastPlayed = GetPrivateProfileIntA(name, "LastPlayed", 0, path.c_str()); // unix seconds
@@ -4751,6 +4816,8 @@ void MatchLootWorld(const std::vector<std::pair<int32_t, int32_t>>& altars) {
     for (const auto& p : altars) {
         if (!SavedAltarsHere({p}, g_lootAltars)) g_lootAltars.push_back(p);
     }
+    g_lootStanding = altars;
+    g_lootConfirmTick = GetTickCount64();
     g_chestLootDirty = true;
     SaveLootedChests();
     if (g_log) g_log("Looted chests: world %s%s (%zu altars seen)", g_lootSection.c_str(), g_lootSectionIsNew ? ", new" : "", altars.size());
@@ -4937,6 +5004,8 @@ void ResetLootWorld(const char* why) {
     g_markUndo.clear();
     g_markRedo.clear();
     g_lootSection.clear();
+    g_lootStanding.clear();
+    g_lootConfirmTick = 0;
     g_solo = {};
     g_recentMapQueries.clear();
     g_lootAltars.clear();
@@ -4967,7 +5036,7 @@ void AdoptOlderLootRecord(const std::vector<std::pair<int32_t, int32_t>>& altars
         if (g_lootSection == name) continue;
         std::vector<char> text(64 * 1024);
         GetPrivateProfileStringA(name, "Altars", "", text.data(), static_cast<DWORD>(text.size()), path.c_str());
-        const auto saved = ParseAltars(text.data());
+        const auto saved = RuleAltars(name, path, ParseAltars(text.data()));
         const size_t here = SavedAltarsHere(saved, altars);
         if (!LootRecordsSameWorld(here, saved.size())) continue;
         const double score = static_cast<double>(here) / static_cast<double>(saved.size()) + 0.001 * static_cast<double>(here);
@@ -4995,6 +5064,8 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     if (!client) return;
     uint8_t screen = client[0x1cd8];
     const uint64_t nowTick = GetTickCount64();
+    if (g_lootLastCallTick && nowTick - g_lootLastCallTick > 1500ULL) g_lootBreakTick = nowTick;
+    g_lootLastCallTick = nowTick;
     // Another world loaded without the mod seeing the main menu (it draws nothing there): the game's world
     // object is a new one
     if (uint8_t* clientWorld = GetClientWorld(client)) {
@@ -5025,13 +5096,26 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
 
     // A matched world whose altars are all gone is another world. Altars that loaded since are added to its record,
     // and a record this session started too early is matched again with them.
-    if (!g_lootSection.empty() && screen == 1 && nowTick - g_lootLastAltarCheckTick > 5000ULL) {
+    // (with the World Map open too, and every 2 s: opened right after a change of worlds, the last world's record stayed
+    // the current one until the map was closed, 2026-12-19)
+    if (!g_lootSection.empty() && (screen == 1 || screen == 5) && nowTick - g_lootLastAltarCheckTick > 2000ULL) {
         g_lootLastAltarCheckTick = nowTick;
         std::vector<std::pair<int32_t, int32_t>> altars;
         CollectAltarPositions(client, altars);
-        if (!altars.empty() && !AltarsShared(altars, g_lootAltars)) {
+        // The only altar taken down and put up elsewhere is still this world: no break since its altars were last seen,
+        // one new altar, and the player beside it (they just placed it). Before, this started an empty record at once.
+        bool moved = false;
+        if (!altars.empty() && !AltarsShared(altars, g_lootAltars) && altars.size() == 1 && g_lootConfirmTick && g_lootConfirmTick > g_lootBreakTick) {
+            float px = 0, pz = 0;
+            moved = GetHudPlayerWorldPos(client, px, pz) && std::fabs(px - static_cast<float>(altars[0].first)) < 60.0f &&
+                    std::fabs(pz - static_cast<float>(altars[0].second)) < 60.0f;
+            if (moved && g_log) g_log("Looted chests: the altar was moved to %d, %d; still world %s", altars[0].first, altars[0].second, g_lootSection.c_str());
+        }
+        if (!altars.empty() && !moved && !AltarsShared(altars, g_lootAltars)) {
             ResetLootWorld("altars differ");
         } else if (!altars.empty()) {
+            if (altars != g_lootStanding) g_lootStanding = altars, g_lootSaveDirty = true;
+            g_lootConfirmTick = nowTick;
             size_t added = 0;
             for (const auto& p : altars) {
                 if (!SavedAltarsHere({p}, g_lootAltars)) {
@@ -10805,6 +10889,7 @@ PresetSettings CurrentPresetSettings() {
     s.regionNames = g_regionNames;
     s.levelAreas = g_levelAreas;
     s.levelTint = g_levelTintPct;
+    PresetMoreGet(s.more);
     return s;
 }
 
@@ -10834,6 +10919,7 @@ void ApplyPresetSettings(uint8_t* client, const PresetSettings& s) {
     g_regionNames = s.regionNames;
     g_levelAreas = s.levelAreas;
     g_levelTintPct = std::max(0, std::min(80, s.levelTint / 10 * 10));
+    PresetMoreSet(s.more);
     SaveMinimapConfig();
 }
 
@@ -10920,7 +11006,9 @@ float SettingsCardWidth() {
         TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
         TextWidth(T(Str::BasePhoto)) + 14.0f, // the same
         TextWidth(T(Str::ShroudIslandBorders)) + 14.0f + OnOffBadgeWidth() + 24.0f, // the same, with its badge
+        TextWidth(T(Str::DayNightMap)) + 14.0f + OnOffBadgeWidth() + 24.0f, // the same
         TextWidth(T(Str::WorldScaleBar)),
+        TextWidth(T(Str::MapTips)),
         TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
@@ -11046,7 +11134,7 @@ bool LiteRow(const char* label) {
     using umm_lang::T;
     if (!label) return false;
     auto is = [&](Str s) { return std::strcmp(label, T(s)) == 0; };
-    if (g_liteSection == 0) return is(Str::HdMap) || is(Str::MapShroud) || is(Str::ShroudIslandBorders) || is(Str::BasePhoto);
+    if (g_liteSection == 0) return is(Str::HdMap) || is(Str::MapShroud) || is(Str::ShroudIslandBorders) || is(Str::DayNightMap) || is(Str::BasePhoto) || is(Str::MapTips);
     if (g_liteSection == 1) return !is(Str::NearbyCreatures) && !is(Str::HideOnWorldMap);
     return false;
 }
@@ -11453,6 +11541,21 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    // Map Tips [ON / OFF]: the key hints at the World Map's bottom edge (g_mapTips)
+    if (SetRowShown(secOpen, T(Str::MapTips))) {
+        bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::MapTips), 0xffd6e6eeu, 0.96f,
+                     TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_mapTips);
+        if (clicked && hovRow) {
+            g_mapTips = !g_mapTips;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
     // Row A3a: Stacked Pins List (a card listing the pins on top of each other under the cursor) [ON / OFF]
     if (SetRowShown(secOpen, T(Str::SpreadPins))) {
         bool hovRow = isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
@@ -11653,6 +11756,23 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && hdworld::g_islandBorders.load() != 0);
         if (clicked && hovRow) {
             hdworld::g_islandBorders = hdworld::g_islandBorders.load() ? 0 : 1; // (the tiles are redrawn at once: hd_world.inl kNoRim)
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
+    // Row A3f3: Day and Night Map [ON / OFF], under HD Map: the night pictures from nightfall until dawn. Dimmed without
+    // the add-on's night pictures (hdworld_night.pak) or with HD Map off (the user, 2026-12-18; off by default)
+    if (SetRowShown(secOpen, T(Str::DayNightMap))) {
+        const bool usable = hdworld::Load() && hdworld::g_on.load() != 0 && hdworld::NightPackReady();
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        DrawLabelAbs(sx + 26.0f, ry, cardW - 50.0f - OnOffBadgeWidth(), kRowH, T(Str::DayNightMap), usable ? 0xffd6e6eeu : kOffText,
+                     usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && hdworld::g_dayNight.load() != 0);
+        if (clicked && hovRow) {
+            hdworld::g_dayNight = hdworld::g_dayNight.load() ? 0 : 1; // (the tiles follow at once: hd_world.inl kNight)
             SaveMinimapConfig();
             changed = true;
         }
@@ -12838,7 +12958,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             }
         }
         s_journalTargetFrames = g_worldMapOpenCenterFrames == 0 ? 3 : 0;
-        if (desk::g_bareOff && desk::g_bareFaults < desk::kBareFaultsMax) { // (a fault switched the map layer off: try it again)
+        if (desk::BareRetryDue()) { // (a fault switched the map layer off: try it again)
             desk::g_bareOff = false;
             if (g_log) g_log("Map layer pass: on again (%d fault(s) this session)", desk::g_bareFaults);
         }
@@ -15864,6 +15984,9 @@ void SafeDrawMapKeyOverlay(void* mapState) {
 
 uint64_t g_deskHintsTick = 0; // when the key-hint hook last drew the desk
 void* g_deskMapState = nullptr;
+// When it was given: the key-hint hook draws the desk from it before this frame's map menu hook has run, so on the
+// first map frame after a pause (another world, the map opened again) it is the frame before's, which may be gone.
+uint64_t g_deskMapStateTick = 0;
 // The map desk under the map (desk.inl), kept apart so a fault can't take the map with it
 float* UiOpacityTop(void* widget); // regions.inl
 void ReplayLabel(void* widget, const RingDraw& d) {
@@ -15950,17 +16073,18 @@ void LogLayerFault(const char* what) {
     g_log("%s (exception 0x%08lx at %ls+0x%llx)", what, static_cast<unsigned long>(g_layerFaultCode), name, static_cast<unsigned long long>(off));
 }
 void SafeDeskDrawInner(void* mapState) {
+    // The HD picture reads the map's view through this: the state of this very call. It was the overlay's of the frame
+    // before, which the game had freed by the first map frame of another world (the fault at DrawUnderRing's read of the
+    // map view, IsaacOscar, 2026-12-19).
+    g_lastMapState = static_cast<uint8_t*>(mapState);
     __try {
         desk::DrawUnder(static_cast<uint8_t*>(mapState), g_overlayRootRect);
     } __except (NoteLayerFault(GetExceptionInformation())) {
-        if (!g_mapDesk) { // the bare map-layer pass (desk off) faulted: off until the map opens again, for good after a few
-            desk::g_bareOff = true;
-            ++desk::g_bareFaults;
-        }
+        if (!g_mapDesk) desk::NoteBareFault(); // the bare map-layer pass (desk off) faulted: off until the map opens again
         const bool desk = g_mapDesk;
         g_mapDesk = false;
         LogLayerFault(desk ? "Map desk: a fault while drawing; off for this session"
-                           : desk::g_bareFaults >= desk::kBareFaultsMax ? "Map layer pass: a fault while drawing; off for this session"
+                           : desk::g_bareFaults >= desk::kBareFaultsMax ? "Map layer pass: a fault while drawing, several in a row; off for a minute"
                                                                         : "Map layer pass: a fault while drawing; off until the map opens again");
     }
 }
@@ -16077,11 +16201,12 @@ void HdOnlyMapLayerInner(void* mapState) {
     g_endLayer(layer);
 }
 void HdOnlyMapLayer(void* mapState) {
+    if (desk::BareRetryDue() && GetTickCount64() - desk::g_bareFaultTick >= 10000) desk::g_bareOff = false; // (tried again)
     __try {
         HdOnlyMapLayerInner(mapState);
     } __except (NoteLayerFault(GetExceptionInformation())) {
-        desk::g_bareOff = true;
-        LogLayerFault("HD Map: a fault while drawing; off for this session");
+        desk::NoteBareFault();
+        LogLayerFault("HD Map: a fault while drawing; off for a moment");
     }
 }
 void DrawMapFilterMenuHook(void* mapState) {
@@ -16123,6 +16248,7 @@ void DrawMapFilterMenuHook(void* mapState) {
             // the desk: from the key-hint hook when the hints draw this frame (before them, so their key caps come after
             // it), else here
             g_deskMapState = mapState;
+            g_deskMapStateTick = GetTickCount64();
             if (GetTickCount64() - g_deskHintsTick > 80) SafeDeskDraw(mapState); // (no hints this frame: Find open)
             SafeDrawMapKeyOverlay(mapState);
             return;
@@ -16482,6 +16608,7 @@ void LoadMinimapConfigBody() {
     g_minimapOpacityPct = std::max(20, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MinimapOpacity", 100, cfg.c_str())) / 10 * 10));
     minimap_players::playerColor = std::clamp(static_cast<int>(GetPrivateProfileIntA("MinimapV2", "PlayerColor", minimap_players::kDefaultColor, cfg.c_str())), 0, 16);
     g_worldScaleBar = GetPrivateProfileIntA("MinimapV2", "WorldScaleBar", 0, cfg.c_str()) != 0;
+    g_mapTips = GetPrivateProfileIntA("MinimapV2", "MapTips", 1, cfg.c_str()) != 0;
     g_miniScaleBar = GetPrivateProfileIntA("MinimapV2", "MiniScaleBar", 0, cfg.c_str()) != 0;
     g_minimapDistances = GetPrivateProfileIntA("MinimapV2", "ShowDistances", 0, cfg.c_str()) != 0;
     auto readPercent = [&](const char* key, int fallback, int low, int high) {
@@ -16499,6 +16626,7 @@ void LoadMinimapConfigBody() {
     hdworld::g_on = GetPrivateProfileIntA("MinimapV2", "HdMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     hdworld::g_ownMapShroud = std::max(0, std::min(100, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "MapShroud", 100, cfg.c_str())) / 5 * 5));
     hdworld::g_islandBorders = GetPrivateProfileIntA("MinimapV2", "ShroudIslandBorders", 1, cfg.c_str()) != 0 ? 1 : 0;
+    hdworld::g_dayNight = GetPrivateProfileIntA("MinimapV2", "DayNightMap", 0, cfg.c_str()) != 0 ? 1 : 0;
     g_regionNames = GetPrivateProfileIntA("MinimapV2", "RegionNames", 1, cfg.c_str()) != 0;
     g_hoverPanels = GetPrivateProfileIntA("MinimapV2", "HoverPanels", 0, cfg.c_str()) != 0;
     {
@@ -16794,6 +16922,8 @@ void SaveMinimapConfig() {
         async_io::IniWrite("MinimapV2", "MapShroud", share, cfg.c_str());
     }
     async_io::IniWrite("MinimapV2", "ShroudIslandBorders", hdworld::g_islandBorders.load() ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "DayNightMap", hdworld::g_dayNight.load() ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "MapTips", g_mapTips ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -24731,6 +24861,79 @@ void SyncWorldMapMode() {
     if (SwitchWorldMap(want) && g_log) g_log("Vanilla World Map: the World Map is %s", want ? "the mod's" : "the game's");
 }
 
+// The rest of the Settings card for a filter preset (PresetSettings::more), by [MinimapV2] key, set the way the card's
+// own rows and Kiln's page set them. Not in it: the minimap's place, size and zoom (moved by keys and the mouse all the
+// time: a preset would never stay lit), and what is no setting (open sections, the Map Key's order).
+struct PresetMoreItem {
+    const char* key;
+    int low, high;
+    std::function<int()> get;
+    std::function<void(int)> set;
+};
+const std::vector<PresetMoreItem>& PresetMoreItems() {
+    static const std::vector<PresetMoreItem> items = [] {
+        std::vector<PresetMoreItem> v;
+        auto flag = [&](const char* key, bool& b) { v.push_back({key, 0, 1, [&b] { return b ? 1 : 0; }, [&b](int x) { b = x != 0; }}); };
+        auto pct = [&](const char* key, int& n, int low, int high) { v.push_back({key, low, high, [&n] { return n; }, [&n](int x) { n = x; }}); };
+        // World Map
+        v.push_back({"PlayerColor", 0, 16, [] { return minimap_players::playerColor; }, [](int x) { minimap_players::playerColor = x; }});
+        flag("ChestsOffWorldMap", g_chestsOffWorldMap);
+        flag("ChestsOffDungeonMap", g_chestsOffDungeonMap);
+        pct("FogRevealPct", g_fogRevealPct, 50, 500);
+        flag("WorldScaleBar", g_worldScaleBar);
+        flag("MapTips", g_mapTips);
+        flag("StackedPinsList", g_spreadPins);
+        flag("HoverPanels", g_hoverPanels);
+        flag("LevelNumbers", g_levelNumbers);
+        flag("DottedBorders", g_dottedBorders);
+        v.push_back({"HdMap", 0, 1, [] { return hdworld::g_on.load() ? 1 : 0; }, [](int x) { if (hdworld::Load()) hdworld::g_on = x; }});
+        v.push_back({"MapShroud", 0, 100, [] { return hdworld::MapShroudShown(); }, [](int x) { hdworld::SetMapShroud(x / 5 * 5); }});
+        v.push_back({"ShroudIslandBorders", 0, 1, [] { return hdworld::g_islandBorders.load() ? 1 : 0; }, [](int x) { hdworld::g_islandBorders = x; }});
+        v.push_back({"DayNightMap", 0, 1, [] { return hdworld::g_dayNight.load() ? 1 : 0; }, [](int x) { hdworld::g_dayNight = x; }});
+        pct("PlayerNameSize", g_playerNamePct, 0, 150);
+        // Minimap
+        v.push_back({"ShowMinimap", 0, 1, [] { return g_minimapVisible ? 1 : 0; }, [](int x) { if (x || !g_vanillaWorldMap) g_minimapVisible = x != 0; }});
+        flag("InfoBar", g_minimapInfoBar);
+        flag("ShowTerrain", g_minimapShowTerrain);
+        flag("ThinBorder", g_minimapThinBorder);
+        flag("ShowPosition", g_minimapShowPosition);
+        flag("ArrowCamera", g_minimapArrowCamera);
+        flag("ClockWeather", g_minimapClockWeatherMode);
+        v.push_back({"HeadingUp", 0, 2, [] { return g_minimapRotMode; }, [](int x) { g_minimapRotMode = x, g_minimapHeadingUp = x != 0; }});
+        pct("MinimapOpacity", g_minimapOpacityPct, 20, 100);
+        flag("MiniScaleBar", g_miniScaleBar);
+        flag("ShowDistances", g_minimapDistances);
+        pct("DistanceSize", g_distanceSizePct, 50, 150);
+        pct("DistanceTextOpacity", g_distanceTextPct, 0, 100);
+        pct("DistanceBackgroundOpacity", g_distanceBackgroundPct, 0, 100);
+        // Look
+        v.push_back({"ClockFormat", -1, 1, [] { return g_clockFormat; }, [](int x) { g_clockFormat = x, umm_lang::SetClockFormat(x); }});
+        flag("MapDesk", g_mapDesk);
+        v.push_back({"VanillaWorldMap", 0, 1, [] { return g_vanillaWorldMap ? 1 : 0; }, [](int x) { SetVanillaWorldMap(x != 0); }});
+        flag("VanillaMinimap", g_vanillaMinimap);
+        v.push_back({"DungeonMaps", 0, 1, [] { return g_dungeonMaps ? 1 : 0; }, [](int x) { SetDungeonMaps(x != 0); }});
+        flag("SharedPins", shared_pins::g_enabled);
+        // Filters
+        flag("NearbyCreatures", g_nearCreatures);
+        flag("NearbyCreaturesHideMap", g_nearCreaturesHideMap);
+        flag("FindExactMatch", g_findExactMatch);
+        return v;
+    }();
+    return items;
+}
+void PresetMoreGet(std::map<std::string, int>& out) {
+    out.clear();
+    for (const PresetMoreItem& item : PresetMoreItems()) out[item.key] = item.get();
+}
+void PresetMoreSet(const std::map<std::string, int>& in) {
+    for (const PresetMoreItem& item : PresetMoreItems()) {
+        const auto it = in.find(item.key);
+        if (it == in.end()) continue;
+        const int want = std::max(item.low, std::min(item.high, it->second));
+        if (want != item.get()) item.set(want);
+    }
+}
+
 #include "kiln_controls.inl"
 
 void PollModOffKey() {
@@ -26255,6 +26458,7 @@ void LogPlateNear(uint8_t* entry, const float* rect4) {
 
 #ifdef UMM_DEV_BRIDGE
 // (the HD world map capture's dev ops, out of the long chain below: the compiler's nesting limit)
+uint8_t* g_devOpClient = nullptr; // the client of the op being handled (GetUiClient is null on the bridge's call)
 bool CaptureOp(const char* value) {
     // Exercise the native menu without moving the cursor or sending a command.
     if (g_liveWorldMap && std::strncmp(value,"spotmenu ",9)==0) {
@@ -26279,8 +26483,15 @@ bool CaptureOp(const char* value) {
     else if (std::strncmp(value, "photo ", 6) == 0) live_view::g_photo = std::atoi(value + 6) != 0; // dev: "photo 1": the view stays on behind the open map
     else if (std::strncmp(value, "basephoto auto ", 15) == 0) base_photo::g_auto = std::atoi(value + 15); // dev: base photos on their own (base_photo.inl)
     else if (std::strncmp(value, "basephoto testclose ", 20) == 0) base_photo::g_testClose = std::atoi(value + 20);
+    else if (std::strncmp(value, "preset save ", 12) == 0) StoreFilterPreset(g_devOpClient, std::atoi(value + 12) - 1); // dev: as Ctrl + click on slot 1..5 // dev: as Ctrl + click on slot 1..5
+    else if (std::strncmp(value, "preset apply ", 13) == 0) ApplyFilterPreset(g_devOpClient, nullptr, std::atoi(value + 13) - 1); // dev: as a click on slot 1..5
+    else if (std::strncmp(value, "preset set ", 11) == 0) { // dev: one setting as the card would set it, "preset set MapTips:0"
+        if (const char* colon = std::strchr(value + 11, ':')) PresetMoreSet({{std::string(value + 11, colon), std::atoi(colon + 1)}}), SaveMinimapConfig();
+    }
+    else if (std::strncmp(value, "basephoto night ", 16) == 0) base_photo::g_night = std::atoi(value + 16); // dev: the midnight photo after the noon one
     else if (std::strncmp(value, "basephoto noon ", 15) == 0) base_photo::g_noon = std::atoi(value + 15); // dev: noon on this client for the shot
     else if (std::strncmp(value, "basephoto sweep ", 16) == 0) base_photo::g_sweep = std::atoi(value + 16); // dev: photos of removed bases taken off
+    else if (std::strncmp(value, "hdnight ", 8) == 0) hdworld::g_nightForce = std::atoi(value + 8); // dev: -1 by the clock and setting, 0 day, 1 night
     else if (std::strncmp(value, "basephoto rim ", 14) == 0) hdworld::g_islandBorders = std::atoi(value + 14) != 0; // dev: Shroud Island Borders (not saved)
     else if (std::strcmp(value, "basephoto ask") == 0) g_basePhotoAsk = 1; // dev: as the Settings row's [Update] button
     else if (std::strcmp(value, "basephoto row") == 0) { // dev: Settings with the World Map section open (the row is in it)
@@ -26972,7 +27183,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             live_view::g_barKept = -1;
             live_view::BarFix(std::atoi(value + 7));
         } else if (std::strncmp(value, "tilt ", 5) == 0) live_view::g_tilt = std::max(0.35f, std::min(live_view::g_clean ? 1.5699f : 1.553f, static_cast<float>(std::atof(value + 5)) * 0.0174533f)); // degrees down
-        else if (CaptureOp(value)) {}
+        else if (g_devOpClient = client, CaptureOp(value)) {}
         else if (std::strncmp(value, "yaw ", 4) == 0) live_view::g_yaw = static_cast<float>(std::atof(value + 4)) * 0.0174533f;
         else if (std::strncmp(value, "north ", 6) == 0) live_view::g_northUp = std::atoi(value + 6) != 0;
         else if (std::strncmp(value, "plansign ", 9) == 0) live_view::g_planTurnSign = std::atof(value + 9) < 0.0 ? -1.0f : 1.0f;
@@ -27436,7 +27647,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
 // 2026-12-18). Only values the other file really holds are taken; everything else of this file stays.
 void ImportSharedSettings(LogFn log) {
     static constexpr const char* kShared[] = {
-        "HdMap", "MapShroud", "ShroudIslandBorders", "ShowMinimap", "MinimapOpacity", "CustomPos", "PosX", "PosY", "Size", "ZoomIdx",
+        "HdMap", "MapShroud", "ShroudIslandBorders", "DayNightMap", "MapTips", "ShowMinimap", "MinimapOpacity", "CustomPos", "PosX", "PosY", "Size", "ZoomIdx",
         "ShowTerrain", "ThinBorder", "HeadingUp", "ArrowCamera", "InfoBar", "ShowPosition", "MiniScaleBar", "ShowDistances",
         "PlayerNameSize", "DistanceSize", "DistanceTextOpacity", "DistanceBackgroundOpacity", "ClockWeather", "ClockFormat"};
     static constexpr const char* kSharedKeys[] = {"MinimapMouse", "MinimapZoomIn", "MinimapZoomOut"};

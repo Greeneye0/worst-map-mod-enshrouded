@@ -61,6 +61,9 @@ public sealed class WorldOptions
     public bool RegionNames { get; set; } = true;
     [Comment("Show a distance scale above the world map controls. It adjusts as you zoom.")]
     public bool ShowScaleBar { get; set; }
+    [Comment("Show the key hints along the bottom of the world map, the game's and the mod's. Turn it off for a clear view of the map. Every key and button keeps working while the hints are hidden. On by default.")]
+    [PreviewImage("previews/map-tips.png")]
+    public bool MapTips { get; set; } = true;
     [Comment("Lay the world map on a cartographer's desk. The mod turns this on at first with the game's Ultra graphics preset. Turn it off for a plain background.")]
     [PreviewImage("previews/map-desk.png")] public bool MapDesk { get; set; }
     [Comment("Use the game's own world map without the mod's pins and filters. The minimap stays on. If the game is busy, the switch returns to its old position. Try again in a moment.")]
@@ -93,6 +96,9 @@ public sealed class HDOptions
     [Range(0,100,5,Unit="%")] public int MapShroud { get; set; } = 100;
     [Comment("Draw the pale border around ground that stands out of the Shroud on the HD map.")]
     public bool ShroudIslandBorders { get; set; } = true;
+    [Comment("Switch the HD map to its night pictures from the game's nightfall until dawn, and back to the day pictures in the morning. The minimap follows. With it on, a base photo is taken twice in one go, at noon and at midnight, so your bases show their own lights at night; a base that has only a day photo is darkened to match. Off by default: the map stays on the day pictures. Needs HD Map on and HD Map and Minimap 1.3.0 or newer, which includes the night pictures.")]
+    [PreviewImage("previews/day-night-map.png")]
+    public bool DayNightMap { get; set; }
 }
 
 public sealed class LevelOptions
@@ -335,8 +341,9 @@ public sealed class MapControls : Mod
         Toggle(s=>s.SearchAndFilters.ExactMatch, (s,v)=>s.SearchAndFilters.ExactMatch=v),
         // From here on: only when the map says it publishes that many (word 32 of the block).
         Toggle(s=>s.WorldMap.HDMap.ShroudIslandBorders, (s,v)=>s.WorldMap.HDMap.ShroudIslandBorders=v),
-        new(s=>0, (s,v)=>{}), // Reserved for the night map.
-        new(s=>s.PlayerNameSize/10, (s,v)=>s.PlayerNameSize=v*10)
+        Toggle(s=>s.WorldMap.HDMap.DayNightMap, (s,v)=>s.WorldMap.HDMap.DayNightMap=v),
+        new(s=>s.PlayerNameSize/10, (s,v)=>s.PlayerNameSize=v*10),
+        Toggle(s=>s.WorldMap.MapTips, (s,v)=>s.WorldMap.MapTips=v)
     };
     // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is

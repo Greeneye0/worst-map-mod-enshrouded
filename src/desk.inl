@@ -419,6 +419,19 @@ void MeshTest(void* widget, const float* screen) {
 bool g_bareOff = false; // the bare pass faulted: off until the map opens again (SafeDeskDraw)
 int g_bareFaults = 0;    // faults this session: after kBareFaultsMax it stays off (IsaacOscar, 2026-12-13: one fault left the HD map off until a restart)
 constexpr int kBareFaultsMax = 3;
+// Only faults in a row keep it off, and never for good: a fault a minute or more after the last one starts the count
+// again, and a layer left off is tried again a minute later (IsaacOscar, 2026-12-19: three faults over a session, one
+// at each change of world, and the HD map stayed off until a restart).
+uint64_t g_bareFaultTick = 0;
+constexpr uint64_t kBareFaultGapMs = 60000;
+void NoteBareFault() {
+    const uint64_t now = GetTickCount64();
+    if (now - g_bareFaultTick >= kBareFaultGapMs) g_bareFaults = 0;
+    ++g_bareFaults;
+    g_bareFaultTick = now;
+    g_bareOff = true;
+}
+bool BareRetryDue() { return g_bareOff && (g_bareFaults < kBareFaultsMax || GetTickCount64() - g_bareFaultTick >= kBareFaultGapMs); }
 void DrawBareLayer(const float* screen) {
     if (g_bareOff || (!g_worldMapModded && !kHdOnly) || halls::MapActive() || screen[2] < 100.0f) return;
     static const UiText kName = MakeUiText("mapDesk");

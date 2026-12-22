@@ -51,6 +51,23 @@ uint64_t g_dataKey = 0;
 bool g_tried = false, g_ready = false;
 std::atomic<int> g_on{0}, g_flameForce{-1}, g_subLayer{0x81};
 int g_flameSeen = -1;
+// "Day and Night Map" (the user, 2026-12-18; off by default): a second pack of the same shape, hdworld_night.pak, shot at
+// midnight. With the setting on it is drawn from the game's nightfall until dawn (the Daytime resource's own day start
+// and end), the day pack otherwise. A night tile is told apart by kNight in its strength byte, so the change of pictures
+// goes the way of a new Flame level: the old picture stays until the new one is ready.
+constexpr int kNight = 0x40;
+std::atomic<int> g_dayNight{0}, g_nightForce{-1}; // (g_nightForce: dev, 0 day / 1 night whatever the clock says)
+LodInfo g_lodNight[kMaxLods];
+std::wstring g_pakPathNight;
+bool g_nightReady = false;
+std::atomic<ULONGLONG> g_clockBorrowedUntil{0}; // base_photo.inl: the clock is not the game's own until this tick
+// Noon colours to midnight's, as the two packs differ over open ground (evidence/hd-world-map, block 2,1): for what has
+// no midnight picture of its own (base photos, a tile the night pack lacks) and for the Shroud's cloud.
+constexpr float kNightR = 0.27f, kNightG = 0.26f, kNightB = 0.48f;
+inline uint32_t NightPixel(uint32_t px) {
+    return (px & 0xff000000u) | (static_cast<uint32_t>(((px >> 16) & 0xff) * kNightB) << 16) | (static_cast<uint32_t>(((px >> 8) & 0xff) * kNightG) << 8) |
+           static_cast<uint32_t>((px & 0xff) * kNightR);
+}
 
 std::mutex g_lock;
 std::unordered_map<uint64_t, std::shared_ptr<Tile>> g_tiles;
@@ -191,6 +208,33 @@ bool Load() {
     g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0004ull;
     g_ready = true;
     if (g_log) g_log("HD world: source %ls",g_pakPath.c_str());
+    // the night pack, if it is there: the same detail levels and sizes, or it is left out
+    g_nightReady = false;
+    g_pakPathNight = PicturePath("hdworld_night.pak",L"hdworld_night.pak");
+    if (HANDLE nf = CreateFileW(g_pakPathNight.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); nf != INVALID_HANDLE_VALUE) {
+        uint32_t nh[2]{};
+        bool nok = ReadFile(nf, nh, 8, &got, nullptr) && got == 8 && std::memcmp(nh, "HDW2", 4) == 0 && static_cast<int>(nh[1]) == g_lods;
+        uint64_t nightTiles = 0;
+        for (int k = 0; k < g_lods && nok; ++k) {
+            uint32_t v[2]{};
+            nok = ReadFile(nf, v, 8, &got, nullptr) && got == 8 && v[0] == g_lod[k].n && v[1] == g_lod[k].across;
+            g_lodNight[k].n = v[0], g_lodNight[k].across = v[1];
+        }
+        for (int k = 0; k < g_lods && nok; ++k) {
+            LodInfo& l = g_lodNight[k];
+            l.table.resize(g_lod[k].table.size());
+            const DWORD bytes = static_cast<DWORD>(l.table.size() * 4);
+            nok = ReadFile(nf, l.table.data(), bytes, &got, nullptr) && got == bytes;
+            for (size_t i = 1; i < l.table.size(); i += 2) nightTiles += l.table[i] != 0;
+        }
+        LARGE_INTEGER nsize{};
+        GetFileSizeEx(nf, &nsize);
+        CloseHandle(nf);
+        g_nightReady = nok && nightTiles > 0;
+        if (g_nightReady) g_dataKey ^= static_cast<uint64_t>(nsize.QuadPart) * 0xc2b2ae3d27d4eb4full;
+        if (g_log) g_log(g_nightReady ? "HD world: night pictures %ls, %llu pictures, %.1f MiB" : "HD world: night pictures %ls unreadable or of another shape (%llu, %.1f MiB); left out",
+                         g_pakPathNight.c_str(), static_cast<unsigned long long>(nightTiles), nsize.QuadPart / 1048576.0);
+    }
     if (g_log) g_log("HD world: %d detail levels, %llu pictures, %.1f MiB; zones %.1f MiB", g_lods, static_cast<unsigned long long>(tiles),
                      size.QuadPart / 1048576.0, g_runs.size() / 1048576.0);
     return true;
@@ -303,6 +347,28 @@ int FlameLevel() {
     if (!client || d < 0 || !ReadU16(client + d, &level) || level > 64) return 1;
     return level;
 }
+// The night pictures are due: the setting on, the pack there, and the game's clock between nightfall and dawn
+bool NightPackReady() { return g_nightReady; }
+bool NightNow() {
+    if (!g_nightReady) return false;
+    const int forced = g_nightForce.load();
+    if (forced >= 0) return forced != 0;
+    if (!g_dayNight.load()) return false;
+    // (a base photo has this client's clock at noon or midnight for a few seconds: the map keeps the pictures it had)
+    static std::atomic<int> s_last{0};
+    if (GetTickCount64() < g_clockBorrowedUntil.load()) return s_last.load() != 0;
+    uint8_t* client = GetUiClient();
+    uint8_t* daytime = client && M.time ? *reinterpret_cast<uint8_t**>(client + M.daytime) : nullptr;
+    if (!daytime) return false;
+    constexpr int64_t kDay = 86400000000000LL;
+    int64_t now = *reinterpret_cast<int64_t*>(daytime + 0x48), dawn = *reinterpret_cast<int64_t*>(daytime + 0x28), dusk = *reinterpret_cast<int64_t*>(daytime + 0x30);
+    if (now < 0 || now > kDay * 2) return false;
+    now %= kDay;
+    if (dawn <= 0 || dawn >= kDay) dawn = 6LL * 3600 * 1000000000LL;
+    if (dusk <= dawn || dusk >= kDay) dusk = 22LL * 3600 * 1000000000LL;
+    s_last = now >= dusk || now < dawn;
+    return s_last.load() != 0;
+}
 
 // One row of the zone levels, columns [xa, xb), into out[0 ..)
 // The zones grown by kGrowMetres (a 2 m grid, kGrid across): the game's Shroud reaches past the edges of its FogZone map
@@ -410,8 +476,10 @@ inline float LumAt(float u, float v) {
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
 void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength) {
-    const bool rimOn = !(strength & kNoRim);
-    strength &= ~kNoRim;
+    const bool rimOn = !(strength & kNoRim), night = (strength & kNight) != 0;
+    strength &= ~(kNoRim | kNight);
+    // (at night the cloud and the rim are as dark as the ground they lie on)
+    const float lr = night ? kNightR * 1.5f : 1.0f, lg = night ? kNightG * 1.5f : 1.0f, lb = night ? kNightB : 1.0f;
     if (flame == kNoShroud || strength <= 0) return; // "Shroud on the Map" at 0
     const float share = std::min(strength, kFullShroud) / static_cast<float>(kFullShroud);
     const float ppm = static_cast<float>(g_lod[k].n) / kWorld, tileMetres = kTilePx / ppm;
@@ -508,12 +576,12 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             const float cr = (c1[0] + c2[0]) * lift, cg = (c1[1] + c2[1]) * lift, cb = (c1[2] + c2[2]) * lift;
             // deadly: the same cloud, its hue turned to a dusky rose
             const float d = m > 0 ? dead / m : 0.0f;
-            const float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d), sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d),
-                        sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d);
+            const float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d) * lr, sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d) * lg,
+                        sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d) * lb;
             const float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
             r += (sr - r) * a, g += (sg - g) * a, b += (sb - b) * a;
             const float edge = 0.48f * rim;
-            r += (255.f-r)*edge, g += (225.f-g)*edge, b += (157.f-b)*edge;
+            r += (255.f*lr-r)*edge, g += (225.f*lg-g)*edge, b += (157.f*lb-b)*edge;
             px = (alpha << 24) | (static_cast<uint32_t>(std::clamp(b, 0.0f, 255.0f)) << 16) | (static_cast<uint32_t>(std::clamp(g, 0.0f, 255.0f)) << 8) |
                  static_cast<uint32_t>(std::clamp(r, 0.0f, 255.0f));
         }
@@ -555,6 +623,7 @@ void Worker() {
     HANDLE f = INVALID_HANDLE_VALUE;
     if (lease && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         f = CreateFileW(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+    HANDLE fNight = INVALID_HANDLE_VALUE; // opened with the first night tile
     std::vector<uint8_t> blob;
     for (;;) {
         uint64_t job = 0;
@@ -574,19 +643,72 @@ void Worker() {
         }
         const int strength = static_cast<int>((job >> 56) & 0xff), flame = static_cast<int>((job >> 48) & 0xff), k = static_cast<int>((job >> 40) & 0xff), ty = static_cast<int>((job >> 20) & 0xfffff),
                   tx = static_cast<int>(job & 0xfffff);
-        const LodInfo& l = g_lod[k];
-        const uint32_t offset = l.table[(static_cast<size_t>(ty) * l.across + tx) * 2], size = l.table[(static_cast<size_t>(ty) * l.across + tx) * 2 + 1];
+        const bool night = (strength & kNight) != 0;
+        const size_t slot = (static_cast<size_t>(ty) * g_lod[k].across + tx) * 2;
+        // A night tile comes from the night pack; where that has none (or cannot be read), the day picture darkened
+        bool fromNight = night && g_nightReady && g_lodNight[k].table[slot + 1] != 0;
+        if (fromNight && fNight == INVALID_HANDLE_VALUE)
+            fNight = CreateFileW(g_pakPathNight.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+        if (fNight == INVALID_HANDLE_VALUE) fromNight = false;
         auto t = std::make_shared<Tile>();
-        bool ok = size > 0 && size < (8u << 20);
-        if (ok) {
-            blob.resize(size);
-            OVERLAPPED at{};
-            at.Offset = offset;
-            DWORD got = 0;
-            ok = ReadFile(f, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, t->rgba);
+        bool ok = false;
+        // The night pack has no pictures at the finest level (they would put the download past what Kiln's Add Mod takes,
+        // 512 MiB a zip): such a tile is its quarter of the night picture one level up, enlarged.
+        if (night && g_nightReady && !fromNight && k + 1 < g_lods) {
+            const LodInfo& up = g_lodNight[k + 1];
+            const size_t upSlot = (static_cast<size_t>(ty >> 1) * up.across + (tx >> 1)) * 2;
+            const uint32_t size = upSlot + 1 < up.table.size() ? up.table[upSlot + 1] : 0;
+            if (size > 0 && size < (8u << 20) && fNight == INVALID_HANDLE_VALUE)
+                fNight = CreateFileW(g_pakPathNight.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+            if (size > 0 && size < (8u << 20) && fNight != INVALID_HANDLE_VALUE) {
+                blob.resize(size);
+                OVERLAPPED at{};
+                at.Offset = up.table[upSlot];
+                DWORD got = 0;
+                std::vector<uint32_t> big;
+                if (ReadFile(fNight, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, big)) {
+                    // (tile rows run north first, ty counts from the south)
+                    const int half = kTilePx / 2, c0 = (tx & 1) * half, r0 = (1 - (ty & 1)) * half;
+                    t->rgba.resize(static_cast<size_t>(kTilePx) * kTilePx);
+                    for (int y = 0; y < kTilePx; ++y) {
+                        const float fy = std::clamp((y + 0.5f) * 0.5f - 0.5f, 0.0f, half - 1.0f);
+                        const int y0 = static_cast<int>(fy), y1 = std::min(y0 + 1, half - 1);
+                        const int wy = static_cast<int>((fy - y0) * 256.0f);
+                        for (int x = 0; x < kTilePx; ++x) {
+                            const float fx = std::clamp((x + 0.5f) * 0.5f - 0.5f, 0.0f, half - 1.0f);
+                            const int x0 = static_cast<int>(fx), x1 = std::min(x0 + 1, half - 1);
+                            const int wx = static_cast<int>((fx - x0) * 256.0f);
+                            const uint32_t p00 = big[(r0 + y0) * kTilePx + c0 + x0], p01 = big[(r0 + y0) * kTilePx + c0 + x1],
+                                           p10 = big[(r0 + y1) * kTilePx + c0 + x0], p11 = big[(r0 + y1) * kTilePx + c0 + x1];
+                            uint32_t px = 0;
+                            for (int sh = 0; sh < 32; sh += 8) {
+                                const int top = static_cast<int>((p00 >> sh) & 0xff) * (256 - wx) + static_cast<int>((p01 >> sh) & 0xff) * wx;
+                                const int bottom = static_cast<int>((p10 >> sh) & 0xff) * (256 - wx) + static_cast<int>((p11 >> sh) & 0xff) * wx;
+                                px |= static_cast<uint32_t>((top * (256 - wy) + bottom * wy) >> 16) << sh;
+                            }
+                            t->rgba[static_cast<size_t>(y) * kTilePx + x] = px;
+                        }
+                    }
+                    ok = true;
+                }
+            }
+        }
+        for (int attempt = fromNight ? 0 : 1; attempt < 2 && !ok; ++attempt) {
+            const LodInfo& l = attempt == 0 ? g_lodNight[k] : g_lod[k];
+            const uint32_t offset = l.table[slot], size = l.table[slot + 1];
+            ok = size > 0 && size < (8u << 20);
+            if (ok) {
+                blob.resize(size);
+                OVERLAPPED at{};
+                at.Offset = offset;
+                DWORD got = 0;
+                ok = ReadFile(attempt == 0 ? fNight : f, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, t->rgba);
+            }
+            if (ok && night && attempt == 1)
+                for (uint32_t& px : t->rgba) px = NightPixel(px);
         }
         if (ok) {
-            hdpatch::Paint(t->rgba, k, tx, ty); // (newer photos of the player's bases)
+            hdpatch::Paint(t->rgba, k, tx, ty, night); // (newer photos of the player's bases; taken at noon, darkened at night)
             PaintShroud(t->rgba, k, tx, ty, flame, strength);
             // (the UI blends images as premultiplied colour: the partly covered tiles at the photos' edge)
             uint64_t h = 0xcbf29ce484222325ull ^ job ^ g_dataKey;
@@ -616,6 +738,7 @@ void Worker() {
         g_tiles[job] = std::move(t);
     }
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (fNight != INVALID_HANDLE_VALUE) CloseHandle(fNight);
     if (factory) factory->Release();
     if (SUCCEEDED(init)) CoUninitialize();
 }
@@ -758,7 +881,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
             (1+(right-left)/(tm*zoom))*(1+(bottom-top)/(tm*zoom)) <= kMaxOnScreen)) break;
         tm = range(++k, tx0, tx1, ty0, ty1);
     }
-    const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim);
+    const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim) | (NightNow() ? kNight : 0);
     if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m (%.3f on screen)", flame, k, zoom, screenZoom);
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
@@ -866,10 +989,30 @@ void NotePinView(uint8_t* mapState) {
 }
 
 // On the World Map
+// Whether size bytes at p can be read (committed, not guarded): asked once a frame before the HD draw reads the game's
+// map view. A fault there, in ordinary play in one world, switched the map layer off (IsaacOscar, 2026-12-19:
+// "exception 0xc0000005 at unlock-map-markers.dll+0xc983b" on 1.4.4, the read of the view's pan); what left the pointer
+// bad is not known, so the frame is skipped instead.
+bool ReadableSpan(const void* p, size_t size) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!p || VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mbi.Protect & 0xff)) return false;
+    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return reinterpret_cast<uintptr_t>(p) + size <= end;
+}
 void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     if (!g_on.load() || !widgetRaw || !mapState) return;
+    static int skipped = 0;
+    if (!ReadableSpan(mapState, 16)) {
+        if (++skipped <= 3 && g_log) g_log("HD world: the map state at %p can't be read; frame skipped", mapState);
+        return;
+    }
     uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
     if (!mapView) return;
+    if (!ReadableSpan(mapView, 0x1d8)) {
+        if (++skipped <= 3 && g_log) g_log("HD world: the map view at %p (state %p) can't be read; frame skipped", mapView, mapState);
+        return;
+    }
     ViewNow v = ReadView(mapView);
     if (g_pinViewFresh && g_pinViewOf == mapView) {
         static int differed = 0, frames = 0;

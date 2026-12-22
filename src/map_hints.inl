@@ -239,9 +239,20 @@ bool WorldMapTabShowing() {
 void MapHintsHook(MapHintSpan* span, void* options) {
     greeneye::Lease lease;
     auto* client = lease && (g_worldMapModded || kHdOnly) ? GetUiClient() : nullptr;
+    // Map Tips off: the World Map's bar with no entries (the desk still gets its draw). Only the hints go: the keys
+    // themselves are the game's and the mod's own input, not the bar's.
+    if (!g_mapTips && client && MapScreen(client[0x1cd8]) && WorldMapTabShowing() && span) {
+        if (g_deskMapState && GetTickCount64() - g_deskMapStateTick < 250) {
+            SafeDeskDraw(g_deskMapState);
+            g_deskHintsTick = GetTickCount64();
+        }
+        MapHintSpan none{span->data, 0};
+        g_originalMapHints(&none, options);
+        return;
+    }
     if (client && MapScreen(client[0x1cd8]) && WorldMapTabShowing() && !g_findDialogOpen && span && span->data && span->count &&
         span->count <= 16 && g_originalMapHint) {
-        if (g_deskMapState) { // the map desk first (desk.inl), so the hints' key caps draw over it
+        if (g_deskMapState && GetTickCount64() - g_deskMapStateTick < 250) { // the map desk first (desk.inl), so the hints' key caps draw over it
             SafeDeskDraw(g_deskMapState);
             g_deskHintsTick = GetTickCount64();
         }

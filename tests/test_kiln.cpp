@@ -16,7 +16,7 @@ bool g_minimapVisible=true, g_minimapInfoBar=true, g_minimapShowTerrain=true,g_m
      g_chestsOffWorldMap,g_chestsOffDungeonMap,g_modOff,g_vanillaWorldMap,g_dungeonMaps,
      g_minimapHeadingUp,g_minimapConfigLoaded=true;
 namespace minimap_players {int playerColor=0;}
-bool g_minimapDistances=false, g_worldScaleBar=false, g_miniScaleBar=false;
+bool g_minimapDistances=false, g_worldScaleBar=false, g_miniScaleBar=false, g_mapTips=true;
 int g_playerNamePct=100,g_distanceSizePct=80,g_distanceTextPct=100,g_distanceBackgroundPct=40;
 int g_levelTintPct=50,g_minimapOpacityPct=100,g_minimapRotMode=0,saves=0;
 void SetModOff(bool v){g_modOff=v;}
@@ -25,7 +25,7 @@ void SaveMinimapConfig(){++saves;}
 void (*g_log)(const char*,...)=nullptr;
 namespace hdworld {
     bool available=false, g_hasKilnHD=false;
-    std::atomic<int> g_on{0}, g_islandBorders{1};
+    std::atomic<int> g_on{0}, g_islandBorders{1}, g_dayNight{0};
     int shroud=90;
     bool Load(){return available;}
     int MapShroudShown(){return shroud;}
@@ -177,18 +177,32 @@ int main(){
     static_assert(std::size(defaults2)==13);
     assert(extra[0]==141 && !memcmp(extra+1,defaults2,sizeof defaults2));
     // Shroud Island Borders: the 14th, counted in word 32 for the companion
-    assert(extra[32]==16 && extra[16]==10 && extra[14]==1 && extra[15]==0);
+    assert(extra[32]==17 && extra[16]==10 && extra[14]==1 && extra[15]==0 && extra[17]==1);
     extra[33+13]=1; saves=0;
     ExtraSettings(extra);
     assert(!extra[33+13] && extra[14]==0 && !hdworld::g_islandBorders && saves==1);
     extra[33+13]=2;
     ExtraSettings(extra);
     assert(extra[14]==1 && hdworld::g_islandBorders);
+    // Day and Night Map: the 15th, off by default
+    extra[33+14]=2; saves=0;
+    ExtraSettings(extra);
+    assert(!extra[33+14] && extra[15]==1 && hdworld::g_dayNight && saves==1);
+    extra[33+14]=1;
+    ExtraSettings(extra);
+    assert(extra[15]==0 && !hdworld::g_dayNight);
     for (int step : {0, 6, 15, 10}) {
         extra[48]=step+1; saves=0;
         ExtraSettings(extra);
         assert(!extra[48] && extra[16]==step && g_playerNamePct==10*step && saves==1);
     }
+    // Map Tips: the 17th, on by default
+    extra[49]=1; saves=0;
+    ExtraSettings(extra);
+    assert(!extra[49] && extra[17]==0 && !g_mapTips && saves==1);
+    extra[49]=2;
+    ExtraSettings(extra);
+    assert(extra[17]==1 && g_mapTips);
     const LONG highs[]={2,10,2,6,2,1,1,1,1,1,1,1,1};
     saves=0;
     for(int i=0;i<13;++i) extra[33+i]=highs[i]+1;
