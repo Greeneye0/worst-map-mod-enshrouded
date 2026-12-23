@@ -1020,31 +1020,35 @@ void NotePinView(uint8_t* mapState) {
 }
 
 // On the World Map
-// Whether size bytes at p can be read (committed, not guarded): asked once a frame before the HD draw reads the game's
-// map view. A fault there, in ordinary play in one world, switched the map layer off (IsaacOscar, 2026-12-19:
+// Copies size bytes from p, or false when they can't be read: asked once a frame before the HD draw uses the game's map
+// view. A fault there, in ordinary play in one world, switched the map layer off (IsaacOscar, 2026-12-19:
 // "exception 0xc0000005 at unlock-map-markers.dll+0xc983b" on 1.4.4, the read of the view's pan); what left the pointer
-// bad is not known, so the frame is skipped instead.
-bool ReadableSpan(const void* p, size_t size) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!p || VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT ||
-        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mbi.Protect & 0xff)) return false;
-    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-    return reinterpret_cast<uintptr_t>(p) + size <= end;
+// bad is not known, so the frame is skipped instead. Never VirtualQuery in a frame: it walks every page of the block the
+// address is in, 7 ms for each GB, and 1.3.0 / 1.4.5 asked it twice a frame (aerospace, 2026-12-22: the open map slow).
+bool CopyReadable(void* out, const void* p, size_t size) {
+    if (!p) return false;
+    __try {
+        std::memcpy(out, p, size);
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION || GetExceptionCode() == EXCEPTION_GUARD_PAGE ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
 }
 void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     if (!g_on.load() || !widgetRaw || !mapState) return;
     static int skipped = 0;
-    if (!ReadableSpan(mapState, 16)) {
+    uint8_t state[16], view[0x1d8]; // copies: the game's own may go between the check and the read
+    if (!CopyReadable(state, mapState, sizeof(state))) {
         if (++skipped <= 3 && g_log) g_log("HD world: the map state at %p can't be read; frame skipped", mapState);
         return;
     }
-    uint8_t* mapView = *reinterpret_cast<uint8_t**>(mapState + 8);
+    uint8_t* mapView = *reinterpret_cast<uint8_t**>(state + 8);
     if (!mapView) return;
-    if (!ReadableSpan(mapView, 0x1d8)) {
+    if (!CopyReadable(view, mapView, sizeof(view))) {
         if (++skipped <= 3 && g_log) g_log("HD world: the map view at %p (state %p) can't be read; frame skipped", mapView, mapState);
         return;
     }
-    ViewNow v = ReadView(mapView);
+    ViewNow v = ReadView(view);
     if (g_pinViewFresh && g_pinViewOf == mapView) {
         static int differed = 0, frames = 0;
         if (v.zoom != g_pinView.zoom || v.originX != g_pinView.originX || v.originY != g_pinView.originY) ++differed;
@@ -1053,7 +1057,7 @@ void DrawOnMap(void* widgetRaw, const float* rootRect, uint8_t* mapState) {
     }
     g_pinViewFresh = false;
     const float zoom = v.zoom, originX = v.originX, originY = v.originY; // zoom: screen px a metre
-    float mapWorldH = *reinterpret_cast<float*>(mapView + 0x3c);
+    float mapWorldH = *reinterpret_cast<float*>(view + 0x3c);
     if (mapWorldH <= 100.0f) mapWorldH = 10240.0f;
     NoteUiRoot(rootRect[2]);
     DrawView(widgetRaw, rootRect[0], rootRect[1], rootRect[0] + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f),

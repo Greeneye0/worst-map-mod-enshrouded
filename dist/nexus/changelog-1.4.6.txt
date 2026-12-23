@@ -1,0 +1,2 @@
+- HD Map: the open World Map no longer slows the game down. A check added in 1.4.5 could take 15 ms of every frame (reported by aerospace).
+- HD Map: the pale borders around Shroud islands are smooth now instead of blocky (reported by IsaacOscar).

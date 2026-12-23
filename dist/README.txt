@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.5
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.6
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -484,6 +484,10 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.6
+- HD Map: the open World Map no longer slows the game down. A check added in 1.4.5 could take 15 ms of every frame (reported by aerospace).
+- HD Map: the pale borders around Shroud islands are smooth now instead of blocky (reported by IsaacOscar).
+
 1.4.5
 - Day and Night Map (Settings > World Map, under HD Map; off by default): the HD map turns dark at nightfall and back at dawn, on the world map and the minimap. Needs HD Map 1.3.0.
 - Map Tips (Settings > World Map): turn it off to hide the key hints along the bottom of the world map. The keys keep working.
