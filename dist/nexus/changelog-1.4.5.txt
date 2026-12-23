@@ -1,0 +1,14 @@
+- Day and Night Map (Settings > World Map, under HD Map; off by default): the HD map turns dark at nightfall and back at dawn, on the world map and the minimap. Needs HD Map 1.3.0.
+- Map Tips (Settings > World Map): turn it off to hide the key hints along the bottom of the world map. The keys keep working.
+- Player name size (Settings > Minimap): make other players' names on both maps smaller or larger, or hide them and keep the arrows. Thanks to Oller222 for the suggestion!
+- Filter presets now save the rest of your map settings too, such as HD Map, Map Tips and how the minimap looks. Save a preset again to add them. The minimap's place, size and zoom are not included.
+- Added the wooden chest that was missing at the start of the game (reported by IsaacOscar).
+- HD Map: a base photo is no longer retaken at every start of the game, only when it is ten minutes old. With Day and Night Map on, a midnight photo is taken as well.
+- Reported bugs fixed: the map could stop moving with some controllers while the mouse cursor lay over the Map Key (Nosteratou).
+- Reported bugs fixed: names of markers were often missing when using a controller (Nosteratou, IsaacOscar).
+- Reported bugs fixed: typing C in a marker's name moved the map and closed the window (xdevourx).
+- Reported bugs fixed: looted chests came back on the map after you moved a base or took down altars (tesjvcom).
+- Reported bugs fixed: seven chests that a game update moved a little lost their looted marks (IsaacOscar). Marks an earlier version already dropped can't be brought back.
+- Reported bugs fixed: the HD map could switch off and stay off until a restart (IsaacOscar).
+- Fixed base photos of one world being removed or mixed up after switching to another.
+- Optional Kiln settings: Day and Night Map, Map Tips and Player name size, with pictures.

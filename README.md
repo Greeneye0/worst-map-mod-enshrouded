@@ -4,7 +4,7 @@ Find resources and places with searchable world map markers and a customizable m
 
 ## One ZIP for standalone and Kiln
 
-Download **The-Worst-Map-Mod-1.4.4.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+Download **The-Worst-Map-Mod-1.4.5.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
 
 **Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. On Linux or Steam Deck, follow `LINUX.txt`.
 

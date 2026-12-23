@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.4
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.5
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -9,7 +9,7 @@ a minimap on your HUD, and G G to make what's nearby glow through walls.
 OPTIONAL KILN CONTROLS
 ----------------------
 In Kiln, import the universal ZIP and keep Greeneye enabled. For Kiln controls, enable
-The Worst Map Mod Settings
+the settings entry named The Worst Map Mod
 in the client profile. The Greeneye runtime component must be installed in Kiln.
 After entering a world, use Kiln > Keys for map shortcuts and Kiln > Settings >
 The Worst Map Mod for map options. Map Enabled pauses or resumes the mod.
@@ -82,7 +82,7 @@ On the right of the world map.
 - Hide a marker's row from the map: Alt + left click the marker. Ctrl+Z undoes a filter change and Ctrl+Y redoes it.
 - Filter presets: the 1 2 3 4 5 buttons under Show All / Hide All. Click one to apply it,
   Ctrl + click (or Ctrl+Alt+1 to Ctrl+Alt+5) to save your current filters and map settings into it, right click to rename
-  it. Alt+1 to Alt+5 apply them from the map; on a controller LT + Left/Right steps through
+  it. Everything in SETTINGS is kept except the minimap's place, size and zoom. Alt+1 to Alt+5 apply them from the map; on a controller LT + Left/Right steps through
   them. They start as Chests, Mining, Exploring, Bosses and Plants.
   In [Keys], SavePresetClick changes the preset modifier independently of ChestClick (mark a pin)
   and RegionOnlyClick (isolate a filter). All three default to Ctrl. TWMM handles these shortcuts even with Kiln installed.
@@ -251,6 +251,9 @@ The search box at the top narrows SETTINGS to the settings whose name holds what
 folded groups included; Esc clears it. While you type, the game and the other Greeneye mods
 ignore the keyboard.
 - Custom Marker Size   the size of your own pins.
+- Map Tips   the key hints along the bottom of the world map. Off hides them; the keys keep working.
+- Day and Night Map (under HD Map)   the HD map turns dark at nightfall and back at dawn. Off at
+  first. Needs the HD Map add-on 1.3.0 or newer.
 - Show Minimap, Minimap Terrain, Minimap Icon (sun/moon or weather).
 - Player name size under Minimap scales other players' names on both maps in 10% steps.
   Choose 0% to keep just their arrows, 100% for the original size or up to 150% to enlarge names.
@@ -481,6 +484,22 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.5
+- Day and Night Map (Settings > World Map, under HD Map; off by default): the HD map turns dark at nightfall and back at dawn, on the world map and the minimap. Needs HD Map 1.3.0.
+- Map Tips (Settings > World Map): turn it off to hide the key hints along the bottom of the world map. The keys keep working.
+- Player name size (Settings > Minimap): make other players' names on both maps smaller or larger, or hide them and keep the arrows. Thanks to Oller222 for the suggestion!
+- Filter presets now save the rest of your map settings too, such as HD Map, Map Tips and how the minimap looks. Save a preset again to add them. The minimap's place, size and zoom are not included.
+- Added the wooden chest that was missing at the start of the game (reported by IsaacOscar).
+- HD Map: a base photo is no longer retaken at every start of the game, only when it is ten minutes old. With Day and Night Map on, a midnight photo is taken as well.
+- Reported bugs fixed: the map could stop moving with some controllers while the mouse cursor lay over the Map Key (Nosteratou).
+- Reported bugs fixed: names of markers were often missing when using a controller (Nosteratou, IsaacOscar).
+- Reported bugs fixed: typing C in a marker's name moved the map and closed the window (xdevourx).
+- Reported bugs fixed: looted chests came back on the map after you moved a base or took down altars (tesjvcom).
+- Reported bugs fixed: seven chests that a game update moved a little lost their looted marks (IsaacOscar). Marks an earlier version already dropped can't be brought back.
+- Reported bugs fixed: the HD map could switch off and stay off until a restart (IsaacOscar).
+- Fixed base photos of one world being removed or mixed up after switching to another.
+- Optional Kiln settings: Day and Night Map, Map Tips and Player name size, with pictures.
+
 1.4.4
 - Kiln no longer warns about a clash when this mod and another Greeneye mod change the same game function: the Greeneye loader runs both. Needs Kiln 0.2.0-dev.33.15 or newer.
 

@@ -2,7 +2,7 @@
     "id": "unlock-map-markers",
     "kilnSharedFunctions": "engine",
     "name": "The Worst Map Mod",
-    "version": "1.4.4",
+    "version": "1.4.5",
     "dll": "unlock-map-markers.dll",
     "side": "client",
     "api": 2,

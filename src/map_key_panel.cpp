@@ -6819,7 +6819,17 @@ MMRESULT GuardedJoyGetDevCaps(JoyGetDevCapsFn fn, UINT j, JOYCAPSW* caps, bool& 
     }
 }
 
+bool PadOrMousePolled();
+// The game's own input mode first (it goes to gamepad or to keyboard and mouse with each event of either, and its map
+// takes its pointer by it): a pad it reads that the polling below can't see (a DualSense it reads itself) counted as the
+// mouse, and with the hidden cursor left on the Map Key the map's input stayed blocked until the mouse moved
+// (Nosteratou, 2026-12-22)
 bool UsingGamepad() {
+    const bool polled = PadOrMousePolled(); // (always: it keeps its ticks)
+    return greeneye::hints::PadInUse() || polled;
+}
+
+bool PadOrMousePolled() {
     const XInputGetStateFn getState = RealXInputGetState();
     static uint64_t padTick = 0, mouseTick = 1;
     static POINT lastCursor{};
@@ -6827,7 +6837,13 @@ bool UsingGamepad() {
     const uint64_t now = GetTickCount64();
     if (now - lastPoll < 15) return padTick > mouseTick;
     lastPoll = now;
-    if (getState) {
+#ifdef GREENEYE_INPUT_TEST
+    // tools/inputtest.py --unseen: a pad only the game reads (a DualSense without Steam Input)
+    const bool unseen = inp::Overlay() && inp::Overlay()->keys[0xfd];
+#else
+    constexpr bool unseen = false;
+#endif
+    if (getState && !unseen) {
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) {
             XINPUT_STATE st{};
             if (getState(i, &st) != ERROR_SUCCESS) continue;
@@ -13109,21 +13125,29 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     if (foreground) GetWindowThreadProcessId(foreground, &fgPid);
     bool focused = (fgPid == GetCurrentProcessId()) || inp::GameHasFocus();
 
+    // Letters typed into a pin's name are not the map's keys (a capital F is not Shift+F, a C does not recenter:
+    // xdevourx, 2026-12-22). The game's text input flag is not set by every field (not by a new custom pin's name), so
+    // a dialog open on the map counts too: mapState +0xf8 is 0 with none, 3 for a marker's menu, 4 for naming a pin
+    const bool typingInGameField =
+        !g_findDialogOpen && (GameTextInputActive() || *reinterpret_cast<uint32_t*>(mapState + 0xf8) != 0);
+
     // The dungeon map: C (Recenter) goes where the game shows you on the overworld (the hall's entrance); centred on
     // where you are in the hall instead, for a few frames while the game's own move runs out
     {
         static bool s_cWasDown = false;
         static int s_hallRecenterFrames = 0;
         const bool cDown = focused && !g_keySearchFocused && BindingDown(g_keys.hallRecenter);
-        if (cDown && !s_cWasDown && !g_findDialogOpen && !g_liveWorldMap && !halls::MapActive() && !s_openOnEntrance)
+        // (the keys' last state is kept while typing: one still held as the name closes is not a new press)
+        const bool cPressed = cDown && !s_cWasDown && !typingInGameField;
+        if (cPressed && !g_findDialogOpen && !g_liveWorldMap && !halls::MapActive() && !s_openOnEntrance)
             g_worldMapOpenCenterFrames = 2;
-        if (!g_liveWorldMap && cDown && !s_cWasDown && halls::MapActive() && !halls::g_mapOverworld) s_hallRecenterFrames = 6;
+        if (!g_liveWorldMap && cPressed && halls::MapActive() && !halls::g_mapOverworld) s_hallRecenterFrames = 6;
         s_cWasDown = cDown;
         // A vault's or spire's map: the floor shown, one up / down
         static bool s_upWas = false, s_downWas = false;
         const bool upDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.floorUp);
         const bool downDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.floorDown);
-        if (!g_liveWorldMap && upDown && !s_upWas) halls::StepFloor(+1);
+        if (!g_liveWorldMap && upDown && !s_upWas && !typingInGameField) halls::StepFloor(+1);
         if (UiDrawPassNow()) {
             static LONG carry=0;
             const LONG wheel=InterlockedExchange(&g_floorWheel,0);
@@ -13137,12 +13161,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // the Dungeon Map / Overworld Map button's key
         static bool s_toggleWas = false;
         const bool toggleDown = focused && !g_keySearchFocused && !g_findDialogOpen && BindingDown(g_keys.dungeonToggle);
-        if (toggleDown && !s_toggleWas && halls::g_mapDungeon >= 0) {
+        if (toggleDown && !s_toggleWas && !typingInGameField && halls::g_mapDungeon >= 0) {
             ToggleDungeonMap();
             if (g_log) g_log("Map: %s by its key", halls::g_mapOverworld ? "the overworld map" : "the dungeon map");
         }
         s_toggleWas = toggleDown;
-        if (!g_liveWorldMap && downDown && !s_downWas) halls::StepFloor(-1);
+        if (!g_liveWorldMap && downDown && !s_downWas && !typingInGameField) halls::StepFloor(-1);
         s_upWas = upDown;
         s_downWas = downDown;
         float px = 0.0f, pz = 0.0f;
@@ -13228,11 +13252,6 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     // frame's Shift+F is skipped; the skill tree's Shift+F is Find's own, on its own screen (2026-11-09)
     const bool findHere = !(halls::MapActive() && !halls::g_mapOverworld);
     bool shiftFNow = focused && findHere && BindingDown(g_keys.findOpen);
-    // A capital F typed into a pin's name is not Shift+F; neither is Tab typed there. The game's text input flag is
-    // not set by every field (not by a new custom pin's name), so a dialog open on the map counts too: mapState +0xf8
-    // is 0 with none, 3 for a marker's menu, 4 for naming a custom pin
-    const bool typingInGameField =
-        !g_findDialogOpen && (GameTextInputActive() || *reinterpret_cast<uint32_t*>(mapState + 0xf8) != 0);
     // Shift+F only opens Find: once it is open a capital F is part of the search ("Flame"); Esc closes it
     if (shiftFNow && !g_shiftFWasDown && !typingInGameField && !g_findDialogOpen) {
         openFindDialog();
@@ -13543,6 +13562,20 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // another mod's panel over the map: the pins take no hover, the Map Key keeps its cursor (taking it from the Map
         // Key too left its cog lit and dark by turns, clicked only by luck, 2026-12-13)
         g_mapCursorIn = haveCursor && !OtherPanelOverMap(), g_mapCursor[0] = mx, g_mapCursor[1] = my;
+        // With a controller the game points from the middle of the view, not from the hidden mouse cursor: the names went
+        // by the cursor, so the game's title was blanked and the mod's drawn only where the mouse happened to be left
+        // (Nosteratou, IsaacOscar, 2026-12-22). mapState +0x10: where the game's own pointer is on screen this frame
+        bool padPoints = false;
+        if (focused && !padDrives && !padMarkChest && !padHideRow && UsingGamepad()) {
+            const float* pointer = reinterpret_cast<const float*>(mapState + 0x10);
+            g_mapCursorIn = !OtherPanelOverMap() && pointer[0] >= rootRect[0] && pointer[0] <= rootRect[0] + rootW &&
+                            pointer[1] >= rootRect[1] && pointer[1] <= rootRect[1] + rootH;
+            g_mapCursor[0] = pointer[0], g_mapCursor[1] = pointer[1];
+            padPoints = true;
+        }
+        // the same pointer for the icons the mod draws itself (Wooden Chests, ores, equipment, portals)
+        const bool pinCursor = padPoints ? g_mapCursorIn : haveCursor;
+        const float pinX = padPoints ? g_mapCursor[0] : mx, pinY = padPoints ? g_mapCursor[1] : my;
         PublishCursorIcon();
         UMM_FN_LAP(PerfMapCursor);
 #ifdef UMM_DEV_BRIDGE
@@ -13634,7 +13667,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (overworldLayers && g_regionNames) DrawRegionNamesOnMap(root.raw, rootRect, mapState);
         g_toMapLayer = false;
         UMM_FN_LAP(PerfMapRoadsNames);
-        DrawOreDepositsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my,
+        DrawOreDepositsOnMap(root.raw, rootRect, client, mapState, pinCursor, pinX, pinY,
                              std::max(500, std::min(1500, 2000 - treeDraws)));
         // (the check marks stay over their marker: in the map layer the game's marker covered them; only where the ring,
         // the hints, the legend or a menu are over them do they go under, UnderRing)
@@ -13644,12 +13677,12 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         DrawRefilledChestsOnMap(root.raw, rootRect, client, mapState);
         UMM_FN_LAP(PerfMapChecks);
         g_markerChecks = false;
-        if ((g_woodChestEnabled || halls::MapActive()) && (ChestsOnThisMap() || !g_findPickedChests.empty()) && !g_liveWorldMap) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, haveCursor, mx, my);
-        DrawEquipmentMap(root.raw, rootRect, mapState, haveCursor, mx, my);
-        DrawExactHint(root.raw,client,mapState,rootRect,haveCursor,mx,my);
+        if ((g_woodChestEnabled || halls::MapActive()) && (ChestsOnThisMap() || !g_findPickedChests.empty()) && !g_liveWorldMap) DrawWoodChestsOnMap(root.raw, rootRect, client, mapState, pinCursor, pinX, pinY);
+        DrawEquipmentMap(root.raw, rootRect, mapState, pinCursor, pinX, pinY);
+        DrawExactHint(root.raw,client,mapState,rootRect,pinCursor,pinX,pinY);
         UMM_FN_LAP(PerfMapWood);
         DrawGraveHeightsOnMap(root.raw, rootRect, client, mapState);
-        if (g_townPortalsEnabled) DrawTownPortalsOnMap(root.raw, rootRect, mapState, haveCursor, mx, my); // Town Portal's open portals
+        if (g_townPortalsEnabled) DrawTownPortalsOnMap(root.raw, rootRect, mapState, pinCursor, pinX, pinY); // Town Portal's open portals
         DrawFindPinsOnMap(root.raw, rootRect, mapState); // Find's search results
         UMM_FN_LAP(PerfMapGravesPortalsFind);
         pinsKey.Restore();
@@ -13762,7 +13795,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         // the game's hover title, drawn by the mod on its tooltip panel (the game's own is left empty: MarkerTitleTextHook).
         // The native hover extends beyond the clickable diamond. Only extend the
         // plate there while the game is still requesting this exact marker's text.
-        const bool nativeTitle = g_hoverPanels && g_mapCursorIn && !g_gameQuestHover &&
+        // (with hover panels off too: the game's title is blanked all the same, so without this no name showed there, and
+        // with a controller, whose pointer is seldom right on the icon, most names were missing, 2026-12-22)
+        const bool nativeTitle = g_mapCursorIn && !g_gameQuestHover &&
                                  g_hoverTitleOwner == g_hoveredGameMarker && g_titleAsked == g_hoveredGameMarker &&
                                  GetTickCount64() - g_titleAskedTick < 100 &&
                                  !ModIconHovered();
@@ -15741,8 +15776,14 @@ bool BlockWorldMapInput(uint8_t* mapState) {
         if (focused && !padInUse && g_lastPanelW > 0.0f && g_lastPanelH > 0.0f) {
             POINT pt{};
             RECT cr{};
-            if (GetCursorPos(&pt) && ScreenToClient(foreground, &pt) &&
-                GetClientRect(foreground, &cr) && cr.right > 0 && cr.bottom > 0) {
+            bool haveCursor = GetCursorPos(&pt) && ScreenToClient(foreground, &pt) && GetClientRect(foreground, &cr);
+#ifdef UMM_DEV_BRIDGE
+            if (g_devCursor[0] >= 0.0f && g_devCursorHwnd) { // dev: the stand-in cursor blocks as the real one would
+                haveCursor = GetClientRect(g_devCursorHwnd, &cr);
+                pt = {static_cast<LONG>(g_devCursor[0]), static_cast<LONG>(g_devCursor[1])};
+            }
+#endif
+            if (haveCursor && cr.right > 0 && cr.bottom > 0) {
                 float mx = g_lastRootX + pt.x * g_lastRootW / static_cast<float>(cr.right);
                 float my = g_lastRootY + pt.y * g_lastRootH / static_cast<float>(cr.bottom);
                 cursorInPanel = (mx >= g_lastPanelX && mx <= g_lastPanelX + g_lastPanelW &&

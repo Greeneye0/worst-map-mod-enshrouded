@@ -16,7 +16,7 @@ constexpr size_t kGoldChestCount = 449;
 constexpr size_t kSilverChestCount = 1031;
 // Wooden chests come after gold and silver, so the looted marks saved by chest index before them keep theirs
 constexpr size_t kWoodChestFirst = 1480;
-constexpr size_t kWoodChestCount = 1561;
+constexpr size_t kWoodChestCount = 1562;
 // The Hollow Halls' end-room sarcophagi (whitebox_Fallen_Crypt_Sarcophagus_end_*: the reward room) count as gold
 // chests; they come last for the same reason
 constexpr size_t kEndChestFirst = kWoodChestFirst + kWoodChestCount;
@@ -3074,6 +3074,7 @@ constexpr ChestSpawn kChestSpawns[kTotalChestCount] = {
     {57056u, 8525u, 0u, 783u, 27518u, 1329u, 6u},
     {64992u, 3397u, 996u, 891u, 11984u, 3540u, 6u},
     {65504u, 4745u, 60424u, 772u, 54912u, 2413u, 6u},
+    {29752u, 3627u, 39400u, 887u, 58384u, 1296u, 6u},
     {32744u, 70u, 0u, 208u, 65528u, 9917u, 9u},
     {32744u, 70u, 0u, 208u, 65528u, 9950u, 9u},
     {32744u, 80u, 0u, 208u, 65528u, 9917u, 9u},
