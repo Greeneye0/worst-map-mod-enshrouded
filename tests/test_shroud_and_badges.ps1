@@ -1,8 +1,9 @@
 # Run from the mod root with the installed HD add-on. Compile the production
 # painting and hit-filter functions in isolation with a constant cloud texture.
+param([string]$HdSource='src/hd_world.inl',[string]$Out='island-test')
 $ErrorActionPreference = 'Stop'
 $reg=Get-Content src/regions.inl -Raw
-$hd=Get-Content src/hd_world.inl -Raw
+$hd=Get-Content $HdSource -Raw
 $map=Get-Content src/map_key_panel.cpp -Raw
 @'
 #include <algorithm>
@@ -16,7 +17,8 @@ $map=Get-Content src/map_key_panel.cpp -Raw
 #include "chest_spawns.h"
 #include "shroud_islands.h"
 using namespace unlock_map_markers;
-constexpr int kWorld=10240,kTilePx=256,kNoShroud=254,kFullShroud=20;
+constexpr int kWorld=10240,kTilePx=256,kNoShroud=254,kFullShroud=20,kNoRim=0x80,kNight=0x40;
+constexpr float kNightR=0.27f,kNightG=0.26f,kNightB=0.48f;
 constexpr uint32_t kChestMarkerUidPrefix=0x70000000;
 void (*g_log)(const char*,...)=nullptr;
 struct Lod{int n;} g_lod[1];
@@ -57,14 +59,30 @@ int main(int argc,char** argv){
  assert(at(3613,1728,scale,20)!=ground);
  assert(at(3637,1728,scale,20)!=ground);
  assert(at(4055,1400,scale,20)!=ground); // partial edge
- assert(at(4052,1404,scale,20)==ground); // 3x3 core
+ {const uint32_t core=at(4052,1404,scale,20);int off=0; // 3x3 core, a metre from a hole: clear to the eye
+ for(int c=0;c<24;c+=8)off=std::max(off,std::abs(int(core>>c&255)-int(ground>>c&255)));
+ printf("core off by %d of 255 at %d px a metre\n",off,scale);fflush(stdout);assert(off<=6);}
  assert(at(4390,1369,scale,20)!=ground);
  assert(at(4390,1369,scale,0)==ground);}
+ // The islands' edges fade from pixel to pixel at 4 px a metre, not in blocks of a metre (Nexus 515 bug 1197134): with
+ // and without the rim, about as many steps inside a metre's 4 pixels as three quarters of all the steps there are.
+ for(int look:{20,20|kNoRim}){
+ g_lod[0].n=kWorld*4;std::vector<uint32_t> tile(65536,ground);
+ PaintShroud(tile,0,4462*4/256,4373*4/256,5,look);
+ int inside=0,all=0;
+ const int cx=4462*4%256,cy=255-4373*4%256;
+ for(int y=cy-20;y<=cy+20;y++)for(int x=cx-20;x<cx+20;x++)
+ if(tile[y*256+x]!=tile[y*256+x+1]){all++;inside+=x%4!=3;}
+ printf("island edge steps %d, inside a metre %d\n",all,inside);assert(all>100 && inside*10>all*6);}
  uint32_t marker[40]={}; auto m=(uint8_t*)marker;
  marker[12]=marker[13]=0x41a86870u;
  assert(SkipInteriorPin(m)); halls::active=false;assert(!SkipInteriorPin(m));halls::active=true;
  marker[12]=0xafce0c5fu;assert(!SkipInteriorPin(m));
- marker[0]=kChestMarkerUidPrefix|313;assert(!SkipInteriorPin(m));
+ unsigned star=0,stars=0; // the Ancestral Star's chest: its number moves when the chest list changes
+ for(auto& gear:kEquipmentItems) if(!strcmp(gear.name,"Ancestral Star")) for(unsigned i=0;i<kTotalChestCount;i++){
+  uint32_t id=kChestMarkerUidPrefix|(i+1); if(EquipmentContainer(gear,&id)){star=i+1;stars++;}}
+ printf("Ancestral Star chest %u (%u match)\n",star,stars);fflush(stdout);assert(stars==1);
+ marker[0]=kChestMarkerUidPrefix|star;assert(!SkipInteriorPin(m));
  for(auto& gear:kEquipmentItems) if(!strcmp(gear.name,"Ancestral Star"))g_equipmentPins.push_back({&gear});
  assert(SkipInteriorPin(m));halls::active=false;assert(!SkipInteriorPin(m));halls::active=true;
  marker[0]++;assert(!SkipInteriorPin(m));
@@ -85,9 +103,9 @@ int main(int argc,char** argv){
  for(auto& gear:kEquipmentItems) for(unsigned i=0;i<kTotalChestCount;i++){
  uint32_t id=kChestMarkerUidPrefix|(i+1);
  if(EquipmentContainer(gear,&id)) matches++;
- if(!strcmp(gear.name,"Ancestral Star")) assert(EquipmentContainer(gear,&id)==(i==312));}
+ if(!strcmp(gear.name,"Ancestral Star")) assert(EquipmentContainer(gear,&id)==(i+1==star));}
  printf("equipment/chest pairs %d\n",matches);assert(matches>0);
 }
-'@ | Set-Content build-dev/island-test.cpp -Encoding utf8
-cmd.exe /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++20 /utf-8 /I src build-dev/island-test.cpp /Fo:build-dev/ /Fe:build-dev/island-test.exe && build-dev\island-test.exe "C:\Program Files (x86)\Steam\steamapps\common\Enshrouded\greeneye\unlock-map-markers\hdzones.bin"'
+'@ | Set-Content build-dev/$Out.cpp -Encoding utf8
+cmd.exe /c "call `"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /O2 /EHsc /std:c++20 /utf-8 /I src build-dev/$Out.cpp /Fo:build-dev/ /Fe:build-dev/$Out.exe && build-dev\$Out.exe `"C:\Program Files (x86)\Steam\steamapps\common\Enshrouded\greeneye\unlock-map-markers\hdzones.bin`""
 if ($LASTEXITCODE -ne 0) { throw 'Map regression test failed' }

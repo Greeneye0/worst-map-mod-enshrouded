@@ -205,7 +205,7 @@ bool Load() {
         return false;
     }
     // (the trailing constant: how the Shroud is painted from the data; a new one, new GPU pictures after a hot reload)
-    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0004ull;
+    g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0005ull;
     g_ready = true;
     if (g_log) g_log("HD world: source %ls",g_pakPath.c_str());
     // the night pack, if it is there: the same detail levels and sizes, or it is left out
@@ -497,64 +497,95 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
     std::vector<uint8_t> zrow(static_cast<size_t>(xb - xa));
     std::vector<uint8_t> raised(zrow.size());
     std::vector<uint32_t> sumM(static_cast<size_t>(W + 1) * (H + 1), 0), sumD(sumM.size(), 0); // integral images
-    std::vector<uint32_t> sumHigh(sumM.size(), 0);
+    std::vector<uint8_t> raisedShare; // the raised cells' shares, kept only if the tile has any
     for (int r = 0; r < H; ++r) {
         std::fill(raised.begin(), raised.end(), uint8_t(0));
         ZoneRow(std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1), xa, xb, zrow.data(), raised.data());
-        uint32_t rm = 0, rd = 0, rh = 0;
+        uint32_t rm = 0, rd = 0;
         for (int c = 0; c < W; ++c) {
             const int ix = std::clamp(mx0 + c * cs + cs / 2, xa, xb - 1) - xa;
             const uint8_t l = zrow[ix];
-            rh += raised[ix];
+            if (raised[ix]) {
+                if (raisedShare.empty()) raisedShare.assign(static_cast<size_t>(W) * H, 0);
+                // 16 = raised. Close up a cell is a metre and several pixels: its corners are rounded off (1 2 1 both ways).
+                if (cs > 1) raisedShare[static_cast<size_t>(r) * W + c] = 16;
+                else
+                    for (int j = std::max(r - 1, 0); j <= std::min(r + 1, H - 1); ++j)
+                        for (int i = std::max(c - 1, 0); i <= std::min(c + 1, W - 1); ++i)
+                            raisedShare[static_cast<size_t>(j) * W + i] += static_cast<uint8_t>((j == r ? 2 : 1) * (i == c ? 2 : 1));
+            }
             rm += l ? 1u : 0u, rd += l > flame ? 1u : 0u;
             const size_t at = static_cast<size_t>(r + 1) * (W + 1) + c + 1, up = static_cast<size_t>(r) * (W + 1) + c + 1;
             sumM[at] = sumM[up] + rm, sumD[at] = sumD[up] + rd;
-            sumHigh[at] = sumHigh[up] + rh;
         }
     }
     // The integral image covers the entire tile plus the smoothing margin.
     if (!sumM.back()) return;
-    struct Column { float x; int first, end; };
+    std::vector<uint32_t> sumHigh;
+    if (!raisedShare.empty()) {
+        sumHigh.assign(sumM.size(), 0);
+        for (int r = 0; r < H; ++r) {
+            uint32_t rh = 0;
+            for (int c = 0; c < W; ++c) {
+                rh += raisedShare[static_cast<size_t>(r) * W + c];
+                sumHigh[static_cast<size_t>(r + 1) * (W + 1) + c + 1] = sumHigh[static_cast<size_t>(r) * (W + 1) + c + 1] + rh;
+            }
+        }
+    }
+    // A box's average with its edges anywhere, not only between cells: whole cells made every pixel of a metre alike, 4 x 4
+    // blocks around the islands at 4 px a metre (IsaacOscar, Nexus 515 bug 1197134, 2026-12-20). A pixel row's sums between
+    // the box's north and south edges first, then each pixel's between its west and east edges.
+    struct Edge { int at; float part; };
+    auto edgeAt = [](float cells, int n) {
+        const float c = std::clamp(cells, 0.0f, static_cast<float>(n));
+        const int at = std::min(static_cast<int>(c), n - 1);
+        return Edge{at, c - at};
+    };
+    auto rowSums = [&](const std::vector<uint32_t>& t, float half, float z, std::vector<float>& out) {
+        const Edge n = edgeAt((mz0 - z - half) / cs, H), s = edgeAt((mz0 - z + half) / cs, H);
+        const uint32_t *n0 = t.data() + static_cast<size_t>(n.at) * (W + 1), *n1 = n0 + W + 1;
+        const uint32_t *s0 = t.data() + static_cast<size_t>(s.at) * (W + 1), *s1 = s0 + W + 1;
+        for (int c = 0; c <= W; ++c)
+            out[c] = static_cast<float>(s0[c] - n0[c]) + static_cast<float>(s1[c] - s0[c]) * s.part - static_cast<float>(n1[c] - n0[c]) * n.part;
+    };
+    auto between = [](const std::vector<float>& sums, const Edge& w, const Edge& e) {
+        return sums[e.at] + (sums[e.at + 1] - sums[e.at]) * e.part - sums[w.at] - (sums[w.at + 1] - sums[w.at]) * w.part;
+    };
+    const float nearR = std::max(0.5f, mpp * 0.65f); // the islands' own, smaller box (wider, and small islands never came clear)
+    const float perBox = (cs / (2 * R)) * (cs / (2 * R)), perNear = (cs / (2 * nearR)) * (cs / (2 * nearR)) / 16.0f;
+    struct Column { float x; Edge west, east, nearWest, nearEast; };
     Column columns[kTilePx];
     for (int u = 0; u < kTilePx; ++u) {
-        const float x = west + (u + 0.5f) / ppm;
-        const int first = std::clamp(static_cast<int>(std::floor((x - R - mx0) / cs)), 0, W - 1);
-        columns[u] = {x, first, std::clamp(static_cast<int>(std::floor((x + R - mx0) / cs)) + 1, first + 1, W)};
+        const float x = west + (u + 0.5f) / ppm, at = x - mx0;
+        columns[u] = {x, edgeAt((at - R) / cs, W), edgeAt((at + R) / cs, W), edgeAt((at - nearR) / cs, W), edgeAt((at + nearR) / cs, W)};
     }
-    auto box = [&](const std::vector<uint32_t>& t, int c0, int r0, int c1, int r1) { // cells [c0,c1) x [r0,r1)
-        return static_cast<float>(t[static_cast<size_t>(r1) * (W + 1) + c1] + t[static_cast<size_t>(r0) * (W + 1) + c0] -
-                                  t[static_cast<size_t>(r0) * (W + 1) + c1] - t[static_cast<size_t>(r1) * (W + 1) + c0]);
-    };
+    std::vector<float> lineM(W + 1), lineD(W + 1), lineHigh(W + 1);
     // The cloud's detail finer than about two pixels is left out (its average instead): point samples gave each detail
     // level its own billow pattern, which seemed to crawl while zooming (the user, 2026-12-12).
     auto keep = [&](float texelMetres) { return std::clamp(texelMetres / mpp - 1.0f, 0.0f, 1.0f); }; // 1 from 2 px a texel, 0 at 1
     const float wBase = keep(10.0f), wMid = keep(10.0f / 6.0f), wFine = keep(10.0f / 13.0f);
     for (int v = 0; v < kTilePx; ++v) {
         const float z = north - (v + 0.5f) / ppm;
-        const int r0 = std::clamp(static_cast<int>(std::floor((mz0 - (z + R)) / cs)), 0, H - 1);
-        const int r1 = std::clamp(static_cast<int>(std::floor((mz0 - (z - R)) / cs)) + 1, r0 + 1, H);
-        if (!box(sumM, 0, r0, W, r1)) continue;
+        rowSums(sumM, R, z, lineM);
+        if (lineM[W] <= 0) continue;
+        rowSums(sumD, R, z, lineD);
+        if (!sumHigh.empty()) rowSums(sumHigh, nearR, z, lineHigh);
         for (int u = 0; u < kTilePx; ++u) {
             uint32_t& px = rgba[static_cast<size_t>(v) * kTilePx + u];
             const uint32_t alpha = px >> 24;
             if (!alpha) continue;
-            const auto& [x, k0, k1] = columns[u];
-            const float n = static_cast<float>((k1 - k0) * (r1 - r0));
-            float m = box(sumM, k0, r0, k1, r1) / n;
-            if (m <= 0) continue;
-            float dead = box(sumD, k0, r0, k1, r1) / n;
+            const Column& col = columns[u];
+            const float x = col.x;
+            float m = std::min(between(lineM, col.west, col.east) * perBox, 1.0f);
+            if (m <= 1e-4f) continue;
+            float dead = std::clamp(between(lineD, col.west, col.east) * perBox, 0.0f, m);
             const float ms = m * m * (3 - 2 * m); // (smoothstep: soft at both ends of the fade; deadly keeps its share)
             dead *= ms / m, m = ms;
             // Keep the broad outer cloud fade, but resolve islands with a much
             // smaller footprint. Sample in world space across tile boundaries.
             float rim = 0.f;
-            if (sumHigh.back()) {
-                const float radius = std::max(1.f, mpp * 0.65f);
-                const int left = std::max(0, int((x - radius - mx0) / cs));
-                const int right = std::min(W, int((x + radius - mx0) / cs) + 1);
-                const int top = std::max(0, int((mz0 - z - radius) / cs));
-                const int bottom = std::min(H, int((mz0 - z + radius) / cs) + 1);
-                const float high = box(sumHigh,left,top,right,bottom) / ((right-left)*(bottom-top));
+            if (!sumHigh.empty()) {
+                const float high = std::clamp(between(lineHigh, col.nearWest, col.nearEast) * perNear, 0.0f, 1.0f);
                 if (rimOn) rim = 4.f * high * (1.f-high) * m * share;
                 const float cover = 1.f - high*high*(3.f-2.f*high);
                 dead *= cover;
