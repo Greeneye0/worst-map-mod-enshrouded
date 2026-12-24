@@ -303,7 +303,10 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
             have[static_cast<size_t>(v) * n + u] = 1;
         }
     }
-    // its light to the add-on's own picture of the place: per colour, the spread and the middle of 8 px block averages
+    // its light to the add-on's own picture of the place: the spread and the middle of 8 px block averages, of the
+    // brightness alone, one gain and offset for all three colours. Per colour (up to 1.4.6) a base that fills its square
+    // took the colour of the grass in the stock picture under it: a flint floor and a tarred roof came out green
+    // (FWSWBN, 2026-12-24). The colours are still looked at one by one, for the haze test only.
     std::vector<uint32_t> stock;
     float gain[3] = {1, 1, 1}, offset[3] = {0, 0, 0};
     // Rain or fog between the camera and the ground washes the photo out (the user's map, 2026-12-12: a flat green square,
@@ -325,7 +328,7 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     bool matched = false;
     if (haveStock) {
         constexpr int kBlock = 8;
-        for (int c = 0; c < 3; ++c) {
+        for (int c = 0; c < 4; ++c) { // red, green, blue, then the brightness (3)
             double sa = 0, sa2 = 0, sb = 0, sb2 = 0;
             int blocks = 0;
             std::vector<float> as, bs; // (night: every block, for the quartiles)
@@ -340,17 +343,22 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
                                 whole = false;
                                 break;
                             }
-                            a += cut[i * 3 + c], b += (stock[i] >> (8 * c)) & 0xff;
+                            if (c < 3) a += cut[i * 3 + c], b += (stock[i] >> (8 * c)) & 0xff;
+                            else {
+                                a += 0.299 * cut[i * 3] + 0.587 * cut[i * 3 + 1] + 0.114 * cut[i * 3 + 2];
+                                b += 0.299 * (stock[i] & 0xff) + 0.587 * ((stock[i] >> 8) & 0xff) + 0.114 * ((stock[i] >> 16) & 0xff);
+                            }
                         }
                     }
                     if (!whole) continue;
                     a /= kBlock * kBlock, b /= kBlock * kBlock;
                     sa += a, sa2 += a * a, sb += b, sb2 += b * b, ++blocks;
-                    if (night) as.push_back(static_cast<float>(a)), bs.push_back(static_cast<float>(b));
+                    if (night && c == 3) as.push_back(static_cast<float>(a)), bs.push_back(static_cast<float>(b));
                 }
             }
             if (blocks < 16) continue;
             if (night) {
+                if (c < 3) continue;
                 // By the quartiles, not the spread: a base's own lights are far brighter than anything in the empty
                 // world's picture, and would otherwise flatten the ground round them.
                 auto at = [](std::vector<float>& v, double q) {
@@ -359,15 +367,18 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
                     return static_cast<double>(v[i]);
                 };
                 const double a25 = at(as, 0.25), a50 = at(as, 0.5), a75 = at(as, 0.75), b25 = at(bs, 0.25), b50 = at(bs, 0.5), b75 = at(bs, 0.75);
-                gain[c] = static_cast<float>(std::clamp((b75 - b25) / std::max(a75 - a25, 0.5), 0.3, 3.0));
-                offset[c] = static_cast<float>(b50 - a50 * gain[c]);
+                gain[0] = gain[1] = gain[2] = static_cast<float>(std::clamp((b75 - b25) / std::max(a75 - a25, 0.5), 0.3, 3.0));
+                offset[0] = offset[1] = offset[2] = static_cast<float>(b50 - a50 * gain[0]);
                 matched = true;
                 continue;
             }
             const double ma = sa / blocks, mb = sb / blocks, da = std::sqrt(std::max(0.0, sa2 / blocks - ma * ma)), db = std::sqrt(std::max(0.0, sb2 / blocks - mb * mb));
-            if (db / std::max(da, 1e-3) > 1.6) ++hazy;
-            gain[c] = static_cast<float>(std::clamp(db / std::max(da, 1e-3), 0.6, 1.6));
-            offset[c] = static_cast<float>(mb - ma * gain[c]);
+            if (c < 3) {
+                if (db / std::max(da, 1e-3) > 1.6) ++hazy;
+                continue;
+            }
+            gain[0] = gain[1] = gain[2] = static_cast<float>(std::clamp(db / std::max(da, 1e-3), 0.6, 1.6));
+            offset[0] = offset[1] = offset[2] = static_cast<float>(mb - ma * gain[0]);
         }
     }
     hdworld::hdpatch::Patch p;

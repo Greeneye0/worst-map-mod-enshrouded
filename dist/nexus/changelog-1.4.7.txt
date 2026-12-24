@@ -1,0 +1,1 @@
+- HD Map: base photos keep their own colors. A base that fills the photo no longer turns green like the grass under it, and night photos lose their purple cast (reported by FWSWBN).

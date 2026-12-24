@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.6
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.7
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -484,6 +484,9 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.7
+- HD Map: base photos keep their own colors. A base that fills the photo no longer turns green like the grass under it, and night photos lose their purple cast (reported by FWSWBN).
+
 1.4.6
 - HD Map: the open World Map no longer slows the game down. A check added in 1.4.5 could take 15 ms of every frame (reported by aerospace).
 - HD Map: the pale borders around Shroud islands are smooth now instead of blocky (reported by IsaacOscar).
