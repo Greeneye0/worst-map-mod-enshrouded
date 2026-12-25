@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.8
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.9
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -484,6 +484,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.9
+- HD Map: Base Photo > Update now also works in the Settings you open while playing, where it was always gray. The photo is taken the next time you open the World Map in that base (reported by IsaacOscar).
+- HD Map: if you close the map before a photo you asked for is done, it's taken the next time you open the map there.
+- HD Map: when you aren't in one of your bases, a line under Base Photo says so.
+
 1.4.8
 - HD Map: the HD map no longer turns itself off after two short sessions. Leaving the game normally doesn't count as a crash anymore, and after two real crashes in a row it stays off for one session only (thanks to a report by xdevourx).
 - If your HD map disappeared after the last update, this update brings it back.

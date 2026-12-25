@@ -63,6 +63,7 @@ constexpr bool kHdOnly = false;
 #include "player_markers.h"
 #include "ping_aim.h"
 #include "filter_notice.h"
+#include "base_photo_button.h"
 #include "chest_spawns.h"
 #include "chest_save_ids.h"
 #include "summon_tracker.h"
@@ -519,8 +520,8 @@ PinRevealMode g_pinRevealMode = PinRevealMode::RevealAll;
 bool g_settingsOpen = false, g_hdTipOpen = false;
 bool g_hdLiteHover = false; // (kHdOnly) the cursor is over the lite Settings' cog or card: the map under it takes no click
 // Settings > World Map > Base Photo [Update] (base_photo.inl sets the state while Settings is open on the World Map):
-// 0 no photo can be taken here (not in a base, HD Map off), 1 ready, 2 one is being taken; Ask: the button was pressed
-std::atomic<int> g_basePhotoState{0}, g_basePhotoAsk{0};
+// base_photo_button::State and, when it is off, Why; Ask: the button was pressed
+std::atomic<int> g_basePhotoState{0}, g_basePhotoWhy{0}, g_basePhotoAsk{0};
 // Esc on the World Map with Settings open: the card closes (in the next map frame), the map stays
 volatile bool g_escClosesSettings = false, g_escHeldAfterSettings = false, g_escUpSeen = false;
 // A dungeon map opened from its pin's menu ("Dungeon Map"): Esc goes back to the overworld map there, not out of the map
@@ -11797,10 +11798,13 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
 
     // Row A3g: Base Photo [Update], under HD Map, with the add-on installed: the photo of the base you stand in, taken
     // again now (on its own only every 10 minutes, and only when the map is opened there; Reaper8U, 2026-12-16). Dimmed
-    // where none can be taken: outside a base, HD Map off, or Settings opened from the minimap (nothing covers the world)
+    // where none can be taken (outside a base, HD Map off). In the card opened while playing nothing covers the world:
+    // the press waits for the World Map. A line under the row says what is missing (IsaacOscar, 2026-12-25: grey at
+    // every altar, without a word why)
     if (hdworld::Load() && SetRowShown(secOpen, T(Str::BasePhoto))) {
-        const int state = hdworld::g_on.load() ? g_basePhotoState.load() : 0;
-        const bool usable = state == 1;
+        const int state = hdworld::g_on.load() ? g_basePhotoState.load() : base_photo_button::kOff;
+        const bool waits = state == base_photo_button::kWaitsForMap;
+        const bool usable = state == base_photo_button::kReady || waits;
         const float segH = 22.0f, btnX = ctrlRight - segW, by = ry + (kRowH - segH) * 0.5f;
         void* dimCtx = nullptr;
         if (!state && g_pushUiOpacity && g_popUiOpacity && g_uiCtx) {
@@ -11811,9 +11815,9 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawLabelAbs(sx + 26.0f, ry, btnX - (sx + 26.0f) - 10.0f, kRowH, T(Str::BasePhoto), state ? 0xffd6e6eeu : kOffText,
                      0.96f, TextAlignH::Left, TextAlignV::Center);
         const bool hov = usable && isHov(btnX, by, segW, segH);
-        if (state) DrawKeyButtonAbs(widgetRaw, btnX, by, segW, segH, hov, state == 2);
-        DrawLabelAbs(btnX, by, segW, segH, state == 2 ? "..." : T(Str::UpdatePhoto),
-                     state == 2 ? kActiveText : usable ? (hov ? kText : kTextMuted) : kOffText, 0.9f, TextAlignH::Center,
+        if (state) DrawKeyButtonAbs(widgetRaw, btnX, by, segW, segH, hov, state == base_photo_button::kTaking || waits);
+        DrawLabelAbs(btnX, by, segW, segH, state == base_photo_button::kTaking ? "..." : T(Str::UpdatePhoto),
+                     state == base_photo_button::kTaking || waits ? kActiveText : usable ? (hov ? kText : kTextMuted) : kOffText, 0.9f, TextAlignH::Center,
                      TextAlignV::Center);
         if (clicked && hov) {
             g_basePhotoAsk = 1;
@@ -11821,6 +11825,17 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         }
         if (dimCtx) g_popUiOpacity(dimCtx);
         ry += kRowH;
+        const char* note = waits ? T(Str::PhotoOpenMap)
+                         : hdworld::g_on.load() && !state && g_basePhotoWhy.load() == base_photo_button::kNotInBase ? T(Str::PhotoNotInBase)
+                         : nullptr;
+        if (note) {
+            constexpr float kNoteH = 22.0f;
+            const float noteX = sx + 26.0f, noteW = ctrlRight - noteX;
+            for (const std::string& line : WrapUiText(note, noteW)) {
+                DrawLabelAbs(noteX, ry - 4.0f, noteW, kNoteH, line.c_str(), waits ? kGold : kTextMuted, 0.9f, TextAlignH::Left, TextAlignV::Center);
+                ry += kNoteH;
+            }
+        }
     }
 #endif
 
@@ -26539,6 +26554,7 @@ bool CaptureOp(const char* value) {
         for (bool& c : g_settingsSecClosed) c = true;
         g_settingsSecClosed[0] = false;
     }
+    else if (std::strncmp(value, "basephoto outside ", 18) == 0) base_photo::g_testOutside = std::atoi(value + 18); // dev: the button as if in no base
     else if (std::strcmp(value, "basephoto now") == 0) base_photo::g_force = 1; // dev: one now, whatever the hour (the map must be open, the player in a base)
     else if (std::strcmp(value, "grab probe") == 0) vein_surface::grab::g_ask = 1; // dev: what the copy-back depends on, to the log (reads only)
     else if (std::strncmp(value, "grab ", 5) == 0) { // dev: "grab <w> <h>": the middle of the scene colour copied back once (hd_grab.inl)

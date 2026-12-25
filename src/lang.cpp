@@ -919,6 +919,23 @@ const Row kTable[] = {
     // UpdatePhoto: the button on the Base Photo row
     {"Update", "Erneuern", "Actualiser", "Aggiorna", "Actualizar", "Atualizar", "Odśwież", "Обновить", "Оновити", "Yenile",
      "更新", "갱신", "更新", "更新", "อัปเดต"},
+    // PhotoOpenMap: under the Base Photo row of the Settings opened while playing, after a press of [UpdatePhoto]: the
+    // photo is taken behind the World Map, so it waits until the player opens it
+    {"Open the World Map to take the photo.", "Öffne die Weltkarte, um das Foto aufzunehmen.",
+     "Ouvrez la carte du monde pour prendre la photo.", "Apri la mappa del mondo per scattare la foto.",
+     "Abre el mapa del mundo para hacer la foto.", "Abra o mapa do mundo para tirar a foto.",
+     "Otwórz mapę świata, aby zrobić zdjęcie.", "Откройте карту мира, чтобы сделать снимок.",
+     "Відкрийте карту світу, щоб зробити знімок.", "Fotoğrafı çekmek için dünya haritasını aç.",
+     "ワールドマップを開くと撮影します。", "월드 맵을 열면 사진을 찍습니다.", "打开世界地图即可拍照。", "打開世界地圖即可拍照。",
+     "เปิดแผนที่โลกเพื่อถ่ายภาพ"},
+    // PhotoNotInBase: the same line while the button is grey because the player is in none of the world's bases
+    {"Stand in one of your bases to update its photo.", "Stelle dich in eine deiner Basen, um ihr Foto zu erneuern.",
+     "Placez-vous dans une de vos bases pour actualiser sa photo.", "Entra in una delle tue basi per aggiornarne la foto.",
+     "Sitúate en una de tus bases para actualizar su foto.", "Fique em uma das suas bases para atualizar a foto dela.",
+     "Stań w jednej ze swoich baz, aby odświeżyć jej zdjęcie.", "Встаньте на одной из своих баз, чтобы обновить её фото.",
+     "Станьте на одній зі своїх баз, щоб оновити її фото.", "Fotoğrafını yenilemek için üslerinden birinde dur.",
+     "拠点の中に立つと写真を更新できます。", "기지 안에 있으면 사진을 갱신할 수 있습니다.", "站在自己的基地内即可更新照片。", "站在自己的基地內即可更新照片。",
+     "ยืนในฐานของคุณเพื่ออัปเดตภาพถ่าย"},
 };
 // clang-format on
 

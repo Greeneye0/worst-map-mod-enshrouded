@@ -18,7 +18,10 @@ namespace base_photo {
 
 std::atomic<int> g_auto{1};    // on its own whenever the conditions hold (dev op "basephoto auto 0|1")
 std::atomic<int> g_testClose{0}; // dev op "basephoto testclose 1": the frame in which the closed map is noticed is copied to hdgrab.bin (is the overhead view in it?)
-std::atomic<int> g_force{0};   // dev op "basephoto now": once, whatever the hour and the last photo's age
+std::atomic<int> g_testOutside{0}; // dev op "basephoto outside 1": the Update button as if the player stood in no base
+std::atomic<int> g_force{0};   // the Update button (and dev op "basephoto now"): once, whatever the hour and the last photo's age
+bool g_asked = false;          // the photo being taken is such a one
+std::string g_askWorld;        // the world the button was pressed in: the wish waits there only
 constexpr float kHeight = 1500.0f, kFeather = 8.0f, kMaxHalf = 100.0f;
 // A patch's px a metre: the add-on's finest detail (2 up to 2026-12-12, 4 since), so a base is as sharp as the ground round
 // it and StockPixels' picture of the place (at that detail) lines up with the patch for the light match
@@ -475,26 +478,57 @@ void Tick(uint8_t* client) {
     if (!mapOpen) g_mapOpenTick = 0;
     else if (!g_mapOpenTick) g_mapOpenTick = now;
     // Settings > World Map > Base Photo [Update]: what the button can do here, and its press (once, whatever the last
-    // photo's age; the light is made noon as ever, and a washed-out shot is still not kept)
+    // photo's age; the light is made noon as ever, and a washed-out shot is still not kept). Settings opened while
+    // playing counts too: its press waits for the World Map (base_photo_button.h)
     {
-        int state = 0;
-        if (g_step != Step::Idle || g_working.load()) state = 2;
-        else if (g_settingsOpen && mapOpen && client[0x1cd8] == 5 && !g_noCamera && !live_view::g_on && hdworld::g_on.load() &&
-                 hdworld::Load() && hdworld::hdpatch::HaveWorld() && worldSure) {
-            float sx = 0, sz = 0;
-            BuildZoneBox box{};
-            if (GetHudPlayerWorldPos(client, sx, sz) && PlayerZone(client, sx, sz, box)) state = 1;
+        namespace button = base_photo_button;
+        button::Now n;
+        n.taking = g_step != Step::Idle || g_working.load();
+        n.mapCard = g_settingsOpen && mapOpen && client[0x1cd8] == 5;
+        n.playCard = g_minimapSettingsOpen && client[0x1cd8] == 1;
+        n.hdMap = hdworld::g_on.load() && hdworld::Load();
+        n.camera = !g_noCamera && !live_view::g_on;
+        n.world = worldSure && hdworld::hdpatch::HaveWorld();
+        if (g_force.load() && worldSure && !g_askWorld.empty() && g_askWorld != g_lootSection) {
+            g_force = 0; // (another world was entered since)
+            if (g_log) g_log("Base photo: no longer asked for; that was in another world");
         }
+        n.asked = g_force.load() != 0;
+        if (n.mapCard || n.playCard) {
+            // (four times a second: outside a base the registry is looked for again at every ask)
+            static ULONGLONG s_next = 0;
+            static bool s_inBase = false, s_knew = false;
+            if (const bool know = n.hdMap && n.world; now >= s_next || know != s_knew) {
+                s_next = now + 250, s_knew = know;
+                float sx = 0, sz = 0;
+                BuildZoneBox box{};
+                s_inBase = know && !g_testOutside.load() && GetHudPlayerWorldPos(client, sx, sz) && PlayerZone(client, sx, sz, box);
+            }
+            n.inBase = s_inBase;
+        }
+        const button::State state = button::Show(n);
+        const button::Why why = state == button::kOff ? button::Missing(n) : button::kNothing;
+        static button::Why s_logged = button::kNothing;
+        if (why != s_logged && why != button::kCardClosed) {
+            s_logged = why;
+            if (g_log && why != button::kNothing) g_log("Base photo: Update can't be used now: %s", button::WhyText(why));
+        }
+        g_basePhotoWhy = why;
         g_basePhotoState = state;
-        if (g_basePhotoAsk.exchange(0) && state == 1) {
-            g_force = 1;
-            if (g_log) g_log("Base photo: asked for from Settings");
+        if (g_basePhotoAsk.exchange(0)) {
+            const bool asked = button::AskedAfterPress(state, n.asked);
+            if (asked != n.asked || state == button::kReady) {
+                g_force = asked ? 1 : 0, g_askWorld = g_lootSection;
+                if (g_log) g_log("Base photo: %s", !asked ? "no longer asked for" : n.mapCard ? "asked for from Settings" : "asked for while playing; taken when the World Map is opened here");
+            }
         }
     }
     if (g_step != Step::Idle) {
         if (!mapOpen || !live_view::g_on) { // the map was closed: the game's own camera back at once, no photo
+            const bool again = g_asked && !g_nightShot; // (its noon photo is not taken yet: again when the map is next open here)
             Restore();
-            if (g_log) g_log("Base photo: the map was closed first; nothing taken");
+            if (again) g_force = 1;
+            if (g_log) g_log("Base photo: the map was closed first; nothing taken%s", again ? " (still asked for)" : "");
             if (g_testClose.load()) vein_surface::grab::g_askW = 100000, vein_surface::grab::g_askH = 100000, vein_surface::grab::g_ask = 2; // dev: this very frame to hdgrab.bin
             return;
         }
@@ -591,7 +625,7 @@ void Tick(uint8_t* client) {
             if (light < had || (light == had && (light == 0 || recent))) return;
             if (recent && last != g_lastShot.end() && now - last->second < 30000) return; // (never two within half a minute)
         }
-        g_force = 0, g_hour = hour;
+        g_force = 0, g_hour = hour, g_asked = force;
         Begin(px, pz, z);
         return;
     }

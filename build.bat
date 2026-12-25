@@ -102,6 +102,11 @@ if errorlevel 1 exit /b 1
 bin\test_crash_guard.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_photo_button.cpp /Fo:build\test_photo_button.obj /Fe:bin\test_photo_button.exe
+if errorlevel 1 exit /b 1
+bin\test_photo_button.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_hd_pool.cpp /Fo:build\test_hd_pool.obj /Fe:bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe

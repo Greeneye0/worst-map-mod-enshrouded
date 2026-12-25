@@ -1,7 +1,7 @@
 {
   "id": "hd-map",
   "name": "HD Map and Minimap",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "dll": "hd-map.dll",
   "side": "client",
   "api": 2,

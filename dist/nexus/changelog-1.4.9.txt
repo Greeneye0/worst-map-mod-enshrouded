@@ -1,0 +1,3 @@
+- HD Map: Base Photo > Update now also works in the Settings you open while playing, where it was always gray. The photo is taken the next time you open the World Map in that base (reported by IsaacOscar).
+- HD Map: if you close the map before a photo you asked for is done, it's taken the next time you open the map there.
+- HD Map: when you aren't in one of your bases, a line under Base Photo says so.
