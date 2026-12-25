@@ -1,0 +1,2 @@
+- HD Map: the HD map no longer turns itself off after two short sessions. Leaving the game normally doesn't count as a crash anymore, and after two real crashes in a row it stays off for one session only (thanks to a report by xdevourx).
+- If your HD map disappeared after the last update, this update brings it back.

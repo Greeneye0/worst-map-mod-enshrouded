@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.7
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.8
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -484,6 +484,10 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.4.8
+- HD Map: the HD map no longer turns itself off after two short sessions. Leaving the game normally doesn't count as a crash anymore, and after two real crashes in a row it stays off for one session only (thanks to a report by xdevourx).
+- If your HD map disappeared after the last update, this update brings it back.
+
 1.4.7
 - HD Map: base photos keep their own colors. A base that fills the photo no longer turns green like the grass under it, and night photos lose their purple cast (reported by FWSWBN).
 

@@ -97,6 +97,11 @@ if errorlevel 1 exit /b 1
 bin\test_player_markers.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_crash_guard.cpp /Fo:build\test_crash_guard.obj /Fe:bin\test_crash_guard.exe
+if errorlevel 1 exit /b 1
+bin\test_crash_guard.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_hd_pool.cpp /Fo:build\test_hd_pool.obj /Fe:bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe

@@ -180,6 +180,7 @@ void DestroyHook(void** scene) {
 }
 uint64_t RootDestroyHook(void* root) {
     greeneye::Lease lease;
+    if(lease && map_natives::NoteTeardown() && g_log)g_log("Native features: the game closed its interface before two minutes of play; not counted as a crash");
     if(lease && g_enabled){std::lock_guard lock(g_lock);if(root==g_state->root)Release();}
     return g_rootDestroy(root);
 }
