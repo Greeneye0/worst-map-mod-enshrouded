@@ -68,6 +68,7 @@ constexpr bool kHdOnly = false;
 #include "filter_notice.h"
 #include "base_photo_button.h"
 #include "map_screen.h"
+#include "pin_shift.h"
 #include "chest_spawns.h"
 #include "chest_save_ids.h"
 #include "summon_tracker.h"
@@ -2614,7 +2615,7 @@ float g_locatorRingZoom = 0.0f; // (dev op locatorzoom) the game draws the ring 
 float g_locatorBox[4] = {-0.45f, -0.45f, 0.45f, 0.5f}; // round a player's map spot, in the game's marker icon sizes
 // (their drawn square, ~53 px with its padding): left, top, right, bottom. The arrow itself, ~half one across: a box the
 // size of the locator's ring left a gap round you where creatures and the like weren't drawn.
-float g_markerIconSize = 53.0f; // the game's marker icons drawn this frame (DrawWorldMapMarkerIconHook), UI px
+float MarkerIconHalf(const uint8_t* mapState, const uint8_t* type); // half a marker type's icon at this zoom, UI px (below)
 bool MapLayerReady(); // below: the map-layer pass is running (the desk's, or the bare one with the desk off)
 // Where the mod's drawing would sit over the game's UI (a marker's menu column, the key hints, the legend): with the Map
 // Drawn under it in the map layer (UnderRing), the desk's pass or the bare one (desk::DrawBareLayer)
@@ -2772,6 +2773,21 @@ void ApplyDevMapView() { // (while the map is drawn)
         *reinterpret_cast<float*>(view + 0x10) = *reinterpret_cast<float*>(view + 0x210) = zoom;
     }
 }
+float g_devSelect[2] = {-1.0f, -1.0f}; // dev: the quest pin nearest there selected, its menu open (map op "flicker select x,z")
+float g_devPan[2] = {-1.0f, -1.0f}; // dev: the World Map's middle there, its zoom left as it is (map op "flicker pan x,z")
+void ApplyDevPan() { // (before the game draws its map)
+    if (g_devPan[0] < 0.0f || !g_lastMapState) return;
+    uint8_t* view = *reinterpret_cast<uint8_t**>(g_lastMapState + 8);
+    const float at[2] = {std::exchange(g_devPan[0], -1.0f), 10240.0f - g_devPan[1]};
+    if (!view) return;
+    const float zoom = *reinterpret_cast<float*>(view + 0x10);
+    *reinterpret_cast<uint64_t*>(view + 0x188) = 0;
+    for (int k = 0; k < 2; ++k) {
+        for (int f : {0x20, 0x30, 0x1a8}) reinterpret_cast<float*>(view + f)[k] = at[k];
+        reinterpret_cast<float*>(view + 0x1d0)[k] = zoom * at[k];
+    }
+}
+int g_devZoomStep = -1; // dev: the World Map to that step of kMapZoomSteps (map op "flicker step 2..7")
 bool g_devClick = false; // dev: one left click at the stand-in cursor (map op "click")
 #endif
 const uint32_t* IconImage(const void* iconRef16); // below: an icon's UI image, looked up once a UI pass
@@ -12681,6 +12697,15 @@ void ApplyMapZoomSteps(uint8_t* mapState) {
         *idx = 0;
         return;
     }
+#ifdef UMM_DEV_BRIDGE
+    if (g_devZoomStep >= firstStep && g_devZoomStep < kMapZoomStepCount) { // dev (map op "flicker step 2..7")
+        g_mapZoomWindowStart = std::clamp(g_devZoomStep - 2, firstStep, kMapZoomStepCount - kMapZoomWindow);
+        std::memcpy(steps, kMapZoomSteps + g_mapZoomWindowStart, kMapZoomWindow * sizeof(float));
+        *idx = static_cast<uint64_t>(g_devZoomStep - g_mapZoomWindowStart);
+        g_devZoomStep = -1;
+        return;
+    }
+#endif
     const uint64_t i = *idx;
     if (i == kMapZoomWindow - 1 && g_mapZoomWindowStart + kMapZoomWindow < kMapZoomStepCount) {
         ++g_mapZoomWindowStart;
@@ -12989,6 +13014,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     g_lastMapState = static_cast<uint8_t*>(mapStateVoid);
 #ifdef UMM_DEV_BRIDGE
     ApplyDevMapView();
+    ApplyDevPan();
 #endif
     // A generation's first map frame: the game's text input flag an earlier generation left on (its search box typed
     // in at the reload) goes off, or Escape stays dead everywhere
@@ -25522,9 +25548,8 @@ bool UnderLocator(uint8_t* mapState, const uint8_t* m, const uint8_t* drawParams
         const float sx = ox + (static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)) + nudgeX) * zoom;
         const float sy = oy + (worldH - (static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)) + nudgeZ)) * zoom;
         // the marker's icon (its drawn size, half each way) overlapping the box
-        float half = drawParams ? *reinterpret_cast<const float*>(drawParams + 0x40) * 0.5f : 10.0f;
-        if (!(half > 2.0f && half < 100.0f)) half = 10.0f;
-        g_markerIconSize = g_markerIconSize * 0.95f + half * 2.0f * 0.05f;
+        // (its size at rest: by the size it is drawn at, an icon at the box's edge went as the pointer enlarged it)
+        const float half = drawParams ? MarkerIconHalf(mapState, *reinterpret_cast<const uint8_t* const*>(drawParams)) : 10.0f;
         for (const DrawExclusion& e : g_locatorKeep)
             if (e.active && sx + half > e.x0 && sx - half < e.x1 && sy + half > e.y0 && sy - half < e.y1) return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -26090,6 +26115,9 @@ void PublishCursorIcon() {
 // The places moved aside, rebuilt every frame (QuestPinsOverPlacesInner, before the map draws its pins), one table per
 // map: the World Map's and the HUD minimap's lists are both built and drawn by the same code at their own zoom, and one
 // shared table flipped between the two sizes (seen 2026-11-23)
+#ifdef UMM_DEV_BRIDGE
+#include "dev_flicker.inl"
+#endif
 struct PlaceNudge { const uint8_t* m; float x, z, mx, mz; };
 struct NudgeTable { const void* mapState = nullptr; std::vector<PlaceNudge> list; };
 NudgeTable g_nudgeTables[4];
@@ -26138,6 +26166,14 @@ bool IsQuestLikeSlot(const uint8_t* m) {
     return *reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu ||
            (m[0x34] == 1 && !MarkerNotDiscovered(m[0x35]));
 }
+float MarkerIconHalf(const uint8_t* mapState, const uint8_t* type) {
+    const uint8_t* view = mapState ? *reinterpret_cast<const uint8_t* const*>(mapState + 8) : nullptr;
+    if (!view || !type) return 10.0f;
+    const auto* t = reinterpret_cast<const CustomMapMarkerType*>(type);
+    return 0.5f * pin_shift::IconSize(t->iconDisplaySize, t->minimizeAboveZoomStep, reinterpret_cast<const float*>(view + 0x40),
+                                      std::min<unsigned>(view[0x54], 5u), *reinterpret_cast<const float*>(view + 0x58),
+                                      *reinterpret_cast<const float*>(view + 0x10));
+}
 void QuestPinsOverPlacesInner(uint8_t* mapState) {
     struct Entry { uint8_t b[0x48]; };
     std::vector<PlaceNudge>& nudges = NudgesFor(mapState); // (this map's)
@@ -26147,18 +26183,29 @@ void QuestPinsOverPlacesInner(uint8_t* mapState) {
     if (!list || count < 2 || count > 20000) return;
     float zoom = 0.0f, ox = 0.0f, oy = 0.0f, worldH = 0.0f;
     if (!LevelMapView(mapState, zoom, ox, oy, worldH) || !(zoom > 0.0f)) return;
-    // icons overlap when their centres are closer than an icon's drawn size (half of each)
-    const float iconPx = g_markerIconSize > 8.0f && g_markerIconSize < 200.0f ? g_markerIconSize : 53.0f;
-    const float reach = iconPx / zoom, reach2 = reach * reach; // in metres
-    struct Pin { uint64_t index; float x, z; };
-    std::vector<Pin> pins;
+    // (each entry's own icon size: pin_shift.h says why it is not measured from what is drawn)
+    const auto spotOf = [&](uint64_t i, const uint8_t* m) {
+        return pin_shift::Spot{static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
+                               static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)),
+                               MarkerIconHalf(mapState, *reinterpret_cast<const uint8_t* const*>(list[i].b + 8))};
+    };
+    std::vector<uint64_t> pinIndex; // (in the list)
+    std::vector<pin_shift::Spot> pins;
     for (uint64_t i = 0; i < count; ++i) {
         const uint8_t* m = *reinterpret_cast<uint8_t* const*>(list[i].b);
         if (IsQuestLikeSlot(m) && !MarkerHiddenOnMap(m)) // (one the mod leaves undrawn, Region: Hide, moves nothing)
-            pins.push_back({i, static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
-                            static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24))});
+            pinIndex.push_back(i), pins.push_back(spotOf(i, m));
     }
     if (pins.empty()) return;
+#ifdef UMM_DEV_BRIDGE
+    if (g_devSelect[0] >= 0.0f) {
+        const pin_shift::Spot at{std::exchange(g_devSelect[0], -1.0f), g_devSelect[1], 0.0f};
+        size_t closest = 0;
+        for (size_t k = 1; k < pins.size(); ++k)
+            if (pin_shift::Distance(at, pins[k]) < pin_shift::Distance(at, pins[closest])) closest = k;
+        *reinterpret_cast<uint8_t**>(mapState + 0x542e8) = *reinterpret_cast<uint8_t* const*>(list[pinIndex[closest]].b);
+    }
+#endif
     // Each place whose icon overlaps a quest / rumor pin's: moved aside, straight away from the nearest such pin, until
     // the two icons just touch (on the very spot: up and to the right, the next one at the same pin turned 60 degrees
     // on). Both readable, both clickable (the game's DrawPin draws and hit-tests it there: DrawPinHook).
@@ -26167,34 +26214,21 @@ void QuestPinsOverPlacesInner(uint8_t* mapState) {
         for (uint64_t i = 0; i < count && nudges.size() < 256; ++i) {
             const uint8_t* m = *reinterpret_cast<uint8_t* const*>(list[i].b);
             if (!m || IsQuestLikeSlot(m) || MarkerHiddenOnMap(m)) continue;
-            const float x = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14));
-            const float z = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24));
-            size_t best = pins.size();
-            float bestD2 = reach2;
-            for (size_t k = 0; k < pins.size(); ++k) {
-                const float dx = x - pins[k].x, dz = z - pins[k].z, d2 = dx * dx + dz * dz;
-                if (d2 < bestD2) bestD2 = d2, best = k;
-            }
+            const pin_shift::Spot place = spotOf(i, m);
+            const size_t best = pin_shift::Covering(place, pins.data(), pins.size(), zoom);
             if (best == pins.size()) continue;
-            float dx = x - pins[best].x, dz = z - pins[best].z;
-            const float d = std::sqrt(bestD2);
-            if (d < reach * 0.05f) {
-                const float angle = 0.785398f + 1.047198f * static_cast<float>(stacked[best]++);
-                dx = std::cos(angle), dz = std::sin(angle);
-            } else {
-                dx /= d, dz /= d;
-            }
-            const float push = reach - d;
-            nudges.push_back({m, x, z, dx * push, dz * push});
+            float mx = 0.0f, mz = 0.0f;
+            pin_shift::Shift(place, pins[best], zoom, stacked[best], mx, mz);
+            nudges.push_back({m, place.x, place.z, mx, mz});
         }
 #ifdef UMM_DEV_BRIDGE
         static size_t s_logged = SIZE_MAX;
         if (g_log && mapState == g_lastMapState && nudges.size() != s_logged) { // (the World Map's)
             s_logged = nudges.size();
             for (size_t k = 0; k < nudges.size() && k < 6; ++k)
-                g_log("Map: place %08x at %.0f,%.0f moved aside %.1f,%.1f m from a quest / rumor pin (%zu moved, reach %.0f m)",
+                g_log("Map: place %08x at %.0f,%.0f moved aside %.1f,%.1f m from a quest / rumor pin (%zu moved, zoom %.3f)",
                       GetMarkerOrigTypeHash(nudges[k].m), nudges[k].x, nudges[k].z, nudges[k].mx, nudges[k].mz,
-                      nudges.size(), reach);
+                      nudges.size(), zoom);
             if (nudges.empty()) g_log("Map: no place moved aside from a quest / rumor pin");
         }
 #endif
@@ -26205,17 +26239,13 @@ void QuestPinsOverPlacesInner(uint8_t* mapState) {
     for (uint64_t i = 0; i < count; ++i) {
         const uint8_t* m = *reinterpret_cast<uint8_t* const*>(list[i].b);
         if (!m || IsQuestLikeSlot(m)) continue;
-        const float x = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14));
-        const float z = static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24));
-        for (const Pin& p : pins) {
-            if (p.index >= i) break; // (in list order)
-            const float dx = p.x - x, dz = p.z - z;
-            if (dx * dx + dz * dz < reach2) {
-                before[i] = p.index;
+        const pin_shift::Spot place = spotOf(i, m);
+        for (size_t k = 0; k < pins.size() && pinIndex[k] < i; ++k) // (in list order)
+            if (pin_shift::Distance(place, pins[k]) < pin_shift::Reach(place, pins[k], zoom)) {
+                before[i] = pinIndex[k];
                 any = true;
                 break;
             }
-        }
     }
     if (!any) return;
     std::vector<Entry> sorted;
@@ -26235,8 +26265,8 @@ void QuestPinsOverPlacesInner(uint8_t* mapState) {
         for (uint64_t i = 0; i < count; ++i) n += before[i] < count;
         static int s_lastN = -1;
         if (n != s_lastN && mapState == g_lastMapState) // (once a change, not every pass)
-            s_lastN = n, g_log("Map: %d place(s) moved under an overlapping quest / rumor pin (%llu pins listed, %zu quest-like, reach %.0f m)", n,
-                               static_cast<unsigned long long>(count), pins.size(), reach);
+            s_lastN = n, g_log("Map: %d place(s) moved under an overlapping quest / rumor pin (%llu pins listed, %zu quest-like)", n,
+                               static_cast<unsigned long long>(count), pins.size());
     }
 #endif
 }
@@ -26257,6 +26287,12 @@ void RebuildPinListsHook(void* mapState) {
     // swaps to the game's state until the mod's next rebuild (Cinder's Cradle - Citadel with Ancient Vault, 2026-11-25).
     // Sync first, every time.
     if (lease && g_worldMapModded && !g_modOff) SafePreSyncWorldMapMarkers();
+#ifdef UMM_DEV_BRIDGE
+    if (mapState && mapState == g_lastMapState && UiDrawPassNow()) {
+        float fz = 0.0f, f1 = 0.0f, f2 = 0.0f, f3 = 0.0f;
+        if (LevelMapView(static_cast<uint8_t*>(mapState), fz, f1, f2, f3)) dev_flicker::Pass(fz);
+    }
+#endif
     g_origRebuildPinLists(mapState);
     if (lease && g_worldMapModded && mapState) SafeQuestPinsOverPlaces(static_cast<uint8_t*>(mapState));
     else if (lease && mapState) NudgesFor(mapState).clear();
@@ -26391,6 +26427,9 @@ uint64_t DrawPinHook(void* mapState, uint8_t* pin, void* outBox) {
             }
         }
     }
+#ifdef UMM_DEV_BRIDGE
+    if (dev_flicker::g_active && pin && mapState == g_lastMapState && UiDrawPassNow()) dev_flicker::Note(pin);
+#endif
     const uint64_t r = g_origDrawPin(mapState, pin, outBox);
     if (nudged) {
         for (int k = 0; k < 2; ++k) {
@@ -26461,7 +26500,12 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     if (!g_origDrawWorldMapMarkerIcon) return;
     greeneye::Lease lease;
     if (lease && g_worldMapModded && (MarkerHiddenOnMap(m) || SkipInteriorPin(m))) return;
-    if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) return; // the locator on top
+    if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) { // the locator on top
+#ifdef UMM_DEV_BRIDGE
+        if (mapState == g_lastMapState && UiDrawPassNow()) dev_flicker::Skipped();
+#endif
+        return;
+    }
     if (lease && g_worldMapModded && m) NoteCursorIcon(static_cast<uint8_t*>(mapState), m, drawParams);
     if (lease && g_worldMapModded && !halls::MapActive() && shroud_progress::Shown() && shroud_progress::Covers(m)) return; // (its pin in the root's colour)
     if (lease && g_worldMapModded && m && halls::MapActive() && IsCustomPinMarker(m)) {
@@ -26777,6 +26821,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 #ifdef UMM_DEV_BRIDGE
     const bool devLive = std::strcmp(action, "live") == 0 && std::strncmp(value, "basephoto ", 10) == 0; // (the base photo also runs behind the Skills page)
     if (!status && !worldMap && !hud && !devLive) return -2;
+    if (std::strcmp(action, "flicker") == 0) return dev_flicker::Op(value); // (not in the chain below: it is as long as the compiler takes)
 #else
     if (!status && !worldMap && !hud) return -2;
 #endif

@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.0
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.1
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -491,6 +491,9 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.1
+- Icons beside a quest's or rumor's pin no longer shake or flicker on the World Map while you move the map or point at other pins (reported by SnowsongWolf).
+
 1.5.0
 - New: Shroud Root Progress (Settings > World Map). The World Map and minimap show the Shroud of destroyed Shroud Roots in green and the Shroud of roots still standing in red, with every root's marker in the same color. Point at a root on the World Map and all the Shroud it clears lights up. Needs Deshrouded 1.1.0 with its own Shroud Root Progress turned on.
 - Shroud that Deshrouded cleared for good is gone from the HD map and minimap as well.

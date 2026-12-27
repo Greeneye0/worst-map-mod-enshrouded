@@ -1,0 +1,1 @@
+- Icons beside a quest's or rumor's pin no longer shake or flicker on the World Map while you move the map or point at other pins (reported by SnowsongWolf).

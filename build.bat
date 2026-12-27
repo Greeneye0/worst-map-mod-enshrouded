@@ -112,6 +112,11 @@ if errorlevel 1 exit /b 1
 bin\test_map_screen.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_pin_shift.cpp /Fo:build\test_pin_shift.obj /Fe:bin\test_pin_shift.exe
+if errorlevel 1 exit /b 1
+bin\test_pin_shift.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_shroud_cleared.cpp /Fo:build\test_shroud_cleared.obj /Fe:bin\test_shroud_cleared.exe
 if errorlevel 1 exit /b 1
 bin\test_shroud_cleared.exe
