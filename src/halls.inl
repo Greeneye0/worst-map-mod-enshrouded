@@ -990,6 +990,24 @@ bool TrapOnLevel(const Trap& tr, InBand inBand) {
            inBand(g_trapAltY[i]);
 }
 
+// A switch's sign, s pixels big: a pressure plate's outline (10), a button's or lever's dot (11), a target's ring (12).
+constexpr uint32_t kSwitchYellow = 0xff40e0f0u;
+void DrawSwitchSign(void* w, int kind, float sx, float sy, float s, float a) {
+    const uint32_t c = kSwitchYellow;
+    if (kind == 10) {
+        const float b = std::max(1.5f, s * 0.12f);
+        DrawSolidRectAbs(w, sx - s * 0.4f, sy - s * 0.4f, s * 0.8f, b, c, a);
+        DrawSolidRectAbs(w, sx - s * 0.4f, sy + s * 0.4f - b, s * 0.8f, b, c, a);
+        DrawSolidRectAbs(w, sx - s * 0.4f, sy - s * 0.4f, b, s * 0.8f, c, a);
+        DrawSolidRectAbs(w, sx + s * 0.4f - b, sy - s * 0.4f, b, s * 0.8f, c, a);
+    } else if (kind == 11) {
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - s * 0.35f, sy - s * 0.35f, s * 0.7f, s * 0.7f, c, a);
+    } else {
+        DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - s * 0.45f, sy - s * 0.45f, s * 0.9f, s * 0.9f, c, a);
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - s * 0.12f, sy - s * 0.12f, s * 0.24f, s * 0.24f, c, a);
+    }
+}
+
 // A spike plate's cells each laid on the ground where they stand (the live view sets it round its call). Without it a
 // plate is a block of screen-square cells round its middle, sized by ppm: right on a flat north-up map, but in a view
 // that is turned or tilted the block kept square to the screen and to one size ("the red activity indicators rotate
@@ -1076,21 +1094,8 @@ unsigned DrawTraps(void* w, ToScreen toScreen, float ppm, Visible visible, float
         if (tr.kind >= 10) { // a switch: a plate's outline, a button's dot, a target's ring; faint once used
             const float s = std::max(10.0f, std::min(20.0f, 1.8f * ppm));
             if (!in(sx, sy, s)) continue;
-            const uint32_t c = 0xff40e0f0u;
-            const float a = live == 2 ? 0.4f : 0.95f;
             DrawAssetRectAbs(w, kCirclePrimitive, sx - s * 0.6f, sy - s * 0.6f, s * 1.2f, s * 1.2f, 0xff0a0e10u, 0.7f);
-            if (tr.kind == 10) {
-                const float b = std::max(1.5f, s * 0.12f);
-                DrawSolidRectAbs(w, sx - s * 0.4f, sy - s * 0.4f, s * 0.8f, b, c, a);
-                DrawSolidRectAbs(w, sx - s * 0.4f, sy + s * 0.4f - b, s * 0.8f, b, c, a);
-                DrawSolidRectAbs(w, sx - s * 0.4f, sy - s * 0.4f, b, s * 0.8f, c, a);
-                DrawSolidRectAbs(w, sx + s * 0.4f - b, sy - s * 0.4f, b, s * 0.8f, c, a);
-            } else if (tr.kind == 11) {
-                DrawAssetRectAbs(w, kCirclePrimitive, sx - s * 0.35f, sy - s * 0.35f, s * 0.7f, s * 0.7f, c, a);
-            } else {
-                DrawAssetRectAbs(w, kCircleOutlinePrimitive, sx - s * 0.45f, sy - s * 0.45f, s * 0.9f, s * 0.9f, c, a);
-                DrawAssetRectAbs(w, kCirclePrimitive, sx - s * 0.12f, sy - s * 0.12f, s * 0.24f, s * 0.24f, c, a);
-            }
+            DrawSwitchSign(w, tr.kind, sx, sy, s, live == 2 ? 0.4f : 0.95f);
             kinds |= 1u << tr.kind;
             continue;
         }

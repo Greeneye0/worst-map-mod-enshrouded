@@ -150,7 +150,7 @@ void ExtraSettings(LONG* data) {
     };
     sync(int(g_fogRevealMode),2,[&](int v){ ApplyFogRevealMode(FogRevealMode(v)); save = true; return v; });
     sync(g_fogRevealPct/50,10,[&](int v){ save = true; g_fogRevealPct = std::max(1,v)*50; return g_fogRevealPct/50; });
-    sync(int(g_pinRevealMode),2,[&](int v){ g_pinRevealMode = PinRevealMode(v); g_chestLootDirty = save = true; return v; });
+    sync(int(g_pinRevealMode),kPinRevealModes-1,[&](int v){ g_pinRevealMode = PinRevealMode(v); g_chestLootDirty = save = true; return v; });
     sync(g_customMarkerScaleIdx,kMarkerScaleCount-1,[&](int v){ g_customMarkerScaleIdx = v; ApplyCustomMarkerScale(); save = true; return v; });
     sync(g_clockFormat+1,2,[&](int v){ g_clockFormat = v-1; umm_lang::SetClockFormat(g_clockFormat); save = true; return v; });
     flag(shared_pins::g_enabled);
@@ -168,6 +168,8 @@ void ExtraSettings(LONG* data) {
     sync(hdworld::g_dayNight.load() != 0,1,[&](int v){ hdworld::g_dayNight = v; save = true; return v; });
     sync(g_playerNamePct/10,15,[&](int v){ save = true; g_playerNamePct = v*10; return v; });
     flag(g_mapTips);
+    flag(g_glowSwitches);
+    flag(shroud_progress::g_show);
     InterlockedExchange(data+32,slot);
     static_assert(extraWords==65);
     InterlockedExchange(data,141);

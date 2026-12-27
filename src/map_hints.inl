@@ -184,6 +184,16 @@ const char* MapKeyNavLabel(int i) {
     return nav.size() == 3 ? nav[i].c_str() : "";
 }
 
+// "Copy X, Z", with the Y a dungeon's floor map copies too (every language writes "X, Z" as it is)
+const char* CopyPositionLabel() {
+    const char* label = umm_lang::T(umm_lang::Str::HintCopyPosition);
+    const char* xz = halls::MapActive() ? std::strstr(label, "X, Z") : nullptr;
+    if (!xz) return label;
+    static std::string text;
+    text.assign(label, xz + 3).append("Y, ").append(xz + 3);
+    return text.c_str();
+}
+
 void DrawCombinedMapHints(MapHintSpan* span, void* options) {
     alignas(16) uint8_t entries[24 * kMaxMapHintSize]{}; // the game's (up to 16) and ours (up to 8)
     const uint8_t* model = nullptr;
@@ -205,7 +215,8 @@ void DrawCombinedMapHints(MapHintSpan* span, void* options) {
                                  : kind == 13 ? umm_lang::T(umm_lang::Str::LiveSeeInside)
                                  : kind == 11 ? umm_lang::T(halls::g_mapOverworld ? umm_lang::Str::DungeonMap : umm_lang::Str::OverworldMap)
                                  : kind == 10 ? umm_lang::T(umm_lang::Str::HintTeleport)
-                                 : kind >= 7 ? MapKeyNavLabel(kind - 7) : umm_lang::T(labels[kind]));
+                                 : kind >= 7 ? MapKeyNavLabel(kind - 7)
+                                 : labels[kind] == umm_lang::Str::HintCopyPosition ? CopyPositionLabel() : umm_lang::T(labels[kind]));
         std::memcpy(e + 0x20, &text, sizeof(text));
         e[0x1b] = 1;
     }

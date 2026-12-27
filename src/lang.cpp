@@ -936,6 +936,141 @@ const Row kTable[] = {
      "Станьте на одній зі своїх баз, щоб оновити її фото.", "Fotoğrafını yenilemek için üslerinden birinde dur.",
      "拠点の中に立つと写真を更新できます。", "기지 안에 있으면 사진을 갱신할 수 있습니다.", "站在自己的基地内即可更新照片。", "站在自己的基地內即可更新照片。",
      "ยืนในฐานของคุณเพื่ออัปเดตภาพถ่าย"},
+    // PinsFound: Pins: only what the character has found (pins_found.inl)
+    {"FOUND",
+     "GEFUNDEN",
+     "TROUVÉ",
+     "TROVATO",
+     "ENCONTRADO",
+     "ENCONTRADO",
+     "ZNALEZIONE",
+     "НАЙДЕНО",
+     "ЗНАЙДЕНО",
+     "BULUNAN",
+     "発見済み",
+     "발견함",
+     "已发现",
+     "已發現",
+     "พบแล้ว"},
+    // PinsFoundTip: what each Pins choice shows, while the pointer is on it
+    {"Only what you've found: chests opened, notes read, bosses beaten, places discovered. Resources and creatures show once you've come across that kind, where you've explored.",
+     "Nur, was du gefunden hast: geöffnete Truhen, gelesene Notizen, besiegte Bosse, entdeckte Orte. Rohstoffe und Kreaturen, die du schon kennst, erscheinen in erkundeten Gebieten.",
+     "Seulement ce que vous avez trouvé : coffres ouverts, notes lues, boss vaincus, lieux découverts. Les ressources et créatures déjà rencontrées s'affichent là où vous avez exploré.",
+     "Solo ciò che hai trovato: forzieri aperti, note lette, boss sconfitti, luoghi scoperti. Risorse e creature già incontrate appaiono dove hai esplorato.",
+     "Solo lo que has encontrado: cofres abiertos, notas leídas, jefes derrotados, lugares descubiertos. Los recursos y criaturas que ya conoces aparecen donde has explorado.",
+     "Só o que você encontrou: baús abertos, notas lidas, chefes derrotados, locais descobertos. Recursos e criaturas já vistos aparecem onde você explorou.",
+     "Tylko to, co już znasz: otwarte skrzynie, przeczytane notatki, pokonani bossowie, odkryte miejsca. Znane surowce i stworzenia widać tam, gdzie mapa jest odkryta.",
+     "Только найденное: открытые сундуки, прочитанные записки, побеждённые боссы, открытые места. Уже встреченные ресурсы и существа видны там, где вы побывали.",
+     "Лише знайдене: відкриті скрині, прочитані записки, переможені боси, відкриті місця. Уже зустрінуті ресурси та істоти видно там, де ви побували.",
+     "Yalnızca bulduklarınız: açılan sandıklar, okunan notlar, yenilen patronlar, keşfedilen yerler. Karşılaştığınız kaynak ve yaratıklar keşfettiğiniz bölgelerde görünür.",
+     "見つけたものだけ：開けた宝箱、読んだメモ、倒したボス、発見した場所。一度出会った資源と生き物は、探索済みの範囲に表示されます。",
+     "찾은 것만 표시: 연 상자, 읽은 쪽지, 처치한 보스, 발견한 장소. 한 번 접한 자원과 생물은 탐험한 지역에 표시됩니다.",
+     "只显示你找到的：开过的箱子、读过的笔记、打败的首领、发现的地点。见过的资源和生物会显示在已探索的区域。",
+     "只顯示你找到的：開過的箱子、讀過的筆記、打敗的首領、發現的地點。見過的資源和生物會顯示在已探索的區域。",
+     "เฉพาะสิ่งที่คุณพบแล้ว: หีบที่เปิด บันทึกที่อ่าน บอสที่ปราบ สถานที่ที่ค้นพบ ทรัพยากรและสัตว์ที่เคยพบจะแสดงในพื้นที่ที่สำรวจแล้ว"},
+    // PinsExploredTip
+    {"Every pin where you've explored.",
+     "Alle Markierungen in erkundeten Gebieten.",
+     "Tous les repères là où vous avez exploré.",
+     "Tutti i segnalini dove hai esplorato.",
+     "Todos los marcadores donde has explorado.",
+     "Todos os marcadores onde você explorou.",
+     "Wszystkie znaczniki na odkrytym obszarze.",
+     "Все метки там, где вы побывали.",
+     "Усі мітки там, де ви побували.",
+     "Keşfettiğiniz bölgelerdeki tüm işaretler.",
+     "探索済みの範囲にあるすべてのピン。",
+     "탐험한 지역의 모든 표식.",
+     "已探索区域内的所有标记。",
+     "已探索區域內的所有標記。",
+     "หมุดทั้งหมดในพื้นที่ที่สำรวจแล้ว"},
+    // PinsHybridTip
+    {"Every pin. Gray where you haven't explored yet.",
+     "Alle Markierungen. Grau, wo du noch nicht warst.",
+     "Tous les repères. En gris là où vous n'avez pas encore exploré.",
+     "Tutti i segnalini. Grigi dove non hai ancora esplorato.",
+     "Todos los marcadores. En gris donde aún no has explorado.",
+     "Todos os marcadores. Cinza onde você ainda não explorou.",
+     "Wszystkie znaczniki. Szare tam, gdzie mapa nie jest odkryta.",
+     "Все метки. Серые там, где вы ещё не были.",
+     "Усі мітки. Сірі там, де ви ще не були.",
+     "Tüm işaretler. Henüz keşfetmediğiniz yerlerde gri.",
+     "すべてのピン。未探索の場所は灰色で表示。",
+     "모든 표식. 아직 탐험하지 않은 곳은 회색.",
+     "所有标记。未探索的地方显示为灰色。",
+     "所有標記。未探索的地方顯示為灰色。",
+     "หมุดทั้งหมด สีเทาในที่ที่ยังไม่ได้สำรวจ"},
+    // PinsRevealAllTip
+    {"Every pin, in full color.",
+     "Alle Markierungen in voller Farbe.",
+     "Tous les repères, en couleur.",
+     "Tutti i segnalini, a colori.",
+     "Todos los marcadores, a todo color.",
+     "Todos os marcadores, em cores.",
+     "Wszystkie znaczniki w pełnym kolorze.",
+     "Все метки в полном цвете.",
+     "Усі мітки в повному кольорі.",
+     "Tüm işaretler, tam renkli.",
+     "すべてのピンをカラーで表示。",
+     "모든 표식을 원래 색으로 표시.",
+     "所有标记，全彩显示。",
+     "所有標記，全彩顯示。",
+     "หมุดทั้งหมด สีเต็ม"},
+    // RenameAltar: the marker menu's entry on your Flame Altar (the game's own words)
+    {"Rename Altar",
+     "Altar umbenennen",
+     "Renommer l'autel",
+     "Rinomina altare",
+     "Renombrar altar",
+     "Renomear Altar",
+     "Zmień nazwę ołtarza",
+     "Переименовать алтарь",
+     "Перейменувати олтар",
+     "Sunağı Yeniden Adlandır",
+     "祭壇の名前変更",
+     "제단 이름 변경",
+     "重命名祭坛",
+     "重新命名祭壇",
+     "ตั้งชื่อแท่นบูชาใหม่"},
+    // GlowSwitches: Settings > Tracking, under Hide chest glow: g_glowSwitches
+    {"Glow buttons and levers",
+     "Leuchten: Knöpfe & Hebel",
+     "Surbrillance : boutons et leviers",
+     "Bagliore: pulsanti e leve",
+     "Resplandor: botones y palancas",
+     "Brilho: botões e alavancas",
+     "Podświetlenie: przyciski i dźwignie",
+     "Подсветка: кнопки и рычаги",
+     "Підсвічування: кнопки й важелі",
+     "Parlama: düğmeler ve kollar",
+     "ハイライト：ボタンとレバー",
+     "강조 표시: 버튼과 레버",
+     "高亮：按钮和拉杆",
+     "高亮：按鈕和拉桿",
+     "ไฮไลต์: ปุ่มและคันโยก"},
+    // GlowSwitchesTip: the same, explained
+    {"Double-tap the glow key: buttons, levers, pressure plates and targets near you light up too.",
+     "Leuchttaste zweimal drücken: Knöpfe, Hebel, Druckplatten und Ziele in deiner Nähe leuchten mit.",
+     "Appuyez deux fois sur la touche de surbrillance : boutons, leviers, plaques de pression et cibles proches s'illuminent aussi.",
+     "Premi due volte il tasto del bagliore: si illuminano anche pulsanti, leve, piastre a pressione e bersagli vicini.",
+     "Pulsa dos veces la tecla de resplandor: también brillan los botones, palancas, placas de presión y dianas cercanos.",
+     "Pressione duas vezes a tecla de brilho: botões, alavancas, placas de pressão e alvos próximos também brilham.",
+     "Naciśnij dwukrotnie klawisz podświetlenia: świecą też pobliskie przyciski, dźwignie, płyty naciskowe i cele.",
+     "Дважды нажмите клавишу подсветки: рядом подсветятся и кнопки, рычаги, нажимные плиты и мишени.",
+     "Двічі натисніть клавішу підсвічування: поруч засвітяться й кнопки, важелі, натискні плити та мішені.",
+     "Parlama tuşuna iki kez basın: yakındaki düğmeler, kollar, basınç plakaları ve hedefler de parlar.",
+     "ハイライトキーを2回押すと、近くのボタン、レバー、感圧板、的も光ります。",
+     "강조 표시 키를 두 번 누르면 주변의 버튼, 레버, 발판, 표적도 빛납니다.",
+     "连按两次高亮键：附近的按钮、拉杆、压力板和靶子也会亮起。",
+     "連按兩次高亮鍵：附近的按鈕、拉桿、壓力板和靶子也會亮起。",
+     "กดปุ่มไฮไลต์สองครั้ง: ปุ่ม คันโยก แผ่นแรงกด และเป้าที่อยู่ใกล้จะเรืองแสงด้วย"},
+    // ShroudRootProgress: Settings > World Map [ON / OFF], only while Deshrouded's setting of that name is on: Deshrouded's
+    // own words for it (its strings.h)
+    {"Shroud Root Progress", "Miasmawurzel-Fortschritt", "Progrès : Racines de Brume", "Progressi Radici del Manto", "Progreso de Raíces del Velo", "Progresso das Raízes", "Postęp Korzeni Mgły", "Прогресс Корней Пелены", "Прогрес Коренів Савану", "Pus Kökü İlerlemesi", "シュラウドの根の進行度", "어둠의 장막 뿌리 진행도", "瘴气根进度", "瘴氣根進度", "ความคืบหน้าเหง้าชราวด์"},
+    // RootNoShroud: the message on the map when the pointer is on such a root's pin (its Shroud is only underground, or it has none)
+    {"No Shroud on the map belongs to this root", "Zu dieser Wurzel gehört kein Miasma auf der Karte", "Aucune Brume sur la carte n’est liée à cette racine", "Nessun Manto sulla mappa appartiene a questa radice", "Ningún Velo del mapa pertenece a esta raíz", "Nenhuma Mortalha no mapa pertence a esta raiz", "Żadna Mgła na mapie nie należy do tego korzenia", "К этому корню не относится Пелена на карте", "До цього кореня не належить Саван на мапі", "Haritada bu köke ait Pus yok", "この根に属するシュラウドはマップ上にありません", "지도에 이 뿌리에 속한 어둠의 장막이 없습니다", "地图上没有属于此根的瘴气", "地圖上沒有屬於此根的瘴氣", "ไม่มีชราวด์บนแผนที่ที่เป็นของเหง้านี้"},
+    // RootsSharedFmt: the same, a root of an area that several roots share (destroyed, all)
+    {"Destroy all the roots here to clear this Shroud: %d of %d", "Zerstöre alle Wurzeln hier, um dieses Miasma zu entfernen: %d von %d", "Détruisez toutes les racines ici pour dissiper cette Brume : %d sur %d", "Distruggi tutte le radici qui per dissipare questo Manto: %d di %d", "Destruye todas las raíces de aquí para despejar este Velo: %d de %d", "Destrua todas as raízes aqui para remover esta Mortalha: %d de %d", "Zniszcz wszystkie korzenie w tym miejscu, aby usunąć tę Mgłę: %d z %d", "Уничтожьте все корни здесь, чтобы убрать эту Пелену: %d из %d", "Знищіть усі корені тут, щоб прибрати цей Саван: %d із %d", "Bu Pusu temizlemek için buradaki tüm kökleri yok et: %d / %d", "ここの根をすべて破壊するとシュラウドが晴れます: %d / %d", "이곳의 뿌리를 모두 파괴하면 어둠의 장막이 걷힙니다: %d / %d", "摧毁此处所有的根即可清除这片瘴气：%d / %d", "摧毀此處所有的根即可清除這片瘴氣：%d / %d", "ทำลายเหง้าทั้งหมดที่นี่เพื่อล้างชราวด์นี้: %d / %d"},
 };
 // clang-format on
 
@@ -1065,6 +1200,35 @@ const char* const kSteamCodes[kLangs] = {
 Lang g_lang = Lang::English;
 bool g_decided = false;
 bool g_followsGame = false;
+Lang g_gameLang = Lang::English; // the language of the game's own text
+bool g_gameKnown = false;        // ... read from that text (else from Steam)
+uint64_t g_lookAt = 0;            // when that text is looked at next
+
+// The game's own words that tell its language: "Wooden Chest", "Lever" and "Rename Altar" read differently in every
+// one of its 15 (tests/test_lang.cpp). Its Language setting (Settings > Gameplay) goes over Steam's game language, which
+// is all the mod used to ask (hshemaleh, 2026-12-25), and by the text shown it doesn't matter where the choice is kept.
+struct GameWord {
+    uint32_t loca;
+    const char* text[kLangs];
+};
+constexpr GameWord kGameWords[] = {
+    {725466433u, {"Wooden Chest", "Holztruhe", "Coffre en bois", "Cassa di legno", "Cofre de madera", "Baú de Madeira", "Drewniana skrzynia",
+                  "Деревянный сундук", "Дерев'яна скриня", "Ahşap Sandık", "木製の箱", "목재 상자", "木箱子", "木製箱子", "หีบไม้"}},
+    {1106807260u, {"Lever", "Hebel", "Levier", "Leva", "Palanca", "Alavanca", "Dźwignia", "Рычаг", "Важель", "Kaldıraç", "レバー", "레버", "拉杆",
+                   "拉桿", "คันโยก"}},
+    {2105377059u, {"Rename Altar", "Altar umbenennen", "Renommer l'autel", "Rinomina altare", "Renombrar altar", "Renomear Altar",
+                   "Zmień nazwę ołtarza", "Переименовать алтарь", "Перейменувати олтар", "Sunağı Yeniden Adlandır", "祭壇の名前変更",
+                   "제단 이름 변경", "重命名祭坛", "重新命名祭壇", "ตั้งชื่อแท่นบูชาใหม่"}},
+};
+bool LangFromGameText(GameTextFn gameText, Lang& out) {
+    char text[96];
+    for (const GameWord& w : kGameWords) {
+        if (!gameText || !gameText(w.loca, text, sizeof(text))) continue;
+        for (int i = 0; i < kLangs; ++i)
+            if (std::strcmp(text, w.text[i]) == 0) { out = static_cast<Lang>(i); return true; }
+    }
+    return false;
+}
 
 bool LangFromCode(const char* code, Lang& out) {
     if (!code || !*code) return false;
@@ -1117,24 +1281,34 @@ bool IsThaiMark(uint32_t c) {
 
 } // namespace
 
-void EnsureLanguage(const char* configPath) {
-    if (g_decided) return;
-    if (configPath && *configPath) {
+bool EnsureLanguage(const char* configPath, GameTextFn gameText) {
+    const uint64_t now = GetTickCount64();
+    if (g_decided && now < g_lookAt) return false;
+    g_lookAt = now + 2000;
+    if (LangFromGameText(gameText, g_gameLang)) g_gameKnown = true;
+    if (!g_decided && configPath && *configPath) {
         char setting[32]{};
         GetPrivateProfileStringA("General", "Language", "auto", setting, sizeof(setting), configPath);
         Lang forced{};
         if (LangFromCode(setting, forced)) {
             g_lang = forced;
             g_decided = true;
-            return;
+            return true;
         }
     }
-    const char* steam = SteamGameLanguage();
-    if (!steam) return; // ask again next frame
-    Lang fromSteam{};
-    g_lang = LangFromCode(steam, fromSteam) ? fromSteam : Lang::English;
+    if (g_decided && !g_followsGame) return false; // named in the ini
+    Lang lang = g_gameLang;
+    if (!g_gameKnown) { // (before the game has its text up)
+        if (g_decided) return false;
+        const char* steam = SteamGameLanguage();
+        if (!steam) return false; // ask again next frame
+        if (!LangFromCode(steam, lang)) lang = Lang::English;
+    }
+    const bool changed = !g_decided || lang != g_lang;
+    g_lang = lang;
     g_followsGame = true;
     g_decided = true;
+    return changed;
 }
 
 bool Decided() { return g_decided; }
@@ -1143,6 +1317,7 @@ bool FollowsGame() { return g_followsGame; }
 
 bool GameTextInCurrentLanguage() {
     if (g_followsGame) return true;
+    if (g_gameKnown) return g_gameLang == g_lang;
     static int known = -1; // -1 not asked yet (Steam not up), else 0 / 1
     if (known < 0) {
         const char* steam = SteamGameLanguage();

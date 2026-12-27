@@ -18,11 +18,16 @@ class Test {
         fields[62].Write(settings,0);
         if (settings.WorldMap.MapTips) throw new Exception("Map tips off");
         fields[62].Write(settings,1);
+        if (!settings.Tracking.GlowButtonsAndLevers || fields[63].Read(settings)!=1) throw new Exception("Switch glow default");
+        if (settings.WorldMap.Pins.Visibility != PinMode.RevealAll || (int)PinMode.Found != 3) throw new Exception("Pin mode default");
+        fields[48].Write(settings,3);
+        if (settings.WorldMap.Pins.Visibility != PinMode.Found || fields[48].Read(settings)!=3) throw new Exception("Pin mode found");
+        fields[48].Write(settings,2);
         for (int step=0; step<=15; ++step) {
             fields[61].Write(settings,step);
             if (settings.PlayerNameSize!=step*10 || fields[61].Read(settings)!=step) throw new Exception("Name size");
         }
-        int[] snapshot = {1,1,1,1,1,1,1,0,0,0,1,0,1,0,0,0,1,1,10,2,0,8,10,4,0,0,0, 2,1,0,1,2,0,1,2,0,2,130,1,0,0,20,45,1,0,1, 0,2,2,2,0,1,1,0,0,0,0,0,0, 1,0,10,1};
+        int[] snapshot = {1,1,1,1,1,1,1,0,0,0,1,0,1,0,0,0,1,1,10,2,0,8,10,4,0,0,0, 2,1,0,1,2,0,1,2,0,2,130,1,0,0,20,45,1,0,1, 0,2,2,2,0,1,1,0,0,0,0,0,0, 1,0,10,1,1,0};
         int[] high = {2,10,2,6,2};
         for (int i=0; i<snapshot.Length; i++) fields[i].Write(settings,snapshot[i]);
         if (settings.LevelAreas.TintStrength!=10 || settings.Minimap.Opacity!=100 ||
@@ -43,7 +48,7 @@ class Test {
         settings.LevelAreas.ShowLevelAreas=false;
         if (fields[9].Read(settings)!=1 || fields[10].Read(settings)!=1 || fields[17].Read(settings)!=1)
             throw new Exception("Lost level area preferences");
-        Console.WriteLine("PASS: 63 independent settings, percentage scaling and retained level preferences");
+        Console.WriteLine("PASS: 65 independent settings, percentage scaling and retained level preferences");
         foreach (var section in new[]{"MapMarkerKeys","MapKeyAndFilters","FindOnMapKeys"})
             if (typeof(MapSettings).GetProperty(section)!=null) throw new Exception(section);
         var keys = File.ReadAllLines("bindings.txt");
@@ -52,7 +57,7 @@ class Test {
             var chord=KeyChord.Parse(MapControls.DefaultKey(k));
             if(MapControls.Keyboard(chord)!=k+1) throw new Exception(line);
         }
-        if(keys.Length!=43 || MapControls.Fields.Length!=63 ||
+        if(keys.Length!=43 || MapControls.Fields.Length!=65 ||
             MapControls.Pad(KeyChord.Parse("Pad:LT+Up"))!=65537 ||
             MapControls.Keyboard(KeyChord.Parse("None"))!=1) throw new Exception();
         var contexts = new MapControls.ShortcutContexts();

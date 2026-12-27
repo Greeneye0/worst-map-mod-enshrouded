@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.4.9
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.0
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -141,6 +141,8 @@ yet glows through walls and floors: unlooted gold, silver and wooden chests, unr
 bosses you haven't beaten, and what the quests you're on want there (the quest's item or
 place, with its quest icon), while their filters are on. They pulse on the world map and the
 minimap too.
+Buttons, levers, pressure plates and targets glow as well (Glow buttons and levers in SETTINGS),
+and so do your tombstones while Player Grave is on.
 Vein sight: the ore and materials of the Mining and Materials rows you have on show for 30
 seconds too, for the deposits the map shows near you. Out to 50 m each vein is outlined on
 screen in its ore's color, with the deposit's icon in its middle.
@@ -226,6 +228,7 @@ The cog on the Map Key (and the one under the minimap) opens SETTINGS:
     HYBRID       the whole map is drawn, unexplored land under a light fog.
     REVEAL ALL   no fog at all.
 - PINS:
+    FOUND        only the places you've found yourself.
     EXPLORED     pins only where you've been.
     HYBRID       pins in unexplored land are grayed out.
     REVEAL ALL   every pin.
@@ -254,6 +257,10 @@ ignore the keyboard.
 - Map Tips   the key hints along the bottom of the world map. Off hides them; the keys keep working.
 - Day and Night Map (under HD Map)   the HD map turns dark at nightfall and back at dawn. Off at
   first. Needs the HD Map add-on 1.3.0 or newer.
+- Shroud Root Progress   the Shroud of destroyed Shroud Roots in green, the Shroud of roots still
+  standing in red, and each root's marker in the same color, on both maps. Point at a root on the
+  world map to light up all the Shroud it clears. Off at first. The row is there only while
+  Deshrouded 1.1.0 or newer runs with its own Shroud Root Progress on.
 - Show Minimap, Minimap Terrain, Minimap Icon (sun/moon or weather).
 - Player name size under Minimap scales other players' names on both maps in 10% steps.
   Choose 0% to keep just their arrows, 100% for the original size or up to 150% to enlarge names.
@@ -484,6 +491,18 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.0
+- New: Shroud Root Progress (Settings > World Map). The World Map and minimap show the Shroud of destroyed Shroud Roots in green and the Shroud of roots still standing in red, with every root's marker in the same color. Point at a root on the World Map and all the Shroud it clears lights up. Needs Deshrouded 1.1.0 with its own Shroud Root Progress turned on.
+- Shroud that Deshrouded cleared for good is gone from the HD map and minimap as well.
+- New: PINS: FOUND shows only the places you've found yourself (suggested by TouToTheHouYo).
+- New: double-tapping G also lights up buttons, levers, pressure plates, targets and your tombstones, through walls too (suggested by IsaacOscar).
+- New: Rename Altar in the menu of your Flame Altars on the World Map (suggested by IsaacOscar).
+- Dungeon maps show and copy the height (Y) along with X and Z.
+- The map no longer gets stuck with a controller when the Stacked Pins List opens under the pointer (reported by wulfstar1).
+- The mod's language follows the language set in the game, not only Steam's (reported by hshemaleh).
+- HD Map: Base Photo > Update now works however you open the map. It was gray when a controller player got there through the inventory (reported by IsaacOscar).
+- Kiln: a setting changed in the launcher now reaches the game, and the extra button in the pause menu is gone (thanks to a report by JoteRuso).
+
 1.4.9
 - HD Map: Base Photo > Update now also works in the Settings you open while playing, where it was always gray. The photo is taken the next time you open the World Map in that base (reported by IsaacOscar).
 - HD Map: if you close the map before a photo you asked for is done, it's taken the next time you open the map there.

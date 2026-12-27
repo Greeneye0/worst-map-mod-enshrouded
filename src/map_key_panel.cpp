@@ -39,6 +39,7 @@
 #include <unordered_map>
 #include <map>
 #include <unordered_set>
+#include <bitset>
 #include <vector>
 
 #include "map_key_panel.h"
@@ -49,6 +50,8 @@
 #include "async_io.h" // the saves are written off the game's thread
 #include "map_control.h"
 #include "hd_pool_policy.h"
+#include "shroud_cleared.h"
+#include "shroud_progress.h"
 // The stand-alone HD Map add-on (build-hd.bat, UMM_HD_ONLY): this same source with the map mod switched off for good
 // (g_modOff, the game's own World Map, no minimap, no keys, no Settings), and only the HD photo on the game's map and
 // the base photos at work. Its settings are in greeneye\hd-map\hd_map.ini and in Kiln.
@@ -64,6 +67,7 @@ constexpr bool kHdOnly = false;
 #include "ping_aim.h"
 #include "filter_notice.h"
 #include "base_photo_button.h"
+#include "map_screen.h"
 #include "chest_spawns.h"
 #include "chest_save_ids.h"
 #include "summon_tracker.h"
@@ -73,6 +77,7 @@ constexpr bool kHdOnly = false;
 #include "chest_halls.h"
 #include "chest_loot_ids.h"
 #include "ore_deposits.h"
+#include "switch_spots.h"
 #include "creature_templates.h"
 #include <iterator>
 #include <limits>
@@ -245,6 +250,7 @@ const char* StaticItemName(size_t i) {
 }
 void UpdateKnowledge();
 void UpdateManualBosses(uint8_t* client);
+namespace pins_found { void NoteMet(uint8_t* client); }
 void NoteBossKills(uint8_t* client);
 namespace boss_live { void Update(uint8_t* client); } // knowledge.inl
 void NoteVisitedPlaces(uint8_t* client);
@@ -416,8 +422,10 @@ bool GameNeverShowsPlace(uint32_t nameId) {
 enum class PinRevealMode : int {
     ExploredOnly = 0, // Only show pins in areas visited by the character
     Hybrid       = 1, // Show unexplored pins greyed out, explored pins in full color
-    RevealAll    = 2  // Show all pins in full color
+    RevealAll    = 2, // Show all pins in full color
+    FoundOnly    = 3  // Only show what the character has found (pins_found.inl)
 };
+constexpr int kPinRevealModes = 4;
 
 constexpr float kMarkerScaleLevels[] = {0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 1.75f, 2.00f};
 constexpr const char* kMarkerScaleLabels[] = {"0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "1.75x", "2.0x"};
@@ -488,6 +496,7 @@ bool g_worldScaleBar = false, g_miniScaleBar = false;
 // Settings > World Map, Map Tips [ON / OFF]: the key hints along the World Map's bottom edge, the game's and the mod's
 // (the user, 2026-12-19: "an option to hide the map tips at the bottom"; on by default)
 bool g_mapTips = true;
+bool g_glowSwitches = true; // buttons, levers, pressure plates and targets light up with G twice (chest_glow.inl)
 int g_playerNamePct = 100; // 0 hides remote labels, preserving markers and height indicators
 int g_distanceSizePct = 80, g_distanceTextPct = 100, g_distanceBackgroundPct = 40;
 bool g_dottedBorders = false;
@@ -1025,10 +1034,9 @@ bool g_vanillaMinimap = false;
 bool VanillaMinimapData() { return g_vanillaWorldMap && g_vanillaMinimap; }
 bool g_worldMapModded = true;
 uint64_t g_mapMenuDrawnTick = 0; // GetTickCount64 when the World Map last drew its filter menu (map_hints.inl)
-// The World Map is up: screen 5 from M, screen 4 when a controller opened the menu and its World tab is showing
-bool MapScreen(uint8_t screen) {
-    return screen == 5 || (screen == 4 && GetTickCount64() - g_mapMenuDrawnTick < 250);
-}
+int g_mapMenuFrames = 1000;      // ... and the frames since (map_screen.h)
+// The World Map is up: screen 5 from M, or the World tab of the menu under any other of its screens (map_screen.h)
+bool MapScreen(uint8_t screen) { return map_screen::Shown(screen, g_mapMenuFrames); }
 uint8_t* g_lastMapState = nullptr; // the World Map's state, last seen by DrawMapKeyOverlay
 GetMarkerTypeFn g_origGetMarkerType = nullptr;
 uint8_t* g_worldMapInputHookTarget = nullptr;
@@ -2749,6 +2757,21 @@ bool g_skipDraws = false;
 #ifdef UMM_DEV_BRIDGE
 float g_devCursor[2] = {-1.0f, -1.0f}; // dev: a stand-in cursor for the mod's World Map hover (map op "cursor")
 HWND g_devCursorHwnd = nullptr;
+// dev (map op "cursor" with "view x z zoom"): the open World Map moves there. Only on the exe of 2026-12-15
+float g_devView[3]{}; // (zoom 0: none asked for)
+bool DevMapView(const char* value) { return std::sscanf(value, "view %f %f %f", &g_devView[0], &g_devView[1], &g_devView[2]) == 3; }
+void ApplyDevMapView() { // (while the map is drawn)
+    const float x = g_devView[0], z = g_devView[1], zoom = std::exchange(g_devView[2], 0.0f);
+    if (zoom == 0.0f) return;
+    auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    uint8_t* view = g_lastMapState ? *reinterpret_cast<uint8_t**>(g_lastMapState + 8) : nullptr;
+    if (view && exe[0xc43fc0] == 0xe8 && zoom > 0.05f) {
+        const float spot[2] = {x, 10240.0f - z};
+        *reinterpret_cast<uint64_t*>(view + 0x188) = 0;
+        reinterpret_cast<void (*)(void*, const float*, uint8_t)>(exe + 0xdab410)(view, spot, 1);
+        *reinterpret_cast<float*>(view + 0x10) = *reinterpret_cast<float*>(view + 0x210) = zoom;
+    }
+}
 bool g_devClick = false; // dev: one left click at the stand-in cursor (map op "click")
 #endif
 const uint32_t* IconImage(const void* iconRef16); // below: an icon's UI image, looked up once a UI pass
@@ -4318,13 +4341,20 @@ const UiText& GetChestSubtypeTitle(uint16_t subtype) {
 bool IsChestCurrentlyCleared(size_t chestIdx);
 uint32_t GetMarkerOrigTypeHash(const uint8_t* m);
 bool IsPositionExploredByCharacter(uint8_t* client, int32_t wx, int32_t wz);
+// The Pins setting (pins_found.inl): this chest / resource, note, boss... / anything else here is not shown; shown gray
+// (HYBRID, not explored); and how looted chests show under it
+bool ChestPinHidden(uint8_t* client, size_t c);
+bool DepositPinHidden(uint8_t* client, size_t d);
+bool AreaPinHidden(uint8_t* client, int32_t x, int32_t z);
+bool PinFaded(uint8_t* client, int32_t x, int32_t z);
+int LootedChestsMode();
 
 void WriteChestMarkerSlot(uint8_t* m, size_t chestIdx) {
     std::memset(m, 0, 0xA0);
     const ChestSpawn& sp = kChestSpawns[chestIdx];
     bool isGold = IsGoldChest(chestIdx);
     uint32_t typeHash = isGold ? kGoldChestTypeHash : kSilverChestTypeHash;
-    bool cleared = IsChestCurrentlyCleared(chestIdx) && tracking::Scale()==1.f && g_lootedChestMode==1;
+    bool cleared = IsChestCurrentlyCleared(chestIdx) && tracking::Scale()==1.f && LootedChestsMode()==1;
 
     *reinterpret_cast<uint32_t*>(m + 0x00) = kChestMarkerUidPrefix | static_cast<uint32_t>(chestIdx + 1);
     *reinterpret_cast<uint32_t*>(m + 0x08) = 0u;
@@ -5173,6 +5203,7 @@ void UpdateChestLootTracking(uint8_t* client, bool appFocused) {
     UpdateKnowledge();
     UMM_LAP(PerfLootKnowledge);
     UpdateManualBosses(client);
+    pins_found::NoteMet(client);
     NoteBossKills(client);
     boss_live::Update(client);
     UpdateSummons(client);
@@ -5409,7 +5440,7 @@ bool ToggleChestClearedNearWorldPos(float wx, float wz, float maxRadiusMeters) {
     size_t bestChest = kTotalChestCount;
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (!ChestMarkable(c) || MarkClickSkipsChest(c)) continue;
-        if (IsChestCurrentlyCleared(c) && g_lootedChestMode == 0) continue;
+        if (IsChestCurrentlyCleared(c) && LootedChestsMode() == 0) continue;
 
         const ChestSpawn& sp = kChestSpawns[c];
         float cx = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
@@ -5490,8 +5521,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
 
     size_t activeIndices[kTotalChestCount]{};
     size_t activeCount = 0;
-    const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
-    const bool keepLootedAsGrey = (g_lootedChestMode != 0);
+    const bool keepLootedAsGrey = (LootedChestsMode() != 0);
     const bool chestsHere = ChestsOnThisMap();
     const bool pickedHere = !g_findPickedChests.empty(); // (Find's picks show where the setting hides chests)
     if ((g_goldChestEnabled || g_spoilsEnabled) && (chestsHere || pickedHere)) {
@@ -5499,7 +5529,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
             if (!IsGoldChest(c) || !ChestRowEnabled(c)) continue;
             if (!chestsHere && !FindPickedChest(c)) continue;
             if (IsChestCurrentlyCleared(c) && !keepLootedAsGrey) continue;
-            if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
+            if (ChestPinHidden(client, c)) continue;
             if (RegionHidesAt(kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue; // Map Key > Region > Hide: not there at all
             activeIndices[activeCount++] = c;
         }
@@ -5508,7 +5538,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
         for (size_t c = kGoldChestCount; c < kWoodChestFirst; ++c) { // wooden chests: DrawWoodChestsOnMap
             if (!chestsHere && !FindPickedChest(c)) continue;
             if (IsChestCurrentlyCleared(c) && !keepLootedAsGrey) continue;
-            if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
+            if (ChestPinHidden(client, c)) continue;
             if (RegionHidesAt(kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
             activeIndices[activeCount++] = c;
         }
@@ -5531,7 +5561,7 @@ void SyncChestsInUiArrays(uint8_t* client, bool& dirty) {
             uint8_t* firstM = bases[a] + vanillaCounts[a] * 0xA0;
             size_t firstChestIdx = activeIndices[curLogicalOffset];
             uint32_t expectedFirstUid = kChestMarkerUidPrefix | static_cast<uint32_t>(firstChestIdx + 1);
-            uint8_t expectedFirstState = IsChestCurrentlyCleared(firstChestIdx) && tracking::Scale()==1.f && g_lootedChestMode==1 ? 3 : 0;
+            uint8_t expectedFirstState = IsChestCurrentlyCleared(firstChestIdx) && tracking::Scale()==1.f && LootedChestsMode()==1 ? 3 : 0;
             if (*reinterpret_cast<uint32_t*>(firstM + 0x00) != expectedFirstUid ||
                 firstM[0x34] != expectedFirstState) {
                 needsRewrite = true;
@@ -5965,7 +5995,7 @@ bool IsMarkerTypeAlwaysRevealed(uint32_t origHash, uint8_t b48, uint64_t lastChg
 // to, stand out as they are. Pins: REVEAL ALL shows every place in full colour (locked Fast Travel Points and Spires
 // keep their own gray).
 bool IsMarkerUndiscovered(const uint8_t* m, uint32_t origHash) {
-    if (g_pinRevealMode == PinRevealMode::RevealAll) return false;
+    if (g_pinRevealMode == PinRevealMode::RevealAll || g_pinRevealMode == PinRevealMode::FoundOnly) return false;
     if (!m || !MarkerNotDiscovered(m[0x35])) return false;
     // A place the character has been at, though the game never marked it discovered (knowledge.inl)
     if (PlaceVisited(*reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24))) return false;
@@ -6001,7 +6031,21 @@ bool IsMarkerExplored(uint8_t* client, const uint8_t* m, uint32_t origHash) {
 
 // Pins: EXPLORED shows a marker where you have been, and never hides one the game itself shows (a place it
 // knows of in land still fogged). Reported by secretroff.
+// Pins: FOUND: a place the game has as discovered or the character has been at, and what is no discovery (your altars,
+// graves, other players, custom pins). A quest you have keeps its pin and the place it points to: it is where to go.
+bool SanctumVisitedRaw(float x, float z); // knowledge.inl
+bool IsMarkerFound(const uint8_t* m, uint32_t origHash) {
+    if (!MarkerNotDiscovered(m[0x35]) || IsMarkerTypeAlwaysRevealed(origHash, m[0x48], *reinterpret_cast<const uint64_t*>(m + 0x40)))
+        return true;
+    const auto x = *reinterpret_cast<const int32_t*>(m + 0x14), z = *reinterpret_cast<const int32_t*>(m + 0x24);
+    if (PlaceVisited(x, z) || SanctumVisitedRaw(static_cast<float>(x), static_cast<float>(z))) return true;
+    uint32_t id08 = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
+    if (id08 == 0u) id08 = *reinterpret_cast<const uint32_t*>(m + 0x08);
+    if (origHash == 0xafce0c5fu || origHash == 0x454e24f2u) return GameShowsMarker(m[0x35]) || IsActiveQuestArea(id08, m[0x35]);
+    return GameShowsMarker(m[0x35]) && id08 != 0u && GetQuestFilterHashForMarkerId(id08, true) != 0u;
+}
 bool IsMarkerShownForExploredPins(uint8_t* client, const uint8_t* m, uint32_t origHash) {
+    if (g_pinRevealMode == PinRevealMode::FoundOnly) return IsMarkerFound(m, origHash);
     return GameShowsMarker(m[0x35]) || IsMarkerExplored(client, m, origHash);
 }
 
@@ -6068,7 +6112,7 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     bool rumorFilterOn = IsFilterEnabled(filterEntries, filterCount, 0x8ba7c122u);
     bool townFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xb5d01766u);
     bool passageFilterOn = IsFilterEnabled(filterEntries, filterCount, 0xdb17bf33u);
-    const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly);
+    const bool exploredOnly = (g_pinRevealMode == PinRevealMode::ExploredOnly || g_pinRevealMode == PinRevealMode::FoundOnly);
 
     uint8_t* arrBase = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
     uint64_t arrCount = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
@@ -6269,7 +6313,8 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
                     for (const auto& p : g_equipmentPins) if (p.gear->item == gear->item) return true;
                     // Filter before counting, hit testing and replacing a chest on either map.
                     const int found = EquipmentFound(client, *gear);
-                    if (!map_qol::EquipmentMarks::visible(found, tracking::value[tracking::Equipment])) return true;
+                    if (g_pinRevealMode == PinRevealMode::FoundOnly ? found != 1
+                            : !map_qol::EquipmentMarks::visible(found, tracking::value[tracking::Equipment])) return true;
                     g_equipmentPins.push_back({gear, *reinterpret_cast<const int32_t*>(m + 0x14),
                                               *reinterpret_cast<const int32_t*>(m + 0x24), found});
                     addCountForHash(0x8ba7c122u);
@@ -6536,17 +6581,17 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     if (numQueries > 0) {
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (!IsGoldChest(c) || IsChestCurrentlyCleared(c)) continue;
-        if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
+        if (ChestPinHidden(client, c)) continue;
         ++unlootedGoldCount;
     }
     for (size_t c = kGoldChestCount; c < kWoodChestFirst; ++c) {
         if (IsChestCurrentlyCleared(c)) continue;
-        if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
+        if (ChestPinHidden(client, c)) continue;
         ++unlootedSilverCount;
     }
     for (size_t c = kWoodChestFirst; c < kEndChestFirst; ++c) {
         if (IsChestCurrentlyCleared(c)) continue;
-        if (exploredOnly && !IsPositionExploredByCharacter(client, kChestSpawns[c].px1, kChestSpawns[c].pz1)) continue;
+        if (ChestPinHidden(client, c)) continue;
         ++unlootedWoodCount;
     }
     }
@@ -7838,7 +7883,9 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
         if (quick) {
             if (nearestRow && (listAlways || (filterHash != nearestRow && RowHashOf(filterHash) != nearestRow))) return;
             if (!(wx >= 0 && wz >= 0 && wx <= 20000 && wz <= 20000) || RegionHidesAt(wx, wz)) return;
-            if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, static_cast<int32_t>(wx), static_cast<int32_t>(wz))) return;
+            if (candChest >= 0 ? ChestPinHidden(client, candChest) : candDeposit >= 0 ? DepositPinHidden(client, candDeposit)
+                                 : g_pinRevealMode == PinRevealMode::ExploredOnly && AreaPinHidden(client, static_cast<int32_t>(wx), static_cast<int32_t>(wz)))
+                return;
             if (candDeposit >= 0 && KnowledgeGrayed(candDeposit)) return;
             if (candChest >= 0 && IsChestCurrentlyCleared(candChest)) return;
         }
@@ -7904,7 +7951,8 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
                     isFilterOn = true;
                 }
             }
-            if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsMarkerShownForExploredPins(client, m, origHash)) {
+            if ((g_pinRevealMode == PinRevealMode::ExploredOnly || g_pinRevealMode == PinRevealMode::FoundOnly) &&
+                !IsMarkerShownForExploredPins(client, m, origHash)) {
                 if (quick) continue;
                 isFilterOn = false;
             }
@@ -7961,14 +8009,12 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
 
     // 2. Scan Gold & Silver Chests directly from kChestSpawns so filtered-out counts work even when disabled
     for (size_t c = 0; c < kTotalChestCount; ++c) {
-        if (IsClam(c) || (IsChestCurrentlyCleared(c) && g_lootedChestMode==0)) continue; // (clams: the Pearl spots, below)
+        if (IsClam(c) || (IsChestCurrentlyCleared(c) && LootedChestsMode()==0)) continue; // (clams: the Pearl spots, below)
         const ChestSpawn& sp = kChestSpawns[c];
         uint32_t chestHash = ChestTypeHash(c);
         if (nearestRow && chestHash != nearestRow) continue;
         bool isFilterOn = ChestRowEnabled(c) && ChestsOnThisMap();
-        if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, sp.px1, sp.pz1)) {
-            isFilterOn = false;
-        }
+        if (ChestPinHidden(client, c)) isFilterOn = false;
         const char* typeLabel = c>=kEndChestFirst ? umm_lang::T(umm_lang::Str::DungeonSpoils) : IsGoldChest(c) ? umm_lang::T(umm_lang::Str::GoldChest)
                                 : !IsWoodChest(c)       ? umm_lang::T(umm_lang::Str::SilverChest)
                                                         : WoodChestName();
@@ -7987,9 +8033,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
         if (dep.ore==kSoulsFirst && MissedSoul(d)) continue;
         if (nearestRow && OreHash(dep.ore) != nearestRow) continue;
         bool isFilterOn = g_oreEnabled[dep.ore] && !HiddenSpot(d);
-        if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) {
-            isFilterOn = false;
-        }
+        if (DepositPinHidden(client, d)) isFilterOn = false;
         // Lore notes and bosses by their own names ("Armored Fell Thunderbrute"), under their row's name
         const char* name = IsKnowledgeDeposit(d) ? KnowledgeSpotName(d) : OreName(dep.ore);
         candDeposit = static_cast<int32_t>(d);
@@ -8003,7 +8047,7 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
             const auto hash = OreHash(kCapsulesFirst);
             const char* name = OreName(kCapsulesFirst);
             const bool visible = g_oreEnabled[kCapsulesFirst] &&
-                (g_pinRevealMode != PinRevealMode::ExploredOnly || IsPositionExploredByCharacter(client, spot.x, spot.z));
+                !AreaPinHidden(client, static_cast<int32_t>(spot.x), static_cast<int32_t>(spot.z));
             processCandidate(spot.x, spot.z, hash, hash, visible, false, name, name);
         }
     }
@@ -9071,6 +9115,7 @@ void QuickLocate(uint8_t* client, uint8_t* mapState, uint32_t row, const std::st
 
 #include "knowledge.inl"
 #include "creature_live.inl"
+#include "pins_found.inl"
 #include "summon_progress.inl"
 
 // Swap the affected fields only. The swapped-out state becomes the redo step.
@@ -9139,6 +9184,7 @@ void ReplayMark(MarkStep& step) {
 #include "levels.inl"
 #include "hd_pool.inl"
 #include "halls.inl"
+#include "shroud_progress.inl"
 #include "hd_world.inl"
 #include "ground_areas.inl"
 #include "roads.inl"
@@ -9162,10 +9208,9 @@ const char* CursorChestTarget(double* xyz) {
     const size_t c = ChestNearCursor(cursor[0], cursor[1], g_cursorZoom, [](size_t i) {
         const auto& sp = kChestSpawns[i];
         if (IsClam(i) || !ChestRowEnabled(i) || (!ChestsOnThisMap() && !FindPickedChest(i)) ||
-            (!g_lootedChestMode && IsChestCurrentlyCleared(i)) || halls::MapHidesChest(i) ||
+            (!LootedChestsMode() && IsChestCurrentlyCleared(i)) || halls::MapHidesChest(i) ||
             RegionHidesAt(sp.px1, sp.pz1)) return false;
-        return g_pinRevealMode != PinRevealMode::ExploredOnly ||
-               IsPositionExploredByCharacter(g_mapFrameClient, sp.px1, sp.pz1);
+        return !ChestPinHidden(g_mapFrameClient, i);
     });
     if (c == kTotalChestCount) return nullptr;
     const auto& sp = kChestSpawns[c];
@@ -9387,19 +9432,19 @@ void DrawRefilledChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* cl
     const float left = rootRect[0], top = rootRect[1];
     const float right = left + (rootRect[2] > 100.0f ? rootRect[2] : 1920.0f);
     const float bottom = top + (rootRect[3] > 100.0f ? rootRect[3] : 1080.0f);
-    const bool exploredOnly = g_pinRevealMode == PinRevealMode::ExploredOnly;
+    const int lootedMode = LootedChestsMode();
     const float kIconHalf = 13.0f, kCheck = 14.0f*tracking::Scale();
     for (size_t c = 0; c < kTotalChestCount; ++c) {
         if (IsWoodChest(c)) continue;
         if (!ChestCheck(c)) continue;
-        if (IsChestCurrentlyCleared(c) && (g_lootedChestMode==0 || (g_lootedChestMode==1 && tracking::Scale()==1.f))) continue;
+        if (IsChestCurrentlyCleared(c) && (lootedMode==0 || (lootedMode==1 && tracking::Scale()==1.f))) continue;
         if (!ChestRowEnabled(c) || (!ChestsOnThisMap() && !FindPickedChest(c))) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float x = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f;
         const float z = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f;
         const float sx = originX + x * zoom, sy = originY + (mapWorldH - z) * zoom;
         if (sx < left || sx > right || sy < top + 114.0f || sy > bottom) continue;
-        if (exploredOnly && !IsPositionExploredByCharacter(client, sp.px1, sp.pz1)) continue;
+        if (ChestPinHidden(client, c)) continue;
         // Its icon's rules: Region > Hide, and the Hollow Halls' corner (or another hall on a dungeon map)
         if (RegionHidesAt(x, z) || halls::MapHidesChest(c)) continue;
         const float a = OutsideFocusedRegion(x, z) ? 0.3f : 1.0f; // Region > Dim, as the icon
@@ -9886,9 +9931,12 @@ bool g_spreadDrawingRing = false; // (unused: kept for the title code's check)
 // The cursor on the card: the map under it takes no hover, title, click or wheel
 // the list is up: no single pin's name with it (the user, 2026-11-14)
 bool StackListShowing() { return g_iconSpread.active && GetTickCount64() - g_iconSpread.lastFrame <= 150; }
+// Not with a controller: its pointer is the middle of the view, so the map panned until the card lay under it, and with
+// the map's input then taken neither stick nor button could move it off again, only the recentering, another tab or the
+// mouse (wulfstar1, 2026-12-24; since 1.4.5, when the controller got the game's own pointer)
 bool SpreadBlocksMapInput() {
     const IconSpread& sp = g_iconSpread;
-    if (!sp.active || GetTickCount64() - sp.lastFrame > 150 || !g_mapCursorIn) return false;
+    if (!sp.active || GetTickCount64() - sp.lastFrame > 150 || !g_mapCursorIn || UsingGamepad()) return false;
     return g_mapCursor[0] >= sp.cardX && g_mapCursor[0] <= sp.cardX + sp.cardW && g_mapCursor[1] >= sp.cardY &&
            g_mapCursor[1] <= sp.cardY + sp.cardH;
 }
@@ -10089,9 +10137,8 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
             const int gy = MapThinCell((mapWorldH - dep.z) * zoom, top - originY, cell);
             if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH && taken[static_cast<size_t>(gy) * gridW + gx]) return false;
         }
-        const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll &&
-                                !IsPositionExploredByCharacter(client, dep.x, dep.z);
-        if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) return false;
+        if (DepositPinHidden(client, d)) return false;
+        const bool unexplored = PinFaded(client, dep.x, dep.z);
         // A lore note read / a boss defeated: the check mark; hidden or greyed like looted chests while it stays so (a
         // boss that came back keeps its check mark, not greyed)
         const bool activeMark=KnowledgeGrayed(d), checked=SpotCheck(d,activeMark), done=activeMark && CompletionMode(d)!=tracking::Show;
@@ -10151,7 +10198,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         const size_t d = pd.d;
         const OreDeposit& dep = kOreDeposits[d];
         if (pd.sy < top + kMapBannerBottom || EquipmentDeposit(d,halls::g_mapDungeon)) continue;
-        if (g_pinRevealMode == PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client, dep.x, dep.z)) continue;
+        if (DepositPinHidden(client, d)) continue;
         if (d!=g_revealedQuestSpot && HiddenSpot(d)) continue;
         if ((OutsideFocusedRegion(dep.x, dep.z) && g_regionOutsideHide) || halls::MapHidesAt(dep.x, dep.topY, dep.z, IsKnowledgeDeposit(d)))
             continue;
@@ -10268,8 +10315,9 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         if (out.size() < 2) out.clear();
     };
     if (g_spreadPins && haveCursor && !menuOpen && !g_drawExclusion.active) {
-        const bool inCard = sp.active && mx >= sp.cardX - 12.0f && mx <= sp.cardX + sp.cardW + 12.0f && my >= sp.cardY - 12.0f &&
-                            my <= sp.cardY + sp.cardH + 12.0f;
+        // (a controller has nothing to do on the card: it goes once the pointer is off the stack)
+        const bool inCard = sp.active && !UsingGamepad() && mx >= sp.cardX - 12.0f && mx <= sp.cardX + sp.cardW + 12.0f &&
+                            my >= sp.cardY - 12.0f && my <= sp.cardY + sp.cardH + 12.0f;
         bool onStack = false;
         if (sp.active)
             for (const SpreadMember& mb : sp.members) {
@@ -10337,8 +10385,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         for (const auto& c : g_liveCapsules) {
             const float sx = originX + c.x * zoom, sy = originY + (mapWorldH - c.z) * zoom;
             if (sx < left - size || sx > right + size || sy < top - size || sy > bottom + size) continue;
-            if (halls::MapHides(c.x,c.z) || (g_pinRevealMode == PinRevealMode::ExploredOnly &&
-                !IsPositionExploredByCharacter(client,c.x,c.z))) continue;
+            if (halls::MapHides(c.x,c.z) || AreaPinHidden(client,static_cast<int32_t>(c.x),static_cast<int32_t>(c.z))) continue;
             const bool outside = OutsideFocusedRegion(c.x,c.z);
             if (outside && g_regionOutsideHide) continue;
             const bool banner = sy < top + kMapBannerBottom;
@@ -10762,10 +10809,8 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
         if (sx < left - size || sx > right + size || sy < top - size || sy > bottom + size) continue;
         if (EquipmentChest(x,sp.py1+sp.py0/65536.f,z,dungeonMap ? halls::g_mapDungeon : -1)) continue;
         const bool cleared = IsChestCurrentlyCleared(c);
-        if (cleared && g_lootedChestMode == 0) continue;
-        const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll &&
-                                !IsPositionExploredByCharacter(client, sp.px1, sp.pz1);
-        if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
+        if ((cleared && LootedChestsMode() == 0) || ChestPinHidden(client, c)) continue;
+        const bool unexplored = PinFaded(client, sp.px1, sp.pz1);
         const bool outside = OutsideFocusedRegion(x, z); // Map Key > Region
 #ifdef UMM_DEV_BRIDGE
         ++s_devSeen;
@@ -10782,7 +10827,7 @@ void DrawWoodChestsOnMap(void* widgetRaw, const float* rootRect, uint8_t* client
             t = 1;
         }
         const bool underBanner = sy < top + kMapBannerBottom;
-        const bool dim = (cleared && g_lootedChestMode==1) || (unexplored && g_pinRevealMode == PinRevealMode::Hybrid);
+        const bool dim = (cleared && LootedChestsMode()==1) || unexplored;
         const float alpha = (dim ? 0.55f : 1.0f) * (underBanner ? 0.22f : 1.0f) * (outside ? 0.3f : 1.0f);
         if (backing) {
             DrawAssetRectAbs(widgetRaw, kCirclePrimitive, sx - half - 2.0f, sy - half - 2.0f, size + 4.0f, size + 4.0f,
@@ -10853,6 +10898,11 @@ const char* RowText(const MarkerRowSpec& row) {
         int state; // 0 not tried, 1 have it, 2 none
     };
     static GameName names[] = {{0xa17072beu, {}, 0}, {0x4293eae5u, {}, 0}, {0x1095684eu, {}, 0}};
+    static int builtFor = -1;
+    if (const int lang = static_cast<int>(umm_lang::Current()); builtFor != lang) {
+        for (auto& name : names) name.state = 0;
+        builtFor = lang;
+    }
     if (IsOreHash(row.typeHash)) return OreName(OreIndexOf(row.typeHash));
     if (umm_lang::FollowsGame() && umm_lang::Current() != umm_lang::Lang::English) {
         for (auto& name : names) {
@@ -10914,7 +10964,7 @@ void ApplyPresetSettings(uint8_t* client, const PresetSettings& s) {
     if (!s.has) return; // a built-in preset: filters only
     const FogRevealMode fog = static_cast<FogRevealMode>(std::max(0, std::min(2, s.fog)));
     if (fog != g_fogRevealMode) ApplyFogRevealMode(fog);
-    const auto pins = static_cast<PinRevealMode>(std::max(0, std::min(2, s.pins)));
+    const auto pins = static_cast<PinRevealMode>(std::max(0, std::min(kPinRevealModes - 1, s.pins)));
     const int looted = s.looted;
     if (pins != g_pinRevealMode || looted != g_lootedChestMode) g_chestLootDirty = true;
     g_pinRevealMode = pins;
@@ -11022,10 +11072,12 @@ float SettingsCardWidth() {
         TextWidth(T(Str::HdMap)),
         TextWidth(T(Str::MapShroud)) + 14.0f, // indented under HD Map
         TextWidth(T(Str::BasePhoto)) + 14.0f, // the same
+        TextWidth(T(Str::ShroudRootProgress)) + OnOffBadgeWidth() + 24.0f,
         TextWidth(T(Str::ShroudIslandBorders)) + 14.0f + OnOffBadgeWidth() + 24.0f, // the same, with its badge
         TextWidth(T(Str::DayNightMap)) + 14.0f + OnOffBadgeWidth() + 24.0f, // the same
         TextWidth(T(Str::WorldScaleBar)),
         TextWidth(T(Str::MapTips)),
+        TextWidth(T(Str::GlowSwitches)),
         TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
@@ -11175,6 +11227,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     if (g_creatureTipOpen || g_hdTipOpen) clicked = false; // (the notice over the card takes the click)
 
     bool changed = false;
+    const char* rowHint = nullptr; // what the choice under the pointer does, in a box beside the pointer
     auto isHov = [&](float rx, float ry, float rw, float rh) -> bool {
         PadTargetSeen(rx, ry, rw, rh);
         return haveCursor && mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
@@ -11308,7 +11361,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         fbx += fogBtnW + fogBtnGap;
     }
 
-    // Pin Reveal Mode Selector (PINS: EXPLORED | HYBRID | REVEAL ALL)
+    // Pin Reveal Mode Selector (PINS: FOUND | EXPLORED | HYBRID | REVEAL ALL)
     const float pinsY = fogY + kRowH + 2.0f;
     const float pinsBtnH = kRowH - 2.0f;
     DrawLabelAbs(sx + 10.0f, sy + pinsY, lay.fogLabelW - 6.0f, pinsBtnH,
@@ -11316,23 +11369,30 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
 
     struct PinModeButton {
         PinRevealMode mode;
-        umm_lang::Str label;
+        umm_lang::Str label, help;
     };
-    constexpr PinModeButton kPinBtns[3] = {
-        { PinRevealMode::ExploredOnly, umm_lang::Str::FogExplored },
-        { PinRevealMode::Hybrid,       umm_lang::Str::FogHybrid },
-        { PinRevealMode::RevealAll,    umm_lang::Str::FogRevealAll },
+    constexpr PinModeButton kPinBtns[kPinRevealModes] = {
+        { PinRevealMode::FoundOnly,    umm_lang::Str::PinsFound,    umm_lang::Str::PinsFoundTip },
+        { PinRevealMode::ExploredOnly, umm_lang::Str::FogExplored,  umm_lang::Str::PinsExploredTip },
+        { PinRevealMode::Hybrid,       umm_lang::Str::FogHybrid,    umm_lang::Str::PinsHybridTip },
+        { PinRevealMode::RevealAll,    umm_lang::Str::FogRevealAll, umm_lang::Str::PinsRevealAllTip },
     };
+    // as wide as their words where the card has the room, else narrower alike, the words with them
+    float pinWords = 0.0f;
+    for (const auto& b : kPinBtns) pinWords += umm_lang::TextWidth(T(b.label)) + 18.0f;
+    const float pinRoom = cardW - 10.0f - fogBtnStartX - (kPinRevealModes - 1) * fogBtnGap;
+    const float pinFit = std::min(1.0f, pinRoom / pinWords);
     float pbx = fogBtnStartX;
-    for (int pm = 0; pm < 3; ++pm) {
-        const float pinBtnW = lay.fogBtnW[pm];
+    for (int pm = 0; pm < kPinRevealModes; ++pm) {
+        const float pinBtnW = (umm_lang::TextWidth(T(kPinBtns[pm].label)) + 18.0f) * pinFit;
         bool active = (g_pinRevealMode == kPinBtns[pm].mode);
         bool hovPm = isHov(sx + pbx, sy + pinsY, pinBtnW, pinsBtnH);
         DrawKeyButtonAbs(widgetRaw, sx + pbx, sy + pinsY, pinBtnW, pinsBtnH, hovPm, active);
         uint32_t txtCol = active ? kActiveText : (hovPm ? kText : kTextMuted);
         DrawLabelAbs(sx + pbx, sy + pinsY, pinBtnW, pinsBtnH - 1.0f,
             umm_lang::T(kPinBtns[pm].label), txtCol, active ? 1.0f : 0.85f,
-            TextAlignH::Center, TextAlignV::Center);
+            TextAlignH::Center, TextAlignV::Center, nullptr, pinFit);
+        if (hovPm) rowHint = T(kPinBtns[pm].help);
         if (clicked && hovPm && g_pinRevealMode != kPinBtns[pm].mode) {
             g_pinRevealMode = kPinBtns[pm].mode;
             g_chestLootDirty = true;
@@ -11689,6 +11749,23 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && g_dottedBorders);
         if (clicked && hovRow) {
             g_dottedBorders = !g_dottedBorders;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    }
+
+    // Shroud Root Progress [ON / OFF]: the Shroud green where its root is destroyed, red where it still stands, with the
+    // roots' pins in the same colours (shroud_progress.inl). Only there while Deshrouded's own is on (the user, 2026-12-26)
+    if (shroud_progress::Available() && SetRowShown(secOpen, T(Str::ShroudRootProgress))) {
+        const bool usable = !g_vanillaWorldMap;
+        const bool hovRow = usable && isHov(sx + 8.0f, ry, cardW - 16.0f, kRowH);
+        if (hovRow) DrawFramedBoxAbs(widgetRaw, sx + 8.0f, ry, cardW - 16.0f, kRowH, kHoverFill, 0.85f, kGold, 0.7f, 4.0f);
+        DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::ShroudRootProgress), usable ? 0xffd6e6eeu : kOffText,
+                     usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, usable && shroud_progress::g_show);
+        if (clicked && hovRow) {
+            shroud_progress::g_show = !shroud_progress::g_show; // (the tiles follow at once: hd_world.inl kProgress)
             SaveMinimapConfig();
             changed = true;
         }
@@ -12296,9 +12373,32 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
     }
 
     // Keep the same search, controller targets and accordion as the other settings.
-    const char* trackingHint=nullptr;
     for (int i=0;i<tracking::Count;++i) {
         if (i==0) sectionBar(4,Str::SecMap,"TRACKING & COMPLETION");
+        if (i==tracking::HideGlow+1 && SetRowShown(secOpen, T(Str::GlowSwitches))) { // under Hide chest glow, as it looks
+            const char* label=T(Str::GlowSwitches);
+            const float by=ry+(kRowH-22.f)*.5f;
+            const float width=std::min(202.f,cardW*.48f), start=ctrlRight-width;
+            const float labelW=start-sx-18.f;
+            DrawLabelAbs(sx+12,ry,labelW,kRowH,label,0xffd6e6eeu,.96f,TextAlignH::Left,TextAlignV::Center,
+                nullptr,std::min(1.f,labelW/std::max(1.f,umm_lang::TextWidth(label)*1.6f)));
+            if (haveCursor && mx>=sx && mx<=sx+cardW && my>=ry && my<ry+kRowH) rowHint=T(Str::GlowSwitchesTip);
+            for (const bool on : {false,true}) {
+                const float x=on?start+width*.5f:start, w=on?width*.5f:width*.5f-3;
+                const bool active=g_glowSwitches==on, over=isHov(x,by,w,22);
+                const char* text=T(on?Str::On:Str::Off);
+                DrawKeyButtonAbs(widgetRaw,x,by,w,22,over,active);
+                DrawLabelAbs(x,by,w,22,text,active?kActiveText:over?kText:kTextMuted,1.f,TextAlignH::Center,TextAlignV::Center,
+                             nullptr,std::min(1.f,(w-4)/std::max(1.f,umm_lang::TextWidth(text)*1.5f)));
+                if (clicked && over && !active) {
+                    g_glowSwitches=on;
+                    changed=true;
+                    SaveMinimapConfig();
+                    break;
+                }
+            }
+            ry += kRowH;
+        }
         if (i==tracking::ChestMinutes) sectionBar(5,Str::SecMap,"RESPAWN TRACKING");
         const auto& opt=tracking::options[i];
         if (!SetRowShown(secOpen,opt.label)) continue;
@@ -12308,7 +12408,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         const float labelW=start-sx-18.f;
         DrawLabelAbs(sx+12,ry,labelW,kRowH,opt.label,0xffd6e6eeu,.96f,TextAlignH::Left,TextAlignV::Center,
             nullptr,std::min(1.f,labelW/std::max(1.f,umm_lang::TextWidth(opt.label)*1.6f)));
-        if (haveCursor && mx>=sx && mx<=sx+cardW && my>=ry && my<ry+kRowH) trackingHint=opt.help;
+        if (haveCursor && mx>=sx && mx<=sx+cardW && my>=ry && my<ry+kRowH) rowHint=opt.help;
         auto button=[&](float x,float w,const char* text,bool active,int next) {
             const bool over=isHov(x,by,w,22);
             DrawKeyButtonAbs(widgetRaw,x,by,w,22,over,active);
@@ -12337,8 +12437,8 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         }
         ry+=kRowH;
     }
-    if (trackingHint && !g_creatureTipOpen && !g_hdTipOpen) {
-        const auto help=WrapUiText(trackingHint,cardW-42);
+    if (rowHint && !g_creatureTipOpen && !g_hdTipOpen) {
+        const auto help=WrapUiText(rowHint,cardW-42);
         const float h=10.f+22.f*help.size();
         float y=my-h-16>sy ? my-h-16 : my+22;
         DrawFramedBoxAbs(widgetRaw,sx+6,y,cardW-12,h,kPanelFill,1.f,kGold,.92f,6.f);
@@ -12826,7 +12926,7 @@ void RestorePinsKey() {
     if (k.drawList) *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(k.drawList) + 0x35214) = k.savedDl;
 }
 #include "quest_card.inl"
-namespace altar_menu {void ResetConfirmation(); void DrawWarning(void*,const float*,const uint8_t*);}
+namespace altar_menu {void ResetConfirmation(); void DrawWarning(void*,const float*,const uint8_t*); void StepRename(uint8_t*);}
 
 struct MapPinsKey {
     explicit MapPinsKey(const uint8_t* widgetRaw, uint16_t key = kMapPinsKey) {
@@ -12887,6 +12987,9 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
     // DrawUnderRing; left uncleared, the labels of four passes piled up in it)
     g_ringQueue.clear();
     g_lastMapState = static_cast<uint8_t*>(mapStateVoid);
+#ifdef UMM_DEV_BRIDGE
+    ApplyDevMapView();
+#endif
     // A generation's first map frame: the game's text input flag an earlier generation left on (its search box typed
     // in at the reload) goes off, or Escape stays dead everywhere
     static bool s_inputChecked = false;
@@ -13698,6 +13801,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         UMM_FN_LAP(PerfMapWood);
         DrawGraveHeightsOnMap(root.raw, rootRect, client, mapState);
         if (g_townPortalsEnabled) DrawTownPortalsOnMap(root.raw, rootRect, mapState, pinCursor, pinX, pinY); // Town Portal's open portals
+        shroud_progress::DrawPinsOnMap(root.raw, rootRect, client, mapState, pinCursor, pinX, pinY);
         DrawFindPinsOnMap(root.raw, rootRect, mapState); // Find's search results
         UMM_FN_LAP(PerfMapGravesPortalsFind);
         pinsKey.Restore();
@@ -15987,11 +16091,37 @@ void DrawUnderBars(void* mapRootWidget) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+#ifdef UMM_DEV_BRIDGE
+// Dev "pinmenu <entity, hex>": the game's menu of that pin, in the middle of the map (no click, no pad)
+uint32_t g_devPinMenu = 0;
+void DevPinMenu(uint8_t* mapState) {
+    const uint32_t id = std::exchange(g_devPinMenu, 0u);
+    auto* client = GetUiClient();
+    if (!id || !client || mapState[0xf8]) return;
+    __try {
+        auto* arr = *reinterpret_cast<uint8_t**>(client + M.markerArrays[0]);
+        const auto n = *reinterpret_cast<uint64_t*>(client + M.markerCount0);
+        for (size_t i = 0; arr && i < n && i < 10000; ++i) {
+            auto* m = arr + i * 0xa0;
+            if (*reinterpret_cast<uint32_t*>(m + 4) != id) continue;
+            const float box[4] = {g_overlayRootRect[0] + g_overlayRootRect[2] * 0.5f - 14.0f, g_overlayRootRect[1] + g_overlayRootRect[3] * 0.5f - 14.0f, 28.0f, 28.0f};
+            std::memcpy(mapState + 0xe0, box, sizeof(box));
+            *reinterpret_cast<uint8_t**>(mapState + 0x542e8) = m;
+            return;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+#endif
 void WorldMapInputHook(void* mapRootWidget, uint8_t* mapState) {
     {
         greeneye::Lease lease; // released before the game's code runs on
         if (lease && g_worldMapModded && BlockWorldMapInput(mapState)) return;
         if (lease && kHdOnly && g_hdLiteHover) return;
+        if (lease) altar_menu::StepRename(mapState);
+#ifdef UMM_DEV_BRIDGE
+        if (lease && g_devPinMenu) DevPinMenu(mapState);
+#endif
     }
     // (the grey first, under what the map's own pass draws: after it, it covered the key hints' upper row, and the
     // whole bar once the hints took one row, 2026-11-14)
@@ -16073,7 +16203,7 @@ void DrawUnderRing(void* widget) {
     ++g_uiPassSerial; // (the map layer's pass: its own image lookups)
     // dev: the HD world map photo, in the game's own map layer at sub-layer 0x81: over the game's terrain (0x80), under
     // its fog of war (0x82), its markers, the roads and the key hints. (From the overlay it covered every game marker.)
-    if (hdworld::g_on.load() && g_lastMapState && !halls::MapActive()) {
+    if ((hdworld::g_on.load() || shroud_progress::Shown()) && g_lastMapState && !halls::MapActive()) {
         void* uiCtx = *reinterpret_cast<void**>(widget);
         void* drawList = uiCtx && g_getUiDrawList ? g_getUiDrawList(uiCtx) : nullptr;
         if (uiCtx) {
@@ -16081,6 +16211,11 @@ void DrawUnderRing(void* widget) {
             const uint16_t savedDl = drawList ? *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(drawList) + 0x35214) : 0;
             desk::SetSubLayer(uiCtx, drawList, saved, static_cast<uint8_t>(hdworld::g_subLayer.load()));
             hdworld::DrawOnMap(widget, g_overlayRootRect, g_lastMapState);
+            float zoom = 0.0f, originX = 0.0f, originY = 0.0f, worldH = 0.0f; // (no HD map: the roots' progress over the game's)
+            if (!(hdworld::g_on.load() && hdworld::Load()) && LevelMapView(g_lastMapState, zoom, originX, originY, worldH)) {
+                const float* r = g_overlayRootRect;
+                shroud_progress::DrawPlain(widget, r[0], r[1], r[0] + (r[2] > 100.0f ? r[2] : 1920.0f), r[1] + (r[3] > 100.0f ? r[3] : 1080.0f), originX, originY, zoom, worldH);
+            }
             *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(uiCtx) + 0x6ce8) = saved;
             if (drawList) *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(drawList) + 0x35214) = savedDl;
         }
@@ -16091,6 +16226,12 @@ void DrawUnderRing(void* widget) {
     g_mapLayerTick = GetTickCount64();
     if (g_roadsUnder && g_roadsMapState && g_worldMapModded) roads::DrawOnMap(widget, g_roadsRect, g_roadsMapState); // first: under the icons
     g_roadsUnder = false;
+    if (!kHdOnly && g_lastMapState && !halls::MapActive()) { // the Shroud of the root whose pin the pointer is on
+        float zoom = 0.0f, originX = 0.0f, originY = 0.0f, worldH = 0.0f;
+        const float* r = g_overlayRootRect;
+        if (LevelMapView(g_lastMapState, zoom, originX, originY, worldH))
+            shroud_progress::DrawLit(widget, r[0], r[1], r[0] + (r[2] > 100.0f ? r[2] : 1920.0f), r[1] + (r[3] > 100.0f ? r[3] : 1080.0f), originX, originY, zoom, worldH);
+    }
     for (const RingDraw& d : g_ringDrawing) {
         if (d.kind == 1) DrawIconRectAbs(widget, d.iconRef, d.x, d.y, d.w, d.h, d.rgba, d.alpha, d.brightness);
         else if (d.kind == 0) DrawAssetRectAbs(widget, d.asset, d.x, d.y, d.w, d.h, d.rgba, d.alpha, d.brightness);
@@ -16270,7 +16411,7 @@ void DrawMapFilterMenuHook(void* mapState) {
         {
             greeneye::Lease lease;
             if (lease) {
-                g_mapMenuDrawnTick = GetTickCount64();
+                g_mapMenuDrawnTick = GetTickCount64(), g_mapMenuFrames = 0;
                 HdOnlyMapLayer(mapState);
             }
         }
@@ -16283,7 +16424,7 @@ void DrawMapFilterMenuHook(void* mapState) {
     // calls on instead.
     {
         greeneye::Lease lease;
-        if (lease) g_mapMenuDrawnTick = GetTickCount64();
+        if (lease) g_mapMenuDrawnTick = GetTickCount64(), g_mapMenuFrames = 0;
         if (lease && !g_worldMapModded) desk::HideGameEdge(false); // the game's own map: its edge as it was
         if (lease && !g_worldMapModded && g_vanillaWorldMap && !g_modOff && g_origXInputGetState) {
             if (g_padKeyFocus) { // it was the pad that switched to the game's map
@@ -16616,15 +16757,10 @@ void LoadMinimapConfigBody() {
             if (keysWatch.Changed(GetMinimapConfigPath().c_str())) ReadMapKeys(false);
         }
     }
-    // The text language: decided once Steam is up (every frame until then), then logged once.
-    static bool languageLogged = false;
-    if (!languageLogged) {
-        const std::string cfgPath = GetMinimapConfigPath();
-        umm_lang::EnsureLanguage(cfgPath.c_str());
-        if (umm_lang::Decided()) {
-            languageLogged = true;
-            if (g_log) g_log("Language: %s", umm_lang::SteamCode(umm_lang::Current()));
-        }
+    // The text language: decided once the game's text or Steam is up, then followed when it changes in the game's settings
+    {
+        static const std::string cfgPath = GetMinimapConfigPath();
+        if (umm_lang::EnsureLanguage(cfgPath.c_str(), &ReadLocaText) && g_log) g_log("Language: %s", umm_lang::SteamCode(umm_lang::Current()));
     }
     if (g_minimapConfigLoaded) return;
     g_minimapConfigLoaded = true;
@@ -16665,6 +16801,8 @@ void LoadMinimapConfigBody() {
     minimap_players::playerColor = std::clamp(static_cast<int>(GetPrivateProfileIntA("MinimapV2", "PlayerColor", minimap_players::kDefaultColor, cfg.c_str())), 0, 16);
     g_worldScaleBar = GetPrivateProfileIntA("MinimapV2", "WorldScaleBar", 0, cfg.c_str()) != 0;
     g_mapTips = GetPrivateProfileIntA("MinimapV2", "MapTips", 1, cfg.c_str()) != 0;
+    shroud_progress::g_show = GetPrivateProfileIntA("MinimapV2", "ShroudRootProgress", 0, cfg.c_str()) != 0;
+    g_glowSwitches = GetPrivateProfileIntA("MinimapV2", "GlowSwitches", 1, cfg.c_str()) != 0;
     g_miniScaleBar = GetPrivateProfileIntA("MinimapV2", "MiniScaleBar", 0, cfg.c_str()) != 0;
     g_minimapDistances = GetPrivateProfileIntA("MinimapV2", "ShowDistances", 0, cfg.c_str()) != 0;
     auto readPercent = [&](const char* key, int fallback, int low, int high) {
@@ -16797,7 +16935,7 @@ void LoadMinimapConfigBody() {
     g_clockFormat = std::max(-1, std::min(1, static_cast<int>(GetPrivateProfileIntA("MinimapV2", "ClockFormat", -1, cfg.c_str()))));
     umm_lang::SetClockFormat(g_clockFormat);
     g_customMarkerScaleIdx = std::max(0, std::min(kMarkerScaleCount - 1, markerScaleIdx));
-    g_pinRevealMode = static_cast<PinRevealMode>(std::max(0, std::min(2, pinRevealMode)));
+    g_pinRevealMode = static_cast<PinRevealMode>(std::max(0, std::min(kPinRevealModes - 1, pinRevealMode)));
 
     g_chestResetRadiusMeters = std::max(0.0f, static_cast<float>(resetRadius));
     ApplyCustomMarkerScale();
@@ -16980,6 +17118,8 @@ void SaveMinimapConfig() {
     async_io::IniWrite("MinimapV2", "ShroudIslandBorders", hdworld::g_islandBorders.load() ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "DayNightMap", hdworld::g_dayNight.load() ? "1" : "0", cfg.c_str());
     async_io::IniWrite("MinimapV2", "MapTips", g_mapTips ? "1" : "0", cfg.c_str());
+    if (!kHdOnly) async_io::IniWrite("MinimapV2", "ShroudRootProgress", shroud_progress::g_show ? "1" : "0", cfg.c_str());
+    async_io::IniWrite("MinimapV2", "GlowSwitches", g_glowSwitches ? "1" : "0", cfg.c_str());
     {
         char tint[8];
         std::snprintf(tint, sizeof(tint), "%d", g_levelTintPct);
@@ -18100,10 +18240,12 @@ void DrawMinimapTerrain(uint8_t* client, void* widgetRaw,
                     stage = 4;
                     // The HD world map's photos over the game's terrain (sub-layer 0x81: under its fog of war at 0x82
                     // and everything the minimap draws after), inside the same clip, so the turn takes them along
-                    if (drawList && hdworld::g_on.load()) {
+                    if (drawList && (hdworld::g_on.load() || shroud_progress::Shown())) {
                         const uint16_t key = *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(uiCtx) + 0x6ce8);
                         desk::SetSubLayer(uiCtx, drawList, key, static_cast<uint8_t>(hdworld::g_subLayer.load()));
                         hdworld::DrawView(widgetRaw, vx, vy, vx + vw, vy + vh, originX, originY, zoom, kWorldSize);
+                        if (!(hdworld::g_on.load() && hdworld::Load()))
+                            shroud_progress::DrawPlain(widgetRaw, vx, vy, vx + vw, vy + vh, originX, originY, zoom, kWorldSize);
                         desk::SetSubLayer(uiCtx, drawList, key, static_cast<uint8_t>(key & 0xff));
                     }
                     stage = 5;
@@ -18880,9 +19022,9 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
 
                 // Respect PinRevealMode (Explored / Hybrid / Reveal All) for unexplored pins
-                const bool isUnexploredPin = (pinMode != PinRevealMode::RevealAll) &&
-                                             !IsMarkerExplored(client, m, origHash);
-                if (pinMode == PinRevealMode::ExploredOnly && !IsMarkerShownForExploredPins(client, m, origHash)) {
+                const bool isUnexploredPin = pinMode == PinRevealMode::Hybrid && !IsMarkerExplored(client, m, origHash);
+                if ((pinMode == PinRevealMode::ExploredOnly || pinMode == PinRevealMode::FoundOnly) &&
+                    !IsMarkerShownForExploredPins(client, m, origHash)) {
                     continue;
                 }
 
@@ -18890,6 +19032,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 const bool isCleared = !rumorHere && (nativeDone || (normHash == kCompletedQuestTypeHash) || visitedSanctum || (handDone && !vanillaData));
                 if (vanillaData && hideClearedOnBigMap && isCleared && normHash != kCompletedQuestTypeHash) continue;
 
+                if (!vanillaData && normHash == kElixirWellRowHash && shroud_progress::Shown() && shroud_progress::Covers(m)) continue; // (its pin in the root's colour)
                 uint32_t displayHash = (normHash == kCompletedQuestTypeHash)
                                            ? GetQuestFilterHashForMarkerId(savedId08, false)
                                            : normHash;
@@ -18945,7 +19088,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 if (sortCat == 4) {
                     iconSize *= customScale;
                 }
-                if ((isUnexploredPin && pinMode == PinRevealMode::Hybrid) || IsMarkerUndiscovered(m, origHash)) {
+                if (isUnexploredPin || IsMarkerUndiscovered(m, origHash)) {
                     tint = 0xFF8C9296u;
                     alpha = 0.52f;
                 }
@@ -18988,8 +19131,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
 
             for (size_t c = 0; c < kTotalChestCount; ++c) {
                 const bool chestCleared = IsChestCurrentlyCleared(c);
-                if (chestCleared && g_lootedChestMode == 0) continue;
-                const bool dimChest=chestCleared && g_lootedChestMode==1;
+                if (chestCleared && LootedChestsMode() == 0) continue;
+                const bool dimChest=chestCleared && LootedChestsMode()==1;
                 const bool isGold = IsGoldChest(c), isWood = IsWoodChest(c);
                 if (!ChestRowEnabled(c)) continue;
 
@@ -19008,11 +19151,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 }
                 if (halls::MinimapHidesChest(c, playerX, playerY, playerZ)) continue; // another Hollow Hall's
 
-                const bool chestUnexplored = (g_pinRevealMode != PinRevealMode::RevealAll) &&
-                                             !IsPositionExploredByCharacter(client, sp.px1, sp.pz1);
-                if (chestUnexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) {
-                    continue;
-                }
+                if (ChestPinHidden(client, c)) continue;
+                const bool chestUnexplored = PinFaded(client, sp.px1, sp.pz1);
 
                 float sx = vcx + dxMeters * pxPerMeterX;
                 float sy = vcy - dzMeters * pxPerMeterY;
@@ -19024,7 +19164,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 float iconSize = (isGold ? 16.5f : isWood ? 14.0f : 15.5f) * btnScale;
                 uint32_t tint = isGold ? 0xFF38C8FFu : isWood ? kWoodChestTint : 0xFFE8E4DCu;
                 float alpha = 0.96f;
-                if (dimChest || (chestUnexplored && g_pinRevealMode == PinRevealMode::Hybrid)) {
+                if (dimChest || chestUnexplored) {
                     tint = isGold ? 0xFF6894ACu : isWood ? kWoodChestDimTint : 0xFF909498u;
                     alpha = dimChest ? 0.50f : 0.55f;
                 }
@@ -19081,9 +19221,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                 if (std::abs(dxMeters) > radiusMeters * 1.04f || std::abs(dzMeters) > radiusMeters * 1.04f) continue;
                 // in a vault or spire: only your floor's (as its chests)
                 if (knowHavePlayerY && halls::MinimapOtherFloor(dep.x, dep.topY, dep.z, playerX, knowPlayerY, playerZ)) continue;
-                const bool unexplored = (g_pinRevealMode != PinRevealMode::RevealAll) &&
-                                        !IsPositionExploredByCharacter(client, dep.x, dep.z);
-                if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
+                if (DepositPinHidden(client, d)) continue;
+                const bool unexplored = PinFaded(client, dep.x, dep.z);
                 const float sx = vcx + dxMeters * pxPerMeterX + StackSide(d) * 13.0f * btnScale * 0.6f;
                 const float sy = vcy - dzMeters * pxPerMeterY;
                 if (sx < vx + iconPad * 0.5f || sx > vx + vw - iconPad * 0.5f ||
@@ -19119,7 +19258,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             const bool haveLiveY = LocalPlayerY(client, liveY);
             for (const creature_live::LiveCreature& c : creature_live::Nearby(playerX, playerZ, 75.0f)) {
                 const int row = creature_live::ShownRow(c.model);
-                if (row < 0) continue;
+                if (row < 0 || (g_pinRevealMode == PinRevealMode::FoundOnly && !pins_found::RowFound(row))) continue;
                 float dxMeters = c.x - playerX, dzMeters = c.z - playerZ;
                 MmRotate(dxMeters, dzMeters);
                 if (dxMeters * dxMeters + dzMeters * dzMeters > 75.0f * 75.0f) continue;
@@ -19144,7 +19283,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
             const bool haveY=LocalPlayerY(client,y);
             for (const auto& c : g_liveCapsules) {
                 if (haveY && halls::MinimapOtherFloor(c.x,c.y,c.z,playerX,y,playerZ)) continue;
-                if (g_pinRevealMode==PinRevealMode::ExploredOnly && !IsPositionExploredByCharacter(client,c.x,c.z)) continue;
+                if (AreaPinHidden(client,static_cast<int32_t>(c.x),static_cast<int32_t>(c.z))) continue;
                 float dx=c.x-playerX, dz=c.z-playerZ;
                 MmRotate(dx,dz);
                 const float sx=vcx+dx*pxPerMeterX, sy=vcy-dz*pxPerMeterY;
@@ -19248,6 +19387,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         if (!vanillaData && g_townPortalsEnabled)
             DrawTownPortalsOnMinimap(anchor.raw, vcx, vcy, playerX, playerZ, radiusMeters, pxPerMeterX, pxPerMeterY, btnScale);
         // Find's search results (find_pins.inl)
+        if (!vanillaData) shroud_progress::DrawPinsOnMinimap(anchor.raw, client, vcx, vcy, playerX, playerZ, radiusMeters, pxPerMeterX, pxPerMeterY, btnScale);
         if (!vanillaData) DrawFindPinsOnMinimap(anchor.raw, vcx, vcy, playerX, playerZ, radiusMeters, pxPerMeterX, pxPerMeterY, btnScale);
 
         UMM_FN_LAP(PerfMmPortalsFind);
@@ -23734,15 +23874,16 @@ void DrawInner(uint8_t* client, void* w) {
         // 2026-11-29)
         if (halls::InCorner(px, pz) && halls::MinimapHidesChest(c, px, py, pz)) continue;
         const bool cleared = IsChestCurrentlyCleared(c);
-        if (cleared && g_lootedChestMode == 0) continue;
+        if (cleared && LootedChestsMode() == 0) continue;
+        if (g_pinRevealMode == PinRevealMode::FoundOnly && ChestPinHidden(client, c)) continue;
         if (!toScreen(x, y + 0.6f, z, sx, sy)) continue;
         const bool wood = IsWoodChest(c);
         const void* icon = wood ? icons[2] : IsGoldChest(c) ? icons[0] : icons[1];
         if (!icon) continue;
         const float size = 22.0f, half = size * 0.5f;
-        DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 3.0f, sy - half - 3.0f, size + 6.0f, size + 6.0f, 0xff0a0e10u, cleared && g_lootedChestMode==1 ? 0.4f : 0.7f);
+        DrawAssetRectAbs(w, kCirclePrimitive, sx - half - 3.0f, sy - half - 3.0f, size + 6.0f, size + 6.0f, 0xff0a0e10u, cleared && LootedChestsMode()==1 ? 0.4f : 0.7f);
         DrawIconRectAbs(w, icon, sx - half, sy - half, size, size, wood ? kWoodChestTint : IsGoldChest(c) ? 0xff3cc8ffu : 0xffd9d9d9u,
-                        cleared && g_lootedChestMode==1 ? 0.55f : 1.0f);
+                        cleared && LootedChestsMode()==1 ? 0.55f : 1.0f);
         if (ChestCheck(c))
             DrawAssetRectAbs(w, kCheckmarkPrimitive, sx + half - 9*tracking::Scale(), sy + half - 9*tracking::Scale(), 13*tracking::Scale(), 13*tracking::Scale(), 0xFFFFFFFFu, 0.95f, 1.12f);
         hover(sx, sy, LiveChestName(c), x, y, z, nullptr, true);
@@ -23759,8 +23900,8 @@ void DrawInner(uint8_t* client, void* w) {
             if (kOreAreaColors[dp.ore] != 0 || CreatureSpawnHidden(dp.ore) || EquipmentDeposit(i,d)) continue;
             const float x = static_cast<float>(dp.x) + 0.5f, y = static_cast<float>(dp.topY), z = static_cast<float>(dp.z) + 0.5f;
             if (!inRange(x, y, z)) continue;
-            const bool unexplored = g_pinRevealMode != PinRevealMode::RevealAll && !IsPositionExploredByCharacter(client, dp.x, dp.z);
-            if (unexplored && g_pinRevealMode == PinRevealMode::ExploredOnly) continue;
+            if (DepositPinHidden(client, i)) continue;
+            const bool unexplored = PinFaded(client, dp.x, dp.z);
             const bool activeMark=KnowledgeGrayed(i), checked=SpotCheck(i,activeMark), done=activeMark && CompletionMode(i)!=tracking::Show;
             if (done && CompletionMode(i)==tracking::Hide) continue;
             const void* icon = DepositIcon(i);
@@ -24611,8 +24752,9 @@ void Draw(uint8_t* client) {
         if (client && MapScreen(client[0x1cd8]) && g_worldMapModded && g_dungeonMaps) return;
         StopEmbedded();
     }
-    if (g_photo && g_on && (!client || (client[0x1cd8] != 5 && client[0x1cd8] != 10))) g_on = false; // (the map or the Skills page was closed: never on screen)
-    if (client && (client[0x1cd8] == 5 || client[0x1cd8] == 10) && g_photo && g_on) { // no layer of its own, no keys: only the camera and what it needs
+    const bool behindMap = client && map_screen::CoversWorld(client[0x1cd8], g_mapMenuFrames, false);
+    if (g_photo && g_on && !behindMap) g_on = false; // (the map or the Skills page was closed: never on screen)
+    if (behindMap && g_photo && g_on) { // no layer of its own, no keys: only the camera and what it needs
         UiState();
         g_client = client;
         SetClientNear(GameClientOf(client), true);
@@ -24938,6 +25080,8 @@ const std::vector<PresetMoreItem>& PresetMoreItems() {
         pct("FogRevealPct", g_fogRevealPct, 50, 500);
         flag("WorldScaleBar", g_worldScaleBar);
         flag("MapTips", g_mapTips);
+        if (!kHdOnly) flag("ShroudRootProgress", shroud_progress::g_show);
+        flag("GlowSwitches", g_glowSwitches);
         flag("StackedPinsList", g_spreadPins);
         flag("HoverPanels", g_hoverPanels);
         flag("LevelNumbers", g_levelNumbers);
@@ -25047,6 +25191,7 @@ void PlayStateUiHook() {
     }
     greeneye::Lease lease;
     if (lease) {
+        if (g_mapMenuFrames < 1000 && UiDrawPassNow()) ++g_mapMenuFrames;
         TintNativePlayerIcons();
         PollModOffKey();
         SyncWorldMapMode();
@@ -25272,7 +25417,7 @@ bool ShouldDimWorldMapMarker(uint8_t* client, uint8_t* m, bool* outIsCustomPlaye
 
     if (!isCustomPlayerPin && MarkerOutsideFocusedRegion(m)) return true;
     if (isChest) {
-        const bool lootedDim = g_lootedChestMode==1 && IsChestCurrentlyCleared((uid & 0xffffu)-1u);
+        const bool lootedDim = LootedChestsMode()==1 && IsChestCurrentlyCleared((uid & 0xffffu)-1u);
         const bool hybridDim = (g_pinRevealMode == PinRevealMode::Hybrid && client &&
                                 !IsPositionExploredByCharacter(client,
                                                                *reinterpret_cast<int32_t*>(m + 0x14),
@@ -26318,6 +26463,7 @@ void DrawWorldMapMarkerIconHook(void* mapState, uint8_t* m, uint8_t* drawParams)
     if (lease && g_worldMapModded && (MarkerHiddenOnMap(m) || SkipInteriorPin(m))) return;
     if (lease && g_worldMapModded && UnderLocator(static_cast<uint8_t*>(mapState), m, drawParams)) return; // the locator on top
     if (lease && g_worldMapModded && m) NoteCursorIcon(static_cast<uint8_t*>(mapState), m, drawParams);
+    if (lease && g_worldMapModded && !halls::MapActive() && shroud_progress::Shown() && shroud_progress::Covers(m)) return; // (its pin in the root's colour)
     if (lease && g_worldMapModded && m && halls::MapActive() && IsCustomPinMarker(m)) {
         if (g_liveWorldMap) return; // DrawInner projects custom pins and handles their menus.
         DrawPinOverDungeonPicture(mapState, m, drawParams);
@@ -26554,6 +26700,11 @@ bool CaptureOp(const char* value) {
         for (bool& c : g_settingsSecClosed) c = true;
         g_settingsSecClosed[0] = false;
     }
+    else if (std::strncmp(value, "basephoto at ", 13) == 0) { // dev: "basephoto at <x>,<z>": as if the player stood there (0,0: where they are)
+        int ax = 0, az = 0;
+        std::sscanf(value + 13, "%d,%d", &ax, &az);
+        base_photo::g_testX = ax, base_photo::g_testZ = az;
+    }
     else if (std::strncmp(value, "basephoto outside ", 18) == 0) base_photo::g_testOutside = std::atoi(value + 18); // dev: the button as if in no base
     else if (std::strcmp(value, "basephoto now") == 0) base_photo::g_force = 1; // dev: one now, whatever the hour (the map must be open, the player in a base)
     else if (std::strcmp(value, "grab probe") == 0) vein_surface::grab::g_ask = 1; // dev: what the copy-back depends on, to the log (reads only)
@@ -26630,7 +26781,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
     if (!status && !worldMap && !hud) return -2;
 #endif
     bool changed = false;
-    const int mode = std::strcmp(value, "explored") == 0 ? 0 : std::strcmp(value, "hybrid") == 0 ? 1 : std::strcmp(value, "reveal_all") == 0 ? 2 : -1;
+    const int mode = std::strcmp(value, "explored") == 0 ? 0 : std::strcmp(value, "hybrid") == 0 ? 1 : std::strcmp(value, "reveal_all") == 0 ? 2 : std::strcmp(value, "found") == 0 ? 3 : -1;
     if (status) {}
     else if (std::strcmp(action,"settings")==0 && (std::strcmp(value,"tracking")==0 || std::strcmp(value,"respawn")==0)) {
         for (bool& closed:g_settingsSecClosed) closed=true;
@@ -26641,7 +26792,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         (worldMap ? g_settingsOpen : g_minimapSettingsOpen) = std::strcmp(value, "open") == 0;
     } else if (std::strcmp(action, "panel") == 0 && (std::strcmp(value, "expand") == 0 || std::strcmp(value, "collapse") == 0)) {
         g_panelCollapsed = std::strcmp(value, "collapse") == 0;
-    } else if (std::strcmp(action, "fog") == 0 && mode >= 0) {
+    } else if (std::strcmp(action, "fog") == 0 && mode >= 0 && mode <= 2) {
         ApplyFogRevealMode(static_cast<FogRevealMode>(mode));
         SaveMinimapConfig();
         changed = true;
@@ -27121,6 +27272,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         }
     } else if (std::strcmp(action,"objectivecheck")==0) {
         if(value) objectiveCheck.store(uint32_t(std::strtoul(value,nullptr,16)));
+    } else if (std::strcmp(action, "pinmenu") == 0) {
+        g_devPinMenu = uint32_t(std::strtoul(value, nullptr, 16));
     } else if (std::strcmp(action,"altarread")==0) {
         unsigned total=0,matched=0;
         auto arr=*reinterpret_cast<uint8_t**>(client+M.markerArrays[0]);
@@ -27142,6 +27295,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         const int mode = MapHoveredIcon(xyz);
         if (g_log) g_log("Hover destination mode %d at %.3f %.3f %.3f",mode,xyz[0],xyz[1],xyz[2]);
     } else if (std::strcmp(action, "cursor") == 0) {
+        if (DevMapView(value)) return true;
         if (std::strcmp(value, "off") == 0) g_devCursor[0] = g_devCursor[1] = -1.0f;
         else if (std::sscanf(value, "%f,%f", &g_devCursor[0], &g_devCursor[1]) != 2) g_devCursor[0] = g_devCursor[1] = -1.0f;
         DWORD pid = GetCurrentProcessId();
@@ -27304,9 +27458,13 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
     } else if (std::strcmp(action, "dungeonmaps") == 0 && (std::strcmp(value, "on") == 0 || std::strcmp(value, "off") == 0)) {
         SetDungeonMaps(std::strcmp(value, "on") == 0); // Settings > Advanced > Dungeon Maps
     } else if (std::strcmp(action, "gg") == 0 && hud) {
-        // G G without the keys: the chests and veins around you
-        chest_glow::LightNearbyChests(client);
-        vein_sight::LightNearby(client);
+        // G G without the keys: the chests and veins around you ("fake kind,x,y,z": g_devGlow)
+        if (std::strncmp(value, "fake", 4) == 0) {
+            int kind = 0;
+            SwitchSpot s{};
+            if (std::sscanf(value + 4, " %d,%f,%f,%f", &kind, &s.x, &s.y, &s.z) == 4) s.kind = static_cast<uint8_t>(kind), chest_glow::g_devGlow.push_back(s);
+            else chest_glow::g_devGlow.clear();
+        } else chest_glow::g_devGG = true;
     } else if (std::strcmp(action, "regions") == 0) {
         // The Map Key's regions shown, as a bit mask ("3": Springlands and Revelwood)
         g_regionMask = static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) & kAllRegionsMask;
@@ -27683,6 +27841,7 @@ bool InstallMapKeyPanelHook(LogFn logger) {
     if (g_menuAddEntry) g_menuEntryCount = M.menuEntryCount, g_menuEntrySize = M.menuEntrySize;
     if (uint8_t* fn = M.dungeonEntry ? M.menuButton : nullptr)
         g_origMenuButton = reinterpret_cast<MenuButtonFn>(InstallHook(fn, reinterpret_cast<void*>(&MenuButtonHook), 19));
+    if (!kHdOnly && g_menuMakeEntry && g_menuAddEntry) altar_menu::InstallRename();
     if (uint8_t* fn = M.dungeonEntry ? M.menuWindow : nullptr)
         g_origMenuWindow = reinterpret_cast<MenuWindowFn>(InstallHook(fn, reinterpret_cast<void*>(&MenuWindowHook), 18));
     if (!g_origMenuButton || !g_origMenuWindow) g_menuMakeEntry = nullptr; // never offer what can't be picked

@@ -16,13 +16,14 @@ bool g_minimapVisible=true, g_minimapInfoBar=true, g_minimapShowTerrain=true,g_m
      g_chestsOffWorldMap,g_chestsOffDungeonMap,g_modOff,g_vanillaWorldMap,g_dungeonMaps,
      g_minimapHeadingUp,g_minimapConfigLoaded=true;
 namespace minimap_players {int playerColor=0;}
-bool g_minimapDistances=false, g_worldScaleBar=false, g_miniScaleBar=false, g_mapTips=true;
+bool g_minimapDistances=false, g_worldScaleBar=false, g_miniScaleBar=false, g_mapTips=true, g_glowSwitches=true;
 int g_playerNamePct=100,g_distanceSizePct=80,g_distanceTextPct=100,g_distanceBackgroundPct=40;
 int g_levelTintPct=50,g_minimapOpacityPct=100,g_minimapRotMode=0,saves=0;
 void SetModOff(bool v){g_modOff=v;}
 void SetDungeonMaps(bool v){g_dungeonMaps=v;}
 void SaveMinimapConfig(){++saves;}
 void (*g_log)(const char*,...)=nullptr;
+namespace shroud_progress { bool g_show=false; }
 namespace hdworld {
     bool available=false, g_hasKilnHD=false;
     std::atomic<int> g_on{0}, g_islandBorders{1}, g_dayNight{0};
@@ -35,7 +36,8 @@ namespace hdworld {
 #include "../src/tracking.h"
 bool g_chestLootDirty=false;
 enum class FogRevealMode:int{ExploredOnly,Hybrid,RevealAll} g_fogRevealMode{};
-enum class PinRevealMode:int{ExploredOnly,Hybrid,RevealAll} g_pinRevealMode=PinRevealMode::RevealAll;
+enum class PinRevealMode:int{ExploredOnly,Hybrid,RevealAll,FoundOnly} g_pinRevealMode=PinRevealMode::RevealAll;
+constexpr int kPinRevealModes=4;
 constexpr int kMarkerScaleCount=7;
 int g_fogRevealPct=100,g_customMarkerScaleIdx=2,g_clockFormat=-1,scaled=0,langClock=-1;
 bool g_mapDesk=true,g_vanillaMinimap,g_nearCreatures,g_nearCreaturesHideMap,g_regionFilterEnabled,g_findExactMatch,vanillaBusy;
@@ -177,7 +179,7 @@ int main(){
     static_assert(std::size(defaults2)==13);
     assert(extra[0]==141 && !memcmp(extra+1,defaults2,sizeof defaults2));
     // Shroud Island Borders: the 14th, counted in word 32 for the companion
-    assert(extra[32]==17 && extra[16]==10 && extra[14]==1 && extra[15]==0 && extra[17]==1);
+    assert(extra[32]==19 && extra[19]==0 && extra[18]==1 && extra[16]==10 && extra[14]==1 && extra[15]==0 && extra[17]==1);
     extra[33+13]=1; saves=0;
     ExtraSettings(extra);
     assert(!extra[33+13] && extra[14]==0 && !hdworld::g_islandBorders && saves==1);
@@ -203,7 +205,22 @@ int main(){
     extra[49]=2;
     ExtraSettings(extra);
     assert(extra[17]==1 && g_mapTips);
-    const LONG highs[]={2,10,2,6,2,1,1,1,1,1,1,1,1};
+    // Glow buttons and levers: the 18th, on by default
+    extra[50]=1; saves=0;
+    ExtraSettings(extra);
+    assert(!extra[50] && extra[18]==0 && !g_glowSwitches && saves==1);
+    extra[50]=2;
+    ExtraSettings(extra);
+    assert(extra[18]==1 && g_glowSwitches);
+    // Shroud Root Progress: the 19th, off by default
+    assert(extra[19]==0);
+    extra[51]=2; saves=0;
+    ExtraSettings(extra);
+    assert(!extra[51] && extra[19]==1 && shroud_progress::g_show && saves==1);
+    extra[51]=1;
+    ExtraSettings(extra);
+    assert(extra[19]==0 && !shroud_progress::g_show);
+    const LONG highs[]={2,10,3,6,2,1,1,1,1,1,1,1,1};
     saves=0;
     for(int i=0;i<13;++i) extra[33+i]=highs[i]+1;
     ExtraSettings(extra);

@@ -1,5 +1,6 @@
 // Settings > Advanced > Position, on the World Map: the X and Z under the cursor on a plate at the bottom, like the
-// minimap's; its copy button or a middle click copies them ("X 3215, Z 2051"). Included by map_key_panel.cpp.
+// minimap's; its copy button or a middle click copies them ("X 3215, Z 2051"). On a dungeon's floor map the floor's
+// height too ("X 3449, Y 973, Z 2006"); the overworld's ground height isn't known. Included by map_key_panel.cpp.
 
 void CopyTextToClipboard(const char* text);
 
@@ -14,6 +15,21 @@ extern "C" __declspec(dllexport) int MapCursorSpot(double* xz) {
     if (!xz || !g_cursorWorldTick || GetTickCount64() - g_cursorWorldTick > 150ULL) return 0;
     xz[0] = g_cursorWorld[0], xz[1] = g_cursorWorld[1];
     return 1;
+}
+// The height of the dungeon floor shown at a spot, m (-1: no floor there), looked up once per spot (none: asked again
+// a few times a second, the floors may still be loading)
+int MapFloorHeight(int x, int z) {
+    static int s_at[5]{-1, -1, -1, -1, -1}, s_y = -1;
+    const int at[5] = {x, z, halls::g_mapDungeon, halls::g_mapFloor, halls::g_mapLevel};
+    static uint64_t s_tick = 0;
+    const uint64_t now = GetTickCount64();
+    if (std::memcmp(at, s_at, sizeof(at)) != 0 || (s_y < 0 && now - s_tick > 250)) {
+        s_tick = now;
+        double xyz[3] = {double(x), 0.0, double(z)};
+        s_y = MapDungeonFloor(xyz) ? static_cast<int>(std::lround(xyz[1])) : -1;
+        std::memcpy(s_at, at, sizeof(at));
+    }
+    return s_y;
 }
 void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapState, bool haveCursor, float mx,
                            float my, bool overPanel) {
@@ -41,7 +57,8 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
     const float rootW = rootRect[2] > 100.0f ? rootRect[2] : 1920.0f;
     const float rootH = rootRect[3] > 100.0f ? rootRect[3] : 1080.0f;
     constexpr float kPlateH = 26.0f, kCellW = 92.0f, kCheckW = 26.0f, kLetterW = 13.0f;
-    constexpr int cellCount = 2;
+    const bool withY = halls::MapActive();
+    const int cellCount = withY ? 3 : 2;
     const float plateW = kCellW * cellCount + 8.0f + kCheckW;
     // (top centre, under the menu banner: at the bottom it sat on the key hints, which take two or three rows,
     // 2026-11-14)
@@ -87,13 +104,15 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
         lastZ = std::max(0, std::min(10240, static_cast<int>(std::lround(mapWorldH - (cy - originY) / zoom))));
     }
     int shownX = overPlate && restX >= 0 ? restX : lastX, shownZ = overPlate && restX >= 0 ? restZ : lastZ;
+    const int shownY = withY ? MapFloorHeight(shownX, shownZ) : -1;
 
     // Copy: a click on the copy button, or a middle click anywhere on the map
     static bool leftWasDown = false;
     const bool leftDown = overCopy && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     if ((leftDown && !leftWasDown) || (copy && haveCursor && !overPanel)) {
         char text[48]{};
-        std::snprintf(text, sizeof(text), "X %d, Z %d", shownX, shownZ);
+        if (shownY >= 0) std::snprintf(text, sizeof(text), "X %d, Y %d, Z %d", shownX, shownY, shownZ);
+        else std::snprintf(text, sizeof(text), "X %d, Z %d", shownX, shownZ);
         CopyTextToClipboard(text);
         g_mapPositionCopiedTick = now;
         if (leftDown) ClearMapViewClickLatch(mapState); // no waypoint under the button
@@ -106,13 +125,14 @@ void DrawMapCursorPosition(void* widgetRaw, const float* rootRect, uint8_t* mapS
                      kTrayGoldLine, 0.75f, 5.0f);
     DrawBoxAbs(widgetRaw, kBoxInnerGlowPrimitive, plateX + 3.0f, plateY + 3.0f, plateW - 6.0f, kPlateH - 6.0f,
                0xFF000000u, 0.25f, 6.0f);
-    const char* const kAxis[3] = {"X", "Z", "Z"};
-    const int value[3] = {shownX, shownZ, shownZ};
+    const char* const kAxis[3] = {"X", withY ? "Y" : "Z", "Z"};
+    const int value[3] = {shownX, withY ? shownY : shownZ, shownZ};
     for (int axis = 0; axis < cellCount; ++axis) {
         const float cx = plateX + 4.0f + kCellW * axis;
         if (axis > 0) DrawSolidRectAbs(widgetRaw, cx - 0.5f, plateY + 5.0f, 1.0f, kPlateH - 10.0f, 0xFF62A8C4u, 0.7f);
         char num[16]{};
-        std::snprintf(num, sizeof(num), "%d", value[axis]);
+        if (value[axis] < 0) std::snprintf(num, sizeof(num), "-"); // (Y where the floor shown has none)
+        else std::snprintf(num, sizeof(num), "%d", value[axis]);
         DrawLabelAbs(cx + 9.0f, plateY + 1.0f, kLetterW, kPlateH, kAxis[axis], 0xFF7FD3EEu, 0.8f, TextAlignH::Left,
                      TextAlignV::Center, nullptr, 0.72f);
         DrawLabelAbs(cx + 9.0f + kLetterW, plateY, kCellW - kLetterW - 12.0f, kPlateH, num, 0xFFC6EFFCu, 0.97f,

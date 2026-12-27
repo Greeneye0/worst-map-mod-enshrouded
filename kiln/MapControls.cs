@@ -64,6 +64,9 @@ public sealed class WorldOptions
     [Comment("Show the key hints along the bottom of the world map, the game's and the mod's. Turn it off for a clear view of the map. Every key and button keeps working while the hints are hidden. On by default.")]
     [PreviewImage("previews/map-tips.png")]
     public bool MapTips { get; set; } = true;
+    [Comment("Show the Shroud of destroyed Shroud Roots in green and the Shroud of roots still standing in red, with each root's marker in the same color. For the world map and the minimap. Needs the Deshrouded mod with its Shroud Root Progress turned on. Without it, this setting does nothing.")]
+    [PreviewImage("previews/shroud-root-progress.png")]
+    public bool ShroudRootProgress { get; set; }
     [Comment("Lay the world map on a cartographer's desk. The mod turns this on at first with the game's Ultra graphics preset. Turn it off for a plain background.")]
     [PreviewImage("previews/map-desk.png")] public bool MapDesk { get; set; }
     [Comment("Use the game's own world map without the mod's pins and filters. The minimap stays on. If the game is busy, the switch returns to its old position. Try again in a moment.")]
@@ -74,7 +77,8 @@ public sealed class WorldOptions
 
 public sealed class PinOptions
 {
-    [Comment("Explored only shows pins in places you have visited. Hybrid dims the others. Reveal all shows every pin in full color. Map Key filters still apply.")]
+    [Comment("Explored only shows pins in places you have visited. Hybrid dims the others. Reveal all shows every pin in full color. Found shows a pin only for what you have found yourself: places you have discovered, chests you have opened, notes you have read, bosses you have beaten, creatures you have met, and resources in explored land once you have picked one up. Quests, your altars and your own pins always show. Map Key filters still apply. Reveal all by default.")]
+    [PreviewImage("previews/pins-reveal-all.png")]
     public PinMode Visibility { get; set; } = PinMode.RevealAll;
     [Comment("Size of the custom pins you place yourself. Other markers keep their size.")]
     [Range(50,200,25,Unit="%")] public int CustomPinSize { get; set; } = 100;
@@ -195,7 +199,14 @@ public enum FogMode
     [PreviewImage("previews/fog-hybrid.png")] Hybrid,
     [PreviewImage("previews/fog-reveal-all.png")] RevealAll
 }
-public enum PinMode { ExploredOnly, Hybrid, RevealAll }
+// The numbers are the map's own (PinRevealMode): append only.
+public enum PinMode
+{
+    [PreviewImage("previews/pins-explored.png")] ExploredOnly,
+    [PreviewImage("previews/pins-hybrid.png")] Hybrid,
+    [PreviewImage("previews/pins-reveal-all.png")] RevealAll,
+    [PreviewImage("previews/pins-found.png")] Found
+}
 public enum TimeFormat { Auto, TwelveHour, TwentyFourHour }
 public enum CompletedMarker { Hide, Gray, Show }
 
@@ -222,6 +233,9 @@ public sealed class TrackingOptions
     [Range(50,200,10,Unit="%")] public int CheckmarkSize { get; set; } = 100;
     [Comment("Skip chests when you highlight nearby targets. Map Key filters still apply.")]
     public bool HideChestGlow { get; set; }
+    [Comment("Double-tap the glow key to light up buttons, levers, pressure plates and targets near you, along with chests, notes, bosses and quest items. Turn it off to leave them out. Your tombstone lights up too while Player Grave is on in the Map Key. On by default.")]
+    [PreviewImage("previews/glow-switches.png")]
+    public bool GlowButtonsAndLevers { get; set; } = true;
     public PlaceOptions CompletedPlaces { get; set; } = new();
     public RespawnOptions Respawn { get; set; } = new();
 }
@@ -343,7 +357,9 @@ public sealed class MapControls : Mod
         Toggle(s=>s.WorldMap.HDMap.ShroudIslandBorders, (s,v)=>s.WorldMap.HDMap.ShroudIslandBorders=v),
         Toggle(s=>s.WorldMap.HDMap.DayNightMap, (s,v)=>s.WorldMap.HDMap.DayNightMap=v),
         new(s=>s.PlayerNameSize/10, (s,v)=>s.PlayerNameSize=v*10),
-        Toggle(s=>s.WorldMap.MapTips, (s,v)=>s.WorldMap.MapTips=v)
+        Toggle(s=>s.WorldMap.MapTips, (s,v)=>s.WorldMap.MapTips=v),
+        Toggle(s=>s.Tracking.GlowButtonsAndLevers, (s,v)=>s.Tracking.GlowButtonsAndLevers=v),
+        Toggle(s=>s.WorldMap.ShroudRootProgress, (s,v)=>s.WorldMap.ShroudRootProgress=v)
     };
     // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is
@@ -478,7 +494,6 @@ public sealed class MapControls : Mod
     ModConfig<MapSettings> config = null!;
     long next;
     bool initial = true;
-    MenuEntry? mapSwitch;
     bool lastHD;
     int lastShroud, lastSource = -1;
     int ReadMapShroud(int source)
@@ -523,33 +538,67 @@ public sealed class MapControls : Mod
         }
         return save;
     }
-    bool? displayedState;
-    int menuRequest;
 
-    // Kiln uses the first owned pause entry as the Mod Details action.
-    // Keep the companion running so the player can enable TWMM again.
-    void ShowSwitch(bool enabled)
+
+    // The values the native mod last confirmed, kept between game starts in this mod's Kiln data
+    // folder. A setting changed in the Kiln launcher while the game was closed differs from them,
+    // so the first sync sends it to the mod; a setting that did not change in Kiln follows the
+    // mod's own file, as before. With no file yet (first start of this version) the mod's file
+    // wins for every setting, so existing settings and hand edits stay.
+    const string SyncedHeader = "synced 1";
+    string syncedText = "";
+    string SyncedPath => System.IO.Path.Combine(Context.DataDirectory,"synced-"+PathKey(config.FilePath)+".txt");
+    // One memory per settings file: Kiln profiles keep their own settings but share the data folder.
+    internal static string PathKey(string path)
     {
-        if (displayedState == enabled) return;
-        string title = enabled ? "Disable Worst Map Mod" : "Enable Worst Map Mod";
-        Action click = () => System.Threading.Interlocked.Exchange(ref menuRequest, enabled ? 1 : 2);
-        if (mapSwitch == null) mapSwitch = Ui.Menus.Add(MenuLocation.PauseMenu, title, click);
-        else {
-            mapSwitch.OnClick = click;
-            mapSwitch.Text = title;
-        }
-        displayedState = enabled;
+        uint h=2166136261;
+        foreach(char c in path.ToUpperInvariant()) h=(h^c)*16777619;
+        return h.ToString("x8");
+    }
+
+    internal static int[] ParseSynced(string text)
+    {
+        var parts=text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+        if(parts.Length<2 || parts[0]+" "+parts[1]!=SyncedHeader) return Array.Empty<int>();
+        var values=new int[parts.Length-2];
+        for(int i=0;i<values.Length;i++)
+            if(!int.TryParse(parts[i+2],out values[i])) return Array.Empty<int>();
+        return values;
+    }
+
+    int[] LoadSynced()
+    {
+        try{
+            var path=SyncedPath;
+            if(!System.IO.File.Exists(path)) return Array.Empty<int>();
+            syncedText=System.IO.File.ReadAllText(path).Trim();
+            return ParseSynced(syncedText);
+        }catch(Exception){ return Array.Empty<int>(); }
+    }
+
+    void SaveSynced(IEnumerable<int> values)
+    {
+        string text=SyncedHeader+" "+string.Join(" ",values);
+        if(text==syncedText) return;
+        try{ System.IO.Directory.CreateDirectory(Context.DataDirectory); System.IO.File.WriteAllText(SyncedPath,text); syncedText=text; }
+        catch(Exception e){ Log.Warn("Could not keep the synced settings: "+e.Message); syncedText=text; }
     }
 
     public override void OnLoad()
     {
         config = Config.Register<MapSettings>(ConfigKind.Client);
         for (int i=0; i<Fields.Length; ++i) last[i] = Fields[i].Read(config.Value);
+        var saved = LoadSynced();
+        for (int i=0; i<last.Length && i<saved.Length; ++i) last[i] = saved[i];
         file = MemoryMappedFile.CreateNew(@"Local\WorstMap.Controls.1." + Environment.ProcessId,ExtraStart+ExtraWords*4);
         view = file.CreateViewAccessor();
         view.Write(126*4,1);
         lastHD = config.Value.WorldMap.HDMap.ShowHDMap;
         lastShroud = config.Value.WorldMap.HDMap.MapShroud;
+        if (saved.Length >= Fields.Length+2 && saved[Fields.Length] is 0 or 1 && saved[Fields.Length+1] is >= 0 and <= 100) {
+            lastHD = saved[Fields.Length] == 1;
+            lastShroud = saved[Fields.Length+1];
+        }
         // Never replay a navigation action saved before shutdown.
         Context.Tick.Pre += Tick;
     }
@@ -677,11 +726,6 @@ public sealed class MapControls : Mod
         int count = view.ReadInt32(0);
         if (count != Actions.Length && count != 42 && count != 41) return;
         bool save = SyncHD();
-        int request = System.Threading.Interlocked.Exchange(ref menuRequest,0);
-        if (request != 0) {
-            config.Value.MapEnabled = request == 2;
-            save = true;
-        }
         bool extended = count==Actions.Length && ShortcutContexts.Slots && view.ReadInt32(125*4)==1;
         while (keys.Count < count) {
             int i = keys.Count;
@@ -739,15 +783,17 @@ public sealed class MapControls : Mod
             }
         }
         initial = false;
-        if (view.ReadInt32(132) == 0) ShowSwitch(view.ReadInt32(4) != 0);
         if (save) config.Save();
+        // Keep only values the mod confirmed: no request may still be waiting.
+        bool pending = view.ReadInt32(54*4)!=0 || view.ReadInt32(55*4)!=0;
+        for (int i=0; i<Fields.Length && !pending; ++i) pending = view.ReadInt32(RequestSlot(i)*4)!=0;
+        if (!pending) SaveSynced(new List<int>(last) { lastHD ? 1 : 0, lastShroud });
     }
 
     public override void OnUnload()
     {
         Context.Tick.Pre -= Tick;
         contexts.ReleaseScreen();
-        mapSwitch?.Dispose();
         foreach (var key in keys) key?.Dispose();
         keys.Clear();
         view?.Dispose();

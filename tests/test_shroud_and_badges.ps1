@@ -16,6 +16,8 @@ $map=Get-Content src/map_key_panel.cpp -Raw
 #include <vector>
 #include "chest_spawns.h"
 #include "shroud_islands.h"
+#include "shroud_cleared.h"
+#include "shroud_progress.h"
 using namespace unlock_map_markers;
 constexpr int kWorld=10240,kTilePx=256,kNoShroud=254,kFullShroud=20,kNoRim=0x80,kNight=0x40;
 constexpr float kNightR=0.27f,kNightG=0.26f,kNightB=0.48f;
@@ -64,6 +66,19 @@ int main(int argc,char** argv){
  printf("core off by %d of 255 at %d px a metre\n",off,scale);fflush(stdout);assert(off<=6);}
  assert(at(4390,1369,scale,20)!=ground);
  assert(at(4390,1369,scale,0)==ground);}
+ // Deshrouded cleared a root's area: no Shroud there, the same Shroud as before outside it.
+ {shroud_cleared::Mask cleared; cleared.any=true;
+ for(int z=1200/16;z<1500/16;z++)for(int x=4300/16;x<4500/16;x++){const int i=z*shroud_cleared::kSide+x;cleared.bits[i>>3]|=uint8_t(1<<(i&7));}
+ for(int ppm:{1,4}){auto with=[&](int x,int z){g_lod[0].n=kWorld*ppm;std::vector<uint32_t> tile(65536,ground);PaintShroud(tile,0,x*ppm/256,z*ppm/256,1,20,cleared);return tile[(255-z*ppm%256)*256+x*ppm%256];};
+ assert(with(4390,1369)==ground);assert(with(4055,1400)==at(4055,1400,ppm,20));assert(with(3613,1728)==at(3613,1728,ppm,20));}}
+ // Shroud Root Progress: the same Shroud green where its root is destroyed, red where it stands, grey where it is no root's
+ {shroud_progress::State p;p.on=true;p.roots=2;p.cleared[0]=1;p.owner.assign(1280*1280,255);
+ shroud_cleared::Mask cleared;cleared.any=true;std::fill(cleared.bits.begin(),cleared.bits.end(),uint8_t(255)); // (cleared Shroud is painted too)
+ auto with=[&](int root,uint32_t under=0){p.grown.assign(1280*1280,uint8_t(root));g_lod[0].n=kWorld;std::vector<uint32_t> tile(65536,under?under:ground);PaintShroud(tile,0,4390/256,1369/256,1,20|0x20,cleared,&p);return tile[(255-1369%256)*256+4390%256];};
+ const uint32_t g=with(0),r=with(1),n=with(255);printf("green %06x red %06x plain %06x\n",g,r,n);fflush(stdout);
+ assert((g>>8&255)>(g&255)+45);assert((r&255)>(r>>8&255)+45);
+ const uint32_t glow=with(0,0xff3c30a0u);assert((glow>>8&255)>(glow&255)+30); // (over ground that glows red: still green)
+ assert(std::abs(int(n&255)-int(n>>8&255))<40 && n!=ground);}
  // The islands' edges fade from pixel to pixel at 4 px a metre, not in blocks of a metre (Nexus 515 bug 1197134): with
  // and without the rim, about as many steps inside a metre's 4 pixels as three quarters of all the steps there are.
  for(int look:{20,20|kNoRim}){

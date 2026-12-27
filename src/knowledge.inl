@@ -102,6 +102,11 @@ bool ReadKnowledgeInner(std::unordered_set<uint32_t>& out) {
     return own || slot;
 }
 
+namespace pins_found { // pins_found.inl
+void Refresh();
+void Load(const char* section, const char* path);
+}
+
 // Once a second: the known set, or untracked if the save system is not there or does not validate.
 void UpdateKnowledge() {
     static uint64_t lastTick = 0;
@@ -122,6 +127,7 @@ void UpdateKnowledge() {
         g_log("Lore notes / bosses: %zu known (%u of them from the server, not in the save yet)", g_knownKnowledge.size(),
               g_knowledgeAhead);
         loggedCount = g_knownKnowledge.size();
+        pins_found::Refresh();
     } else if (!ok && g_knowledgeValid && g_log) {
         g_log("Lore notes / bosses: knowledge not readable (untracked)");
         loggedCount = SIZE_MAX;
@@ -407,6 +413,7 @@ void UpdateManualBosses(uint8_t* client) {
     loadPlaces("SummonsAt", g_summonsDone);
     g_summonTracker.reset();
     loadPlaces("NotDoneAt", g_notDonePlaces);
+    pins_found::Load(section.c_str(), path.c_str());
     if (legacy) SaveManualBosses();
     if (g_log)
         g_log("Bosses: character %s, %zu marked defeated by hand, %zu not beaten by hand, %zu unique items found by hand, "
@@ -490,7 +497,10 @@ tracking::Field CompletionGroup(size_t ore) {
     if (ore==kLateMaterialsFirst) return Chests;
     return Equipment;
 }
-int CompletionMode(size_t d) { return tracking::value[CompletionGroup(kOreDeposits[d].ore)]; }
+int CompletionMode(size_t d) { // (Pins: FOUND shows what is done: Hide would take it away again)
+    const int mode = tracking::value[CompletionGroup(kOreDeposits[d].ore)];
+    return g_pinRevealMode == PinRevealMode::FoundOnly && mode == tracking::Hide ? tracking::Show : mode;
+}
 
 // Completion history survives a reset. Only an active mark affects Hide/Gray and Glow.
 bool KnowledgeGrayed(size_t d) {
@@ -1047,7 +1057,7 @@ bool ToggleLoreReadNear(float wx, float wz, float maxRadiusMeters, float shiftMe
     if (bestSpot == kKnowledgeSpotCount) return false;
     const float chestReach = std::min(best, chestRadiusMeters * chestRadiusMeters);
     for (size_t c = 0; c < kTotalChestCount; ++c) {
-        if (!ChestRowEnabled(c) || (IsChestCurrentlyCleared(c) && g_lootedChestMode == 0) || MarkClickSkipsChest(c)) continue;
+        if (!ChestRowEnabled(c) || (IsChestCurrentlyCleared(c) && LootedChestsMode() == 0) || MarkClickSkipsChest(c)) continue;
         const ChestSpawn& sp = kChestSpawns[c];
         const float dx = static_cast<float>(sp.px1) + static_cast<float>(sp.px0) / 65536.0f - wx;
         const float dz = static_cast<float>(sp.pz1) + static_cast<float>(sp.pz0) / 65536.0f - wz;

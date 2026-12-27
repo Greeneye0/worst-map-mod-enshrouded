@@ -1,9 +1,11 @@
 #pragma once
-// The mod's own text in every language Enshrouded supports. The language follows the game (Steam's
-// game language), or Language= in minimap_config.ini [General] (auto, english, german, ...).
+// The mod's own text in every language Enshrouded supports. The language follows the one the game shows its
+// own text in (its Language setting, or Steam's game language), or Language= in minimap_config.ini [General]
+// (auto, english, german, ...).
 // Marker and region names that come from the game are already in the game's language.
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace umm_lang {
@@ -45,13 +47,19 @@ enum class Str : int {
     MinimapDistances, PlayerNameSize, DistanceSize, DistanceTextOpacity, DistanceBackground,
     WorldScaleBar, MiniScaleBar, PlayerColor, AutoColor,
     BasePhoto, UpdatePhoto, PhotoOpenMap, PhotoNotInBase,
+    PinsFound, PinsFoundTip, PinsExploredTip, PinsHybridTip, PinsRevealAllTip, RenameAltar,
+    GlowSwitches, GlowSwitchesTip, ShroudRootProgress, RootNoShroud, RootsSharedFmt,
     Count
 };
 
-// Picks the language once (config override, then Steam, then English). Safe to call every frame.
-void EnsureLanguage(const char* configPath);
+// The game's own text for a loca id, in the language it shows now; false when it has none (yet).
+using GameTextFn = bool (*)(uint32_t locaId, char* out, size_t cap);
+// Picks the language: Language= in the ini, else the game's own text, else (while that can't be read) Steam's game
+// language, else English. Safe to call every frame: the game's text is looked at every two seconds, so a language
+// changed in the game's settings is followed while playing. True when the language was picked or changed just now.
+bool EnsureLanguage(const char* configPath, GameTextFn gameText);
 bool Decided();
-// True when the language came from the game (Steam), not from Language= in the ini.
+// True when the language came from the game, not from Language= in the ini.
 bool FollowsGame();
 // True when the game's own text (item names) is in the mod's language: it follows the game, or the ini names
 // the game's language.

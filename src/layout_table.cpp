@@ -403,6 +403,11 @@ void ResolveCommands(layout::Table& t)
     };
     M.altarGroups=t.Code1("altar.groups","altarMenu","4D 8B B5 ?? ?? ?? ?? 48 69 F0 C8 0B 00 00 49 8B 54 36 30",3,4,0x10000,0x900000);
     M.altarPermissions=t.Code1("altar.permissions","altarMenu","F6 86 ?? ?? ?? ?? 10 0F 84 ?? ?? ?? ?? 33 D2 48 8D 8D 10 01 00 00 E8",2,4,1,0x10000);
+    // Rename Altar: the game's rename window (its start: "no entity: return false") and the World Map's one call of the
+    // custom pin name editor (map state +0xf8 == 4). Both one match on 12-01, 12-03, 12-09 and 12-15.
+    M.altarRename=t.Function("fn.RenameDialog","altarMenu","48 89 5C 24 18 48 89 74 24 20 55 48 8D AC 24 ?? ?? FF FF 48 81 EC ?? ?? 00 00 49 8B F0 8B DA 85 D2 75 07 32 C0 E9 ?? ?? 00 00");
+    M.pinEditorCall=t.Function("map.pinEditorCall","altarMenu","80 BE F8 00 00 00 04 0F 10 B6 E0 00 00 00 75 ?? 49 8B D6 0F 29 74 24 ?? 48 8D 4C 24 ?? E8",29);
+    M.altarNameLimit=t.Code1("altar.nameLimit","altarMenu","44 38 B7 ?? ?? 00 00 74 ?? 0F B7 97 ?? ?? 00 00 48 8B 05 ?? ?? ?? ?? 48 89 95 ?? ?? 00 00 48 8B 88 C8 00 00 00",3,4,1,0x10000);
     // Native FlameAltarEvent cases. Verify both the reflected event ID and
     // the action byte before exposing any world-changing menu command.
     int ids[2]={-1,-1};

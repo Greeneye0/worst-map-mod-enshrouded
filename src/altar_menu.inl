@@ -8,6 +8,82 @@ const uint8_t* selected=nullptr;
 bool confirming=false, closeMenu=false;
 const char* label=nullptr;
 
+// Rename Altar (IsaacOscar, Nexus 2026-12-25): the game's own rename window, the one an altar opens when you stand at
+// it (bb4be0 in the 12-15 build: (unused, entity, current name), true while open; it sends the new name itself). It runs
+// where the map runs the name editor of a custom pin: map state +0xf8 = 4, whose one call is redirected here.
+using RenameDialogFn=bool (*)(void*,uint32_t,const UiText*);
+using PinEditorFn=bool (*)(void*,uint8_t*);
+RenameDialogFn renameDialog=nullptr;
+PinEditorFn pinEditor=nullptr;
+uint8_t* renameButton=nullptr;
+const char* renameLabel=nullptr;
+uint32_t renameId=0;                        // the altar being renamed
+enum {RenameIdle,RenameAsked,RenameOpen} renameStep=RenameIdle;
+char renameFrom[256]{};                     // its name when asked, empty when it has none
+bool AltarMarker(const uint8_t* m) {
+    const auto type=GetMarkerOrigTypeHash(m);
+    return type==0xa447cba3u || type==0x6a56c5b3u;
+}
+void AskRename(const uint8_t* m) {
+    renameFrom[0]=0;
+    const auto& name=*reinterpret_cast<const UiText*>(m+0x50); // the name players gave it
+    if(name.utf8 && name.len && name.len<sizeof(renameFrom)) {
+        std::memcpy(renameFrom,name.utf8,name.len);
+        renameFrom[name.len]=0;
+    }
+    renameId=shown.id;
+    renameStep=RenameAsked;
+    if(g_log)g_log("Map: renaming altar %x",renameId);
+}
+// Before the game's map input: the menu is still up from the last frame, its place goes to the rename window
+void StepRename(uint8_t* mapState) {
+    if(renameStep==RenameIdle)return;
+    __try {
+        const auto m=*reinterpret_cast<uint8_t**>(mapState+0x542e8);
+        if(renameStep==RenameAsked && mapState[0xf8]==3 && m && *reinterpret_cast<uint32_t*>(m+4)==renameId) {
+            mapState[0xf8]=4;
+            renameStep=RenameOpen;
+        } else if(renameStep==RenameAsked || mapState[0xf8]!=4) renameStep=RenameIdle;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {renameStep=RenameIdle;}
+}
+bool RunRename() {
+    const auto client=GetUiClient();
+    if(!client)return false;
+    const auto name=MakeUiText(renameFrom);
+    // The window takes the length limit of whatever was last used (a sign allows more): the usual 64 for an altar
+    auto& hasLimit=client[M.altarNameLimit];
+    const auto had=hasLimit;
+    hasLimit=0;
+    __try {return renameDialog(nullptr,renameId,&name);}
+    __finally {hasLimit=had;}
+}
+bool SafeRunRename() {
+    __try {return RunRename();}
+    __except(EXCEPTION_EXECUTE_HANDLER) {
+        if(g_log)g_log("Map: the rename window faulted; Rename Altar is off");
+        renameDialog=nullptr;
+        return false;
+    }
+}
+bool PinEditorHook(void* anchor,uint8_t* pin) {
+    {
+        greeneye::Lease lease;
+        if(lease && !g_modOff && renameStep==RenameOpen) return renameDialog && SafeRunRename();
+        // An altar is no custom pin: never into that editor (the mod switched off or reloaded with the window open)
+        if(pin && AltarMarker(pin)) return false;
+    }
+    return pinEditor(anchor,pin);
+}
+void InstallRename() {
+    const auto host=greeneye::Host();
+    if(!M.altarRename || !M.pinEditorCall || !M.altarNameLimit || !host || !host->redirectCall) {
+        if(g_log)g_log("Map: Rename Altar is off: %s",M.altarRename && M.pinEditorCall && M.altarNameLimit ? "no loader" : "game code not found");
+        return;
+    }
+    pinEditor=reinterpret_cast<PinEditorFn>(host->redirectCall(M.pinEditorCall,reinterpret_cast<void*>(&PinEditorHook)));
+    if(pinEditor)renameDialog=reinterpret_cast<RenameDialogFn>(M.altarRename);
+}
+
 // Group headers can lag behind a compacted altar list. Learn the base
 // component type from the replicated GUIDs, then read the selected entity.
 bool ReadState(uint8_t* reg,Target& t,const uint8_t* altar,const uint8_t* groups,size_t n) {
@@ -184,8 +260,19 @@ void UpdateTimer(uint8_t* entry) {
     label=ReactivateLabel();
     *reinterpret_cast<UiText*>(entry+0x20)=MakeUiText(label);
 }
+// One entry of ours at the end of the menu (null: no room)
+uint8_t* AddEntry(uint8_t* entries,const char* text) {
+    const auto n=entries[g_menuEntryCount];
+    if(n>=16)return nullptr;
+    alignas(16) uint8_t item[0x80]{};
+    g_menuMakeEntry(item,g_menuNoAction,1);
+    *reinterpret_cast<UiText*>(item+0x20)=MakeUiText(text);
+    item[M.menuLabelSet]=1;
+    g_menuAddEntry(entries,item);
+    return entries[g_menuEntryCount]==n+1 ? entries+n*g_menuEntrySize : nullptr;
+}
 void Add(uint8_t* entries,const uint8_t* m) {
-    button=list=nullptr;
+    button=list=renameButton=nullptr;
     selected=nullptr;
     closeMenu=false;
     if(!g_menuMakeEntry || !g_menuAddEntry || !entries || entries[g_menuEntryCount]>=16)return;
@@ -193,20 +280,21 @@ void Add(uint8_t* entries,const uint8_t* m) {
     const auto now=GetTickCount64();
     confirming=confirm.Show(shown,now);
     if(!shown.id || now<confirm.busyUntil)return;
-    label=shown.abandoned?ReactivateLabel():!confirming?"Abandon Altar":
-        confirm.warning && !confirm.acknowledged?"I Understand":"Confirm Abandon";
-    alignas(16) uint8_t item[0x80]{};
-    g_menuMakeEntry(item,g_menuNoAction,1);
-    *reinterpret_cast<UiText*>(item+0x20)=MakeUiText(label);
-    item[M.menuLabelSet]=1;
-    auto n=entries[g_menuEntryCount];
-    g_menuAddEntry(entries,item);
-    if(entries[g_menuEntryCount]!=n+1)return;
-    button=entries+n*g_menuEntrySize;
     selected=m;
     list=entries;
+    if(renameDialog && !shown.abandoned) {
+        renameLabel=umm_lang::T(umm_lang::Str::RenameAltar);
+        renameButton=AddEntry(entries,renameLabel);
+    }
+    label=shown.abandoned?ReactivateLabel():!confirming?"Abandon Altar":
+        confirm.warning && !confirm.acknowledged?"I Understand":"Confirm Abandon";
+    button=AddEntry(entries,label);
 }
 bool Pick(uint8_t* entry) {
+    if(renameButton && entry==renameButton && *reinterpret_cast<const char**>(entry+0x20)==renameLabel) {
+        if(g_worldMapModded && !g_modOff && selected)AskRename(selected);
+        return true;
+    }
     if(!button || entry!=button || *reinterpret_cast<const char**>(entry+0x20)!=label)return false;
     auto client=GetUiClient();
     auto current=SafeResolve(client,selected);

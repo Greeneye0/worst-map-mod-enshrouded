@@ -4,7 +4,7 @@ Find resources and places with searchable world map markers and a customizable m
 
 ## One ZIP for standalone and Kiln
 
-Download **The-Worst-Map-Mod-1.4.9.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+Download **The-Worst-Map-Mod-1.5.0.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
 
 **Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. On Linux or Steam Deck, follow `LINUX.txt`.
 
@@ -35,12 +35,16 @@ Download **The-Worst-Map-Mod-1.4.9.zip** from [Releases](https://github.com/Gree
 - **Map Key & Filters panel** drawn with the game's own UI pieces: icon, count and ON/OFF per marker type, whole categories, custom pin filters, completed quests, SHOW ALL / HIDE ALL. It scrolls; Tab folds it away.
 - **Two more zoom steps out** on the world map.
 - **Find on the map** (Shift+F): type a name or a kind of place and the map moves to show the matches.
-- **Settings** (the cog): fog modes (EXPLORED, HYBRID, REVEAL ALL), pin modes (pins only where you've been, grayed in unexplored land, or all), custom marker size and minimap options (a thin border, and hiding the info bar under it).
+- **Settings** (the cog): fog modes (EXPLORED, HYBRID, REVEAL ALL), pin modes (FOUND: only what you've found yourself; EXPLORED: only where you've been; HYBRID: grayed in unexplored land; REVEAL ALL), custom marker size and minimap options (a thin border, and hiding the info bar under it).
+- **Shroud Root Progress** (Settings > World Map, off by default): the Shroud of destroyed Shroud Roots in green, the Shroud of roots still standing in red, and each root's marker in the same color, on the World Map and the minimap. Point at a root's marker on the World Map to light up all the Shroud that belongs to it. The setting appears only while [Deshrouded](https://www.nexusmods.com/enshrouded/mods/518) runs with its own Shroud Root Progress turned on.
 - TRACKING & COMPLETION. Choose Hide, Grayed Out or Show for each category.
   Show keeps the usual pin color. Fog, region and Map Key filters still apply.
   Completed places have separate world map and minimap options. Chest visibility
   on the minimap and in Glow is independent of world and dungeon map visibility.
-  Glow skips looted chests and defeated bosses.
+  Glow skips looted chests and defeated bosses. It also lights buttons, levers,
+  pressure plates and targets (Glow buttons and levers), and your tombstone while
+  Player Grave is on.
+- **Rename Altar** in a Flame Altar's menu on the world map opens the game's own rename window.
 - RESPAWN TRACKING. Use - and + to adjust the estimated minutes away for
   chests and clams, bosses and Fell Summoning Stones. Click the value to restore
   30 minutes. At zero (Permanent), the completion mode applies indefinitely.
@@ -54,7 +58,7 @@ Download **The-Worst-Map-Mod-1.4.9.zip** from [Releases](https://github.com/Gree
   estimates a marker reset. It cannot tell if you have the materials to summon.
 - Hourglass Capsule under Shroud & Vaults shows eight known sites plus intact capsules the game has loaded within 75 m horizontally. Nearby detections disappear when you leave range. A site marker does not guarantee a refill is still there.
 - **HUD minimap** with the World Map's terrain, a compass, the time of day or the weather, other players as colored arrows, and up/down arrows on nearby chests above or below you: hold Shift + Alt to drag it, resize it from the bottom-right corner and zoom with the wheel. `[` and `]` zoom any time.
-- **All 15 game languages**: the mod's text follows the game's language (or `Language=` in `minimap_config.ini`). Translations are my own; corrections welcome.
+- **All 15 game languages**: the mod's text follows the language set in the game (or `Language=` in `minimap_config.ini`). Translations are my own; corrections welcome.
 - Client only. Works in single player, hosted games and on any server, with nothing installed on the server.
 
 Download and install instructions: [Nexus Mods page](https://www.nexusmods.com/enshrouded/mods/220). The player-facing readme is [dist/README.txt](dist/README.txt).
@@ -73,7 +77,7 @@ The mod runs through the Greeneye Loader (API 2, `src/greeneye.h`). All hooks go
 
 - `src/main.cpp`: start-up, byte patches (`src/patches.h`) that send every marker to the map UI.
 - `src/map_key_panel.cpp`: the panel, Find, fog modes and the minimap.
-- `src/lang.cpp`: the mod's text in every language, language detection (Steam's game language) and text widths.
+- `src/lang.cpp`: the mod's text in every language, language detection (the game's own text, then Steam's game language) and text widths.
 - `src/chest_spawns.h`: chest spawn table.
 - `src/minimap_art.h`: the minimap frame, tray, N medallion and weather icons as solid rects, generated from
   the vector art in `art/` by `art/gen_minimap_art.py` (needs Microsoft Edge to render the SVG).
@@ -90,7 +94,7 @@ with `Shift+`, `Ctrl+`, `Alt+`, then `Pad:` chords after a comma (`G, Pad:LB+A`)
 | Setting | Default | Does |
 |---|---|---|
 | `PanelToggle` | `Tab` | fold the Map Key |
-| `Glow` | `G, Pad:LB+A` | pressed twice: outline nearby chests |
+| `Glow` | `G, Pad:LB+A` | pressed twice: outline nearby chests, notes, bosses, switches and your tombstone |
 | `MinimapMouse` | `Shift+Alt` | held: the minimap takes the mouse |
 | `FindOnMap` | `Shift+F, Pad:LS+X` | open Find on the World Map |
 | `MapZoomIn`, `MapZoomOut` | `NumPlus, PageUp`; `NumMinus, PageDown` | zoom the World Map |

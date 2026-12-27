@@ -31,6 +31,8 @@ struct Layout {
     uint8_t *dispatch, *chatAppend;
     uint64_t altarGroups, altarPermissions;
     uint8_t cmdAbandon, cmdReclaim;
+    uint8_t *altarRename, *pinEditorCall;      // the game's rename window; the World Map's call of its custom pin name editor
+    uint64_t altarNameLimit;                   // UI client: "the used thing has its own name length" byte, read by that window
     uint8_t cmdChat, cmdWaypoint, cmdCustomPin, cmdPing, cmdSetTypeFilter;
     // ---- the UI client (*(UI state + 0x38)): fields the map reads ----
     uint64_t markerArrays[4];                  // quests / custom pins / Hollow Halls / graves marker arrays

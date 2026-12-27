@@ -26,6 +26,8 @@ namespace chest_glow {
 constexpr unsigned kMax = 64;
 constexpr uint8_t kGroup = 7; // HighlightColorIndex Group4: the one of the free groups the outline draws
 constexpr uint32_t kGlowMs = 14000;  // as long as the map's pulses
+constexpr uint32_t kGraveTypeHash = 0x1ad8f96eu; // the Map Key's Player Grave markers
+constexpr size_t kMaxSwitches = 24;
 constexpr uint32_t kFindGold = 0xff6ecdffu, kSilver = 0xffe8e4dcu, kCreatureRed = 0xff3c3cffu; // 0xAABBGGRR
 constexpr unsigned kMaxCreatures = 24; // the nearest ones
 constexpr float kNearMeters = 75.0f; // the chests' height-arrow range
@@ -904,6 +906,8 @@ struct NearChest {
     creature_live::LiveCreature creature{};
     int creatureRow = -1;
     bool expiredHint=false;
+    uint8_t switchKind = 0; // a button or lever (11), pressure plate (10) or target (12), none of the above
+    bool grave = false;     // your tombstone
 };
 std::vector<NearChest> g_markers; // what GG lit (UI thread)
 uint64_t g_markersStart = 0, g_markersUntil = 0;
@@ -969,7 +973,7 @@ void FillTargets(uint8_t* reg, const NearChest* chests, size_t chestCount, uint6
                 const NearChest& n = chests[c];
                 if (n.isCreature) continue;
                 // notes / bosses: whole metres; a quest's pin stands by its item or in its place
-                const float tol = n.chest < kTotalChestCount ? 0.6f : n.questRow ? 1.5f : 1.2f;
+                const float tol = n.chest < kTotalChestCount || n.switchKind ? 0.6f : n.questRow || n.grave ? 1.5f : 1.2f;
                 if (std::fabs(p[0] - n.x) < tol && std::fabs(p[2] - n.z) < tol && std::fabs(p[1] - n.y) < tol + 0.6f) {
                     // a note's: the one standing closest to its spot wins, not the smallest (a bowl beside a book
                     // was smaller, and lit; 2026-11-09)
@@ -1025,6 +1029,43 @@ size_t CollectQuestPins(uint8_t* client, float px, float pz, QuestPin* out, size
     }
 }
 
+#ifdef UMM_DEV_BRIDGE
+// Dev "gg fake <kind>,x,y,z": a stand-in button, plate, target (10 to 12) or tombstone (99) at a spot, to see its glow
+// without walking to a real one; "gg fake" drops them.
+std::vector<SwitchSpot> g_devGlow;
+bool g_devGG = false; // the "gg" op: as if G was pressed twice, where the key is handled (the bridge runs outside the UI)
+#endif
+
+// Your tombstones (the Map Key's Player Grave markers): f(x, y, z) for each.
+template <class F>
+void ForEachGraveInner(uint8_t* client, F&& f) {
+    const uint8_t* base = *reinterpret_cast<uint8_t**>(client + M.markerArrays[3]);
+    const uint64_t count = *reinterpret_cast<uint64_t*>(client + M.markerArrays[3] + 8);
+    if (!base || count > 10000) return;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint8_t* m = base + i * 0xA0;
+        if (GetMarkerOrigTypeHash(m) != kGraveTypeHash) continue;
+        float p[3];
+        for (int k = 0; k < 3; ++k) p[k] = float(*reinterpret_cast<const int64_t*>(m + 0x10 + 8 * k) / 4294967296.0);
+        if (p[0] > 1.0f || p[2] > 1.0f) f(p[0], p[1], p[2]);
+    }
+#ifdef UMM_DEV_BRIDGE
+    for (const SwitchSpot& s : g_devGlow)
+        if (s.kind == 99) f(s.x, s.y, s.z);
+#endif
+}
+size_t CollectGraves(uint8_t* client, float (*out)[3], size_t cap) {
+    size_t n = 0;
+    __try {
+        ForEachGraveInner(client, [&](float x, float y, float z) {
+            if (n < cap) out[n][0] = x, out[n][1] = y, out[n][2] = z, ++n;
+        });
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        n = 0;
+    }
+    return n;
+}
+
 // The nearby unlooted chests' entities (client registry, by their position) and positions; lights them.
 void LightNearbyChests(uint8_t* client) {
     float px = 0.0f, pz = 0.0f;
@@ -1070,6 +1111,38 @@ void LightNearbyChests(uint8_t* client) {
         })) continue;
         nearChests.push_back({pin.x,pin.y,pin.z,kTotalChestCount,pin.deposit,kFindGold,pin.row});
     }
+    // Your tombstones, while the Player Grave row is on (IsaacOscar, Nexus 2026-12-25)
+    if (IsFilterEnabled(reinterpret_cast<FilterEntry*>(client + M.filterEntries), *reinterpret_cast<uint8_t*>(client + M.filterCount),
+                        NormalizeFilterTypeHash(kGraveTypeHash))) {
+        float graves[32][3];
+        const size_t count = CollectGraves(client, graves, 32);
+        for (size_t i = 0; i < count; ++i) {
+            const float* g = graves[i];
+            if ((g[0] - px) * (g[0] - px) + (g[2] - pz) * (g[2] - pz) > kNearMeters * kNearMeters) continue;
+            NearChest n{g[0], g[1], g[2], kTotalChestCount, kOreDepositCount, kSilver};
+            n.grave = true;
+            nearChests.push_back(n);
+        }
+    }
+    // The buttons, levers, pressure plates and targets, the nearest first (the same)
+    size_t switchCount = 0;
+    if (g_glowSwitches) {
+        std::vector<std::pair<float, const SwitchSpot*>> spots;
+        for (const SwitchSpot& s : kSwitchSpots)
+            if (const float d = (s.x - px) * (s.x - px) + (s.z - pz) * (s.z - pz); d <= kNearMeters * kNearMeters) spots.push_back({d, &s});
+#ifdef UMM_DEV_BRIDGE
+        for (const SwitchSpot& s : g_devGlow)
+            if (s.kind != 99) spots.push_back({0.0f, &s});
+#endif
+        std::sort(spots.begin(), spots.end());
+        for (const auto& [d, s] : spots) {
+            if (switchCount >= kMaxSwitches) break;
+            NearChest n{s->x, s->y, s->z, kTotalChestCount, kOreDepositCount, halls::kSwitchYellow};
+            n.switchKind = s->kind;
+            nearChests.push_back(n);
+            ++switchCount;
+        }
+    }
     // With Nearby Creatures Only: the live creatures of the creature rows that are on, the nearest first
     size_t creatureCount = 0;
     if (g_nearCreatures) {
@@ -1097,8 +1170,8 @@ void LightNearbyChests(uint8_t* client) {
     for (const auto& n : nearChests)
         if (!n.isCreature) g_pulsingPlaces.push_back({n.x, n.z}); // a creature moves on: its own icon shows it
     g_pulseStartTick = GetTickCount64();
-    if (g_log) g_log("Chest glow: %zu chests, notes, bosses, quest pins and creatures within %.0f m (%zu quest, %zu creatures)",
-                     nearChests.size(), kNearMeters, pinCount, creatureCount);
+    if (g_log) g_log("Chest glow: %zu chests, notes, bosses, quest pins, switches and creatures within %.0f m (%zu quest, %zu switches, %zu creatures)",
+                     nearChests.size(), kNearMeters, pinCount, switchCount, creatureCount);
     if (!g_next || nearChests.empty()) return;
     // Their entities: an entity of the client registry standing where a chest stands
     auto* reg = static_cast<uint8_t*>(g_waterRegistry.load(std::memory_order_relaxed));
@@ -1136,8 +1209,11 @@ void UpdateKey(uint8_t* client, bool appFocused) {
     static uint64_t firstTick = 0;
 
     const bool down = appFocused && PlayKeysFree(client) && BindingDown(g_keys.glow); // (not while typing: a "g" in the chat switched the glow; not under the live view)
-    const bool edge = down && !wasDown;
+    bool edge = down && !wasDown;
     wasDown = down;
+#ifdef UMM_DEV_BRIDGE
+    if (g_devGG) g_devGG = false, edge = true, firstTick = GetTickCount64();
+#endif
     if (!edge || !client || client[0x1cd8] != 1) return;
     const uint64_t now = GetTickCount64();
     if (firstTick && now - firstTick <= 500ULL) {
@@ -1205,6 +1281,14 @@ void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
             float p[3];
             if (!creature_live::Position(c.creature, p) || creature_live::Dead(c.creature)) continue; // gone or dead
             c.x = p[0], c.y = p[1] + 0.6f, c.z = p[2];
+        } else if (c.switchKind) {
+        } else if (c.grave) {
+            // gone once its things are picked up
+            float graves[32][3];
+            const size_t count = CollectGraves(client, graves, 32);
+            bool there = false;
+            for (size_t i = 0; i < count; ++i) there |= std::fabs(graves[i][0] - c.x) < 0.5f && std::fabs(graves[i][2] - c.z) < 0.5f;
+            if (!there) continue;
         } else if (c.chest < kTotalChestCount  ? (tracking::value[tracking::HideGlow] || IsChestCurrentlyCleared(c.chest))
                    : c.questRow                ? false
                    : ClamOfDeposit(c.deposit) < kTotalChestCount ? IsChestCurrentlyCleared(ClamOfDeposit(c.deposit))
@@ -1235,7 +1319,12 @@ void DrawMarkersInner(uint8_t* client, void* widgetRaw) {
                          (0.55f + 0.45f * breathe) * fadeOut);
         DrawAssetRectAbs(widgetRaw, kCirclePrimitive, sx - size * 0.5f, sy - size * 0.5f, size, size, 0xff0a0e10u,
                          0.6f * fadeOut);
+        if (c.switchKind) {
+            halls::DrawSwitchSign(widgetRaw, c.switchKind, sx, sy, size * 0.8f, fadeOut);
+            continue;
+        }
         const void* icon = c.isCreature                  ? kOreIcons[c.creatureRow]
+                           : c.grave                    ? GetIconRefForType(client, kGraveTypeHash)
                            : c.chest < kTotalChestCount ? GetIconRefForType(client, ChestTypeHash(c.chest))
                            : c.questRow                 ? GetIconRefForType(client, c.questRow)
                                                         : DepositIcon(c.deposit);

@@ -18,6 +18,7 @@ namespace base_photo {
 
 std::atomic<int> g_auto{1};    // on its own whenever the conditions hold (dev op "basephoto auto 0|1")
 std::atomic<int> g_testClose{0}; // dev op "basephoto testclose 1": the frame in which the closed map is noticed is copied to hdgrab.bin (is the overhead view in it?)
+std::atomic<int> g_testX{0}, g_testZ{0}; // dev op "basephoto at <x>,<z>": the base looked for there, not where the player is
 std::atomic<int> g_testOutside{0}; // dev op "basephoto outside 1": the Update button as if the player stood in no base
 std::atomic<int> g_force{0};   // the Update button (and dev op "basephoto now"): once, whatever the hour and the last photo's age
 bool g_asked = false;          // the photo being taken is such a one
@@ -212,8 +213,16 @@ void NoonEnd(uint8_t* client) {
     s = NoonState{};
 }
 
+void TestSpot(float& x, float& z) {
+#ifdef UMM_DEV_BRIDGE
+    if (g_testX.load() || g_testZ.load()) x = static_cast<float>(g_testX.load()), z = static_cast<float>(g_testZ.load());
+#else
+    (void)x, (void)z;
+#endif
+}
+
 // The screens that cover the world completely: the World Map and the Skills page (H)
-bool Covered(uint8_t* client) { return client && ((client[0x1cd8] == 5 && !halls::MapActive()) || client[0x1cd8] == 10); }
+bool Covered(uint8_t* client) { return client && map_screen::CoversWorld(client[0x1cd8], g_mapMenuFrames, halls::MapActive()); }
 
 void Restore() {
     using namespace live_view;
@@ -484,7 +493,7 @@ void Tick(uint8_t* client) {
         namespace button = base_photo_button;
         button::Now n;
         n.taking = g_step != Step::Idle || g_working.load();
-        n.mapCard = g_settingsOpen && mapOpen && client[0x1cd8] == 5;
+        n.mapCard = g_settingsOpen && mapOpen && MapScreen(client[0x1cd8]);
         n.playCard = g_minimapSettingsOpen && client[0x1cd8] == 1;
         n.hdMap = hdworld::g_on.load() && hdworld::Load();
         n.camera = !g_noCamera && !live_view::g_on;
@@ -502,7 +511,7 @@ void Tick(uint8_t* client) {
                 s_next = now + 250, s_knew = know;
                 float sx = 0, sz = 0;
                 BuildZoneBox box{};
-                s_inBase = know && !g_testOutside.load() && GetHudPlayerWorldPos(client, sx, sz) && PlayerZone(client, sx, sz, box);
+                s_inBase = know && !g_testOutside.load() && GetHudPlayerWorldPos(client, sx, sz) && (TestSpot(sx, sz), PlayerZone(client, sx, sz, box));
             }
             n.inBase = s_inBase;
         }
@@ -594,7 +603,9 @@ void Tick(uint8_t* client) {
     float px = 0, pz = 0;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
     BuildZoneBox z{};
-    if (PlayerZone(client, px, pz, z)) {
+    float ax = px, az = pz;
+    TestSpot(ax, az);
+    if (PlayerZone(client, ax, az, z)) {
         if (!force) {
             const float cx = (z.minX + z.maxX) * 0.5f, cz = (z.minZ + z.maxZ) * 0.5f, half = std::min(kMaxHalf, std::max(z.maxX - z.minX, z.maxZ - z.minZ) * 0.5f);
             const int light = LightOf(hour);

@@ -310,6 +310,56 @@ bool DeshroudedOn() {
     if (on != s_on && g_log) g_log("HD world: Deshrouded is %s: the HD map draws %s", on ? "on" : "off", on ? "the Shroud at its map share" : "the Shroud at the map's own share");
     return s_on = on;
 }
+// Deshrouded's "Shroud Roots clear their whole area": where it cleared the Shroud for good the map paints none either
+// (the user, 2026-12-25). From its block Local\GreeneyeDeshroudedAreas-<process id> (its area_map.h), looked at once a
+// second; the workers use the copy.
+using ClearedMask = std::shared_ptr<const shroud_cleared::Mask>;
+std::mutex g_clearedLock;
+ClearedMask g_cleared = std::make_shared<shroud_cleared::Mask>();
+ClearedMask ClearedNow() {
+    std::lock_guard<std::mutex> lock(g_clearedLock);
+    return g_cleared;
+}
+// The areas changed since the last call: the ones before and the ones now (UI thread)
+bool PollCleared(ClearedMask& before, ClearedMask& now) {
+    static HANDLE s_map = nullptr;
+    static const uint8_t* s_view = nullptr;
+    static ULONGLONG s_next = 0;
+    static uint32_t s_seen = 0;
+    if (const ULONGLONG tick = GetTickCount64(); tick < s_next) return false;
+    else s_next = tick + 1000;
+    if (!s_view) {
+        wchar_t name[64];
+        swprintf_s(name, L"Local\\GreeneyeDeshroudedAreas-%lu", GetCurrentProcessId());
+        s_map = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+        if (s_map) s_view = static_cast<const uint8_t*>(MapViewOfFile(s_map, FILE_MAP_READ, 0, 0, 16 + shroud_cleared::kBytes));
+        if (s_map && !s_view) CloseHandle(s_map), s_map = nullptr;
+        if (!s_view) return false;
+    }
+    const auto* sequence = reinterpret_cast<const volatile LONG*>(s_view + 4);
+    uint32_t head[4];
+    std::memcpy(head, s_view, 16);
+    if (head[0] != shroud_cleared::kMagic || head[1] == s_seen || head[1] & 1 || head[2] != shroud_cleared::kSide || head[3] != shroud_cleared::kMetres) return false;
+    auto mask = std::make_shared<shroud_cleared::Mask>();
+    MemoryBarrier();
+    std::memcpy(mask->bits.data(), s_view + 16, shroud_cleared::kBytes);
+    MemoryBarrier();
+    if (static_cast<uint32_t>(*sequence) != head[1]) return false; // (written meanwhile: the next look)
+    s_seen = head[1];
+    size_t squares = 0;
+    for (const uint8_t b : mask->bits)
+        for (int i = b; i; i &= i - 1) ++squares;
+    mask->any = squares != 0;
+    before = ClearedNow();
+    if (before->bits == mask->bits) return false;
+    now = mask;
+    {
+        std::lock_guard<std::mutex> lock(g_clearedLock);
+        g_cleared = now;
+    }
+    if (g_log) g_log("HD world: Deshrouded cleared %.1f km2 of Shroud", squares * 256.0 / 1e6);
+    return true;
+}
 // The "Shroud on the Map" value in effect, 0..100: Deshrouded's while it is on, else the map's own
 int MapShroudShown() { return DeshroudedOn() ? g_deshroudedMap : g_ownMapShroud.load(); }
 // The Settings row changed it: Deshrouded's value while it is on (a request it takes within a frame), else the map's
@@ -332,9 +382,10 @@ bool SetMapShroud(int pct) {
 // "Shroud Island Borders" (Settings > World Map, under HD Map; IsaacOscar's pull request 9, 2026-12-18): the pale rim
 // drawn around ground that stands out of the Shroud. Off: the islands stay clear of the Shroud, without the rim.
 std::atomic<int> g_islandBorders{1};
+constexpr int kProgress = 0x20; // in a tile's strength byte: painted in the colours of Shroud Root Progress (shroud_progress.h)
 constexpr int kNoRim = 0x80; // in a tile's strength byte, so tiles of either look are told apart and redrawn at once
 int ShroudStrength() {
-    if (g_flameForce.load() >= 0) return kFullShroud;
+    if (g_flameForce.load() >= 0 || shroud_progress::Shown()) return kFullShroud; // (the colours of the roots' progress: always in full)
     return std::clamp((MapShroudShown() + 2) / 5, 0, kFullShroud);
 }
 int FlameLevel() {
@@ -427,7 +478,7 @@ void BuildGrown() {
     if (g_log) g_log("HD world: Shroud zones grown by %d m (seams and pockets filled)", kGrowCells * kGridM);
 }
 
-void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
+void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised, const shroud_cleared::Mask& cleared = {}) {
     static std::once_flag s_grown;
     std::call_once(s_grown, BuildGrown);
     z = std::clamp(z, 0, kWorld - 1);
@@ -439,7 +490,10 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
         if (b > a) std::memset(out + (a - xa), r[2], static_cast<size_t>(b - a));
         x += c, r += 3;
     }
-    if (g_grown.empty()) return;
+    if (g_grown.empty()) {
+        cleared.Apply(z, xa, xb, out);
+        return;
+    }
     // Islands only undo synthetic fill. Elevated decks can also reveal terrain
     // over normal Shroud. Keep the zone itself intact for the valley below.
     auto reveal = [&](const auto& runs, int maxLevel) {
@@ -454,6 +508,7 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised) {
     const uint8_t* g = g_grown.data() + static_cast<size_t>(z / kGridM) * kGrid;
     for (int x = xa; x < xb; ++x)
         if (!out[x - xa]) out[x - xa] = g[x / kGridM];
+    cleared.Apply(z, xa, xb, out);
 }
 
 inline void CloudAt(float u, float v, float* rgb) { // the cloud texture, repeating, smoothed
@@ -475,9 +530,10 @@ inline float LumAt(float u, float v) {
 
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
-void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength) {
+void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength, const shroud_cleared::Mask& cleared = {},
+                 const shroud_progress::State* progress = nullptr) { // (progress: cleared Shroud too, each root's in its colour)
     const bool rimOn = !(strength & kNoRim), night = (strength & kNight) != 0;
-    strength &= ~(kNoRim | kNight);
+    strength &= ~(kNoRim | kNight | 0x20); // (0x20: kProgress)
     // (at night the cloud and the rim are as dark as the ground they lie on)
     const float lr = night ? kNightR * 1.5f : 1.0f, lg = night ? kNightG * 1.5f : 1.0f, lb = night ? kNightB : 1.0f;
     if (flame == kNoShroud || strength <= 0) return; // "Shroud on the Map" at 0
@@ -497,11 +553,13 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
     std::vector<uint8_t> zrow(static_cast<size_t>(xb - xa));
     std::vector<uint8_t> raised(zrow.size());
     std::vector<uint32_t> sumM(static_cast<size_t>(W + 1) * (H + 1), 0), sumD(sumM.size(), 0); // integral images
+    std::vector<uint32_t> sumGreen(progress ? sumM.size() : 0, 0); // (progress: green cells, and sumD the red ones)
     std::vector<uint8_t> raisedShare; // the raised cells' shares, kept only if the tile has any
     for (int r = 0; r < H; ++r) {
         std::fill(raised.begin(), raised.end(), uint8_t(0));
-        ZoneRow(std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1), xa, xb, zrow.data(), raised.data());
-        uint32_t rm = 0, rd = 0;
+        const int zoneZ = std::clamp(mz0 - r * cs - cs / 2 - 1, 0, kWorld - 1);
+        ZoneRow(zoneZ, xa, xb, zrow.data(), raised.data(), progress ? shroud_cleared::Mask{} : cleared);
+        uint32_t rm = 0, rd = 0, rg = 0;
         for (int c = 0; c < W; ++c) {
             const int ix = std::clamp(mx0 + c * cs + cs / 2, xa, xb - 1) - xa;
             const uint8_t l = zrow[ix];
@@ -514,9 +572,11 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
                         for (int i = std::max(c - 1, 0); i <= std::min(c + 1, W - 1); ++i)
                             raisedShare[static_cast<size_t>(j) * W + i] += static_cast<uint8_t>((j == r ? 2 : 1) * (i == c ? 2 : 1));
             }
-            rm += l ? 1u : 0u, rd += l > flame ? 1u : 0u;
+            const auto look = progress && l ? progress->At(xa + ix, zoneZ) : shroud_progress::kPlain;
+            rm += l ? 1u : 0u, rd += progress ? look == shroud_progress::kStanding : l > flame ? 1u : 0u, rg += look == shroud_progress::kCleared;
             const size_t at = static_cast<size_t>(r + 1) * (W + 1) + c + 1, up = static_cast<size_t>(r) * (W + 1) + c + 1;
             sumM[at] = sumM[up] + rm, sumD[at] = sumD[up] + rd;
+            if (progress) sumGreen[at] = sumGreen[up] + rg;
         }
     }
     // The integral image covers the entire tile plus the smoothing margin.
@@ -559,7 +619,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
         const float x = west + (u + 0.5f) / ppm, at = x - mx0;
         columns[u] = {x, edgeAt((at - R) / cs, W), edgeAt((at + R) / cs, W), edgeAt((at - nearR) / cs, W), edgeAt((at + nearR) / cs, W)};
     }
-    std::vector<float> lineM(W + 1), lineD(W + 1), lineHigh(W + 1);
+    std::vector<float> lineM(W + 1), lineD(W + 1), lineHigh(W + 1), lineGreen(W + 1);
     // The cloud's detail finer than about two pixels is left out (its average instead): point samples gave each detail
     // level its own billow pattern, which seemed to crawl while zooming (the user, 2026-12-12).
     auto keep = [&](float texelMetres) { return std::clamp(texelMetres / mpp - 1.0f, 0.0f, 1.0f); }; // 1 from 2 px a texel, 0 at 1
@@ -569,6 +629,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
         rowSums(sumM, R, z, lineM);
         if (lineM[W] <= 0) continue;
         rowSums(sumD, R, z, lineD);
+        if (progress) rowSums(sumGreen, R, z, lineGreen);
         if (!sumHigh.empty()) rowSums(sumHigh, nearR, z, lineHigh);
         for (int u = 0; u < kTilePx; ++u) {
             uint32_t& px = rgba[static_cast<size_t>(v) * kTilePx + u];
@@ -580,6 +641,7 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             if (m <= 1e-4f) continue;
             float dead = std::clamp(between(lineD, col.west, col.east) * perBox, 0.0f, m);
             const float ms = m * m * (3 - 2 * m); // (smoothstep: soft at both ends of the fade; deadly keeps its share)
+            float green = progress ? std::clamp(between(lineGreen, col.west, col.east) * perBox, 0.0f, m) / m : 0.0f, red = progress ? dead / m : 0.0f; // of the Shroud here
             dead *= ms / m, m = ms;
             // Keep the broad outer cloud fade, but resolve islands with a much
             // smaller footprint. Sample in world space across tile boundaries.
@@ -607,9 +669,23 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             const float cr = (c1[0] + c2[0]) * lift, cg = (c1[1] + c2[1]) * lift, cb = (c1[2] + c2[2]) * lift;
             // deadly: the same cloud, its hue turned to a dusky rose
             const float d = m > 0 ? dead / m : 0.0f;
-            const float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d) * lr, sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d) * lg,
-                        sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d) * lb;
-            const float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
+            float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d) * lr, sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d) * lg,
+                  sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d) * lb;
+            float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
+            if (progress) { // the cloud's light in the two colours; Shroud that is no root's stays grey
+                const float light = (cr + cg + cb) / 3.0f, plain = std::max(0.0f, 1.0f - green - red), glow = (0.55f + light / 220.0f) * (night ? 0.75f : 1.0f);
+                float s[3] = {cr * lr, cg * lg, cb * lb};
+                for (int c = 0; c < 3; ++c)
+                    s[c] = std::min(255.0f, s[c] * plain + (shroud_progress::kClearedRgb[c] * green + shroud_progress::kStandingRgb[c] * red) * glow);
+                sr = s[0], sg = s[1], sb = s[2];
+                // the ground under it takes the same tint first: the red ground some Shroud glows on turned green to grey
+                if (const float tinted = green + red; tinted > 0.0f) {
+                    const float gray = 0.3f * r + 0.59f * g + 0.11f * b, strip = 0.8f * std::min(1.0f, m) * share;
+                    auto tint = [&](int c) { return gray * (shroud_progress::kClearedRgb[c] * green + shroud_progress::kStandingRgb[c] * red) / 170.0f; };
+                    r += (tint(0) - r * tinted) * strip, g += (tint(1) - g * tinted) * strip, b += (tint(2) - b * tinted) * strip;
+                }
+                a = a * (1.0f - 0.2f * (green + red)); // (a strong colour: the ground stays readable)
+            }
             r += (sr - r) * a, g += (sg - g) * a, b += (sb - b) * a;
             const float edge = 0.48f * rim;
             r += (255.f*lr-r)*edge, g += (225.f*lg-g)*edge, b += (157.f*lb-b)*edge;
@@ -738,9 +814,11 @@ void Worker() {
             if (ok && night && attempt == 1)
                 for (uint32_t& px : t->rgba) px = NightPixel(px);
         }
+        const ClearedMask cleared = ClearedNow();
+        const auto progress = strength & kProgress ? shroud_progress::Now() : nullptr;
         if (ok) {
             hdpatch::Paint(t->rgba, k, tx, ty, night); // (newer photos of the player's bases; taken at noon, darkened at night)
-            PaintShroud(t->rgba, k, tx, ty, flame, strength);
+            PaintShroud(t->rgba, k, tx, ty, flame, strength, *cleared, progress.get());
             // (the UI blends images as premultiplied colour: the partly covered tiles at the photos' edge)
             uint64_t h = 0xcbf29ce484222325ull ^ job ^ g_dataKey;
             for (uint32_t& px : t->rgba) {
@@ -753,6 +831,10 @@ void Worker() {
             t->imageKey = h | 1;
         }
         std::lock_guard<std::mutex> lock(g_lock);
+        if (cleared != ClearedNow() || (progress && progress != shroud_progress::Now())) { // (other areas are cleared by now: once more)
+            g_queue.push_back(job);
+            continue;
+        }
         g_queued.erase(job);
         if (!ok) {
             g_failed.insert(job);
@@ -888,6 +970,27 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
         }
         StartWorkers();
     }
+    // Deshrouded cleared a Shroud Root's area (or gave one back): the tiles over it are painted again the same way
+    if (ClearedMask before, after; PollCleared(before, after)) {
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (const auto& [key, tile] : g_tiles) {
+            const int k = static_cast<int>((key >> 40) & 0xff), ty = static_cast<int>((key >> 20) & 0xfffff), tx = static_cast<int>(key & 0xfffff);
+            const float metres = kTilePx * static_cast<float>(kWorld) / g_lod[k].n, west = tx * metres, south = ty * metres;
+            // (the Shroud's soft edge reaches 8 m, or a pixel, into the tile next door)
+            const float soft = std::max(8.0f, metres / kTilePx) + 16.0f;
+            if (shroud_cleared::Differ(*before, *after, west - soft, south - soft, west + metres + soft, south + metres + soft) && g_queued.insert(key).second) g_queue.push_back(key);
+        }
+        StartWorkers();
+    }
+    // Another root destroyed (or given back) while the map shows the roots' progress: the same
+    static shroud_progress::Shared s_progress;
+    if (const auto progress = shroud_progress::Now(); progress != s_progress) {
+        s_progress = progress;
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (const auto& [key, tile] : g_tiles)
+            if (key >> 56 & kProgress && g_queued.insert(key).second) g_queue.push_back(key);
+        StartWorkers();
+    }
     // the world's part on screen (z rises north, the screen's y falls)
     const float wx0 = (left - originX) / zoom, wx1 = (right - originX) / zoom;
     const float wz1 = mapWorldH - (top - originY) / zoom, wz0 = mapWorldH - (bottom - originY) / zoom;
@@ -912,7 +1015,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
             (1+(right-left)/(tm*zoom))*(1+(bottom-top)/(tm*zoom)) <= kMaxOnScreen)) break;
         tm = range(++k, tx0, tx1, ty0, ty1);
     }
-    const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim) | (NightNow() ? kNight : 0);
+    const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim) | (NightNow() ? kNight : 0) | (shroud_progress::Shown() ? kProgress : 0);
     if (flame != g_flameSeen && g_log) g_log("HD world: Flame level %d, detail %d, zoom %.3f px/m (%.3f on screen)", flame, k, zoom, screenZoom);
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
