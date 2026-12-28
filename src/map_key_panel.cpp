@@ -69,6 +69,7 @@ constexpr bool kHdOnly = false;
 #include "base_photo_button.h"
 #include "map_screen.h"
 #include "pin_shift.h"
+#include "glow_state.h"
 #include "chest_spawns.h"
 #include "chest_save_ids.h"
 #include "summon_tracker.h"
@@ -27509,7 +27510,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             SwitchSpot s{};
             if (std::sscanf(value + 4, " %d,%f,%f,%f", &kind, &s.x, &s.y, &s.z) == 4) s.kind = static_cast<uint8_t>(kind), chest_glow::g_devGlow.push_back(s);
             else chest_glow::g_devGlow.clear();
-        } else chest_glow::g_devGG = true;
+        } else if (std::strcmp(value, "toggles") == 0) chest_glow::DevToggles(client);
+        else chest_glow::g_devRaw = std::strcmp(value, "raw") == 0, chest_glow::g_devGG = true;
     } else if (std::strcmp(action, "regions") == 0) {
         // The Map Key's regions shown, as a bit mask ("3": Springlands and Revelwood)
         g_regionMask = static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) & kAllRegionsMask;

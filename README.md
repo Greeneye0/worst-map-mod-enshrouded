@@ -4,7 +4,7 @@ Find resources and places with searchable world map markers and a customizable m
 
 ## One ZIP for standalone and Kiln
 
-Download **The-Worst-Map-Mod-1.5.1.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+Download **The-Worst-Map-Mod-1.5.2.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
 
 **Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. On Linux or Steam Deck, follow `LINUX.txt`.
 
@@ -42,8 +42,9 @@ Download **The-Worst-Map-Mod-1.5.1.zip** from [Releases](https://github.com/Gree
   Completed places have separate world map and minimap options. Chest visibility
   on the minimap and in Glow is independent of world and dungeon map visibility.
   Glow skips looted chests and defeated bosses. It also lights buttons, levers,
-  pressure plates and targets (Glow buttons and levers), and your tombstone while
-  Player Grave is on.
+  pressure plates and targets not pressed yet (Glow buttons and levers), and your
+  tombstone while Player Grave is on. What you open, press or pick up stops
+  glowing at once.
 - **Rename Altar** in a Flame Altar's menu on the world map opens the game's own rename window.
 - RESPAWN TRACKING. Use - and + to adjust the estimated minutes away for
   chests and clams, bosses and Fell Summoning Stones. Click the value to restore

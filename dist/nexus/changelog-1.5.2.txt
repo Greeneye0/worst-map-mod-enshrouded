@@ -1,0 +1,3 @@
+- G G: your tombstones glow in the shape of the stone, through walls too, instead of only showing an icon (suggested by IsaacOscar).
+- G G: buttons, levers and targets that are already pressed no longer light up (suggested by IsaacOscar).
+- G G: what you open, press, read or pick up while it glows goes dark right away (suggested by IsaacOscar).

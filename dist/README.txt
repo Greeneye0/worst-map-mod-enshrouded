@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.1
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.2
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -141,8 +141,9 @@ yet glows through walls and floors: unlooted gold, silver and wooden chests, unr
 bosses you haven't beaten, and what the quests you're on want there (the quest's item or
 place, with its quest icon), while their filters are on. They pulse on the world map and the
 minimap too.
-Buttons, levers, pressure plates and targets glow as well (Glow buttons and levers in SETTINGS),
-and so do your tombstones while Player Grave is on.
+Buttons, levers, pressure plates and targets not pressed yet glow as well (Glow buttons and levers
+in SETTINGS), and so do your tombstones while Player Grave is on. What you open, press, read or
+pick up goes dark right away.
 Vein sight: the ore and materials of the Mining and Materials rows you have on show for 30
 seconds too, for the deposits the map shows near you. Out to 50 m each vein is outlined on
 screen in its ore's color, with the deposit's icon in its middle.
@@ -491,6 +492,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.2
+- G G: your tombstones glow in the shape of the stone, through walls too, instead of only showing an icon (suggested by IsaacOscar).
+- G G: buttons, levers and targets that are already pressed no longer light up (suggested by IsaacOscar).
+- G G: what you open, press, read or pick up while it glows goes dark right away (suggested by IsaacOscar).
+
 1.5.1
 - Icons beside a quest's or rumor's pin no longer shake or flicker on the World Map while you move the map or point at other pins (reported by SnowsongWolf).
 
