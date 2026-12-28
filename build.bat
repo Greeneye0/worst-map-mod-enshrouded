@@ -132,6 +132,10 @@ if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_beacon_quest.cpp /Fo:build\test_beacon_quest.obj /Fe:bin\test_beacon_quest.exe
+if errorlevel 1 exit /b 1
+bin\test_beacon_quest.exe
+if errorlevel 1 exit /b 1
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_photo_zones.cpp /Fo:build\test_photo_zones.obj /Fe:bin\test_photo_zones.exe
 if errorlevel 1 exit /b 1
 bin\test_photo_zones.exe

@@ -16,6 +16,7 @@
 #include <mmsystem.h>
 
 #include <algorithm>
+#include "beacon_quest.h"
 #include "map_qol.h"
 #include "ping_surface.h"
 #include "live_floor.h"
@@ -5727,10 +5728,51 @@ uint32_t GetQuestFilterHashForMarkerId(uint32_t id08, bool activeObjectiveOnly) 
                              [&] { return GetQuestFilterHashForMarkerIdUncached(id08, activeObjectiveOnly); });
 }
 
+// The beacon dungeons left to do while their quest's step is open (beacon_quest.h), looked up once a second
+struct BeaconPins {
+    bool open = false;
+    beacon_quest::Scan scan;
+};
+const BeaconPins& CurrentBeaconPins() {
+    static BeaconPins s_pins;
+    static uint64_t s_tick = 0;
+    if (s_tick && GetTickCount64() - s_tick < 1000) return s_pins;
+    s_tick = GetTickCount64();
+    s_pins = {};
+    __try {
+        uint8_t* client = GetUiClient();
+        if (!client || !g_questById || !beacon_quest::StepOpen(g_questById(beacon_quest::kQuest))) return s_pins;
+        const uint8_t* base = *reinterpret_cast<uint8_t* const*>(client + M.markerArrays[0]);
+        const uint64_t count = *reinterpret_cast<const uint64_t*>(client + M.markerArrays[0] + 8);
+        if (!base || count == 0 || count > 10000) return s_pins;
+        for (uint64_t i = 0; i < count; ++i) {
+            const uint8_t* m = base + i * 0xA0;
+            if (GetMarkerOrigTypeHash(m) != beacon_quest::kVaultType) continue;
+            uint32_t id = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
+            if (!id) id = *reinterpret_cast<const uint32_t*>(m + 0x08);
+            s_pins.scan.Vault(*reinterpret_cast<const int32_t*>(m + 0x14), *reinterpret_cast<const int32_t*>(m + 0x24), id, m[0x34] == 3);
+        }
+        s_pins.open = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_pins.open = false;
+    }
+    return s_pins;
+}
+// A beacon dungeon's entrance still to do: it stands for the quest on both maps
+bool IsBeaconToDo(uint32_t id08) {
+    if (id08 == 0u) return false;
+    const BeaconPins& pins = CurrentBeaconPins();
+    if (!pins.open) return false;
+    for (size_t i = 0; i < beacon_quest::kCount; ++i)
+        if (pins.scan.spots[i].id == id08 && pins.scan.Left(i)) return true;
+    return false;
+}
+
 bool QuestMissed(const uint8_t* quest);
 bool MissedSoul(size_t d);
 uint32_t GetQuestFilterHashForMarkerIdUncached(uint32_t id08, bool activeObjectiveOnly) {
     if (id08 == 0u) return 0u;
+    if (activeObjectiveOnly && IsBeaconToDo(id08)) return beacon_quest::kPinType;
     const uint8_t* quest = nullptr;
     if (activeObjectiveOnly) {
         if (g_getActiveQuestForMarkerId) {
@@ -6239,7 +6281,9 @@ void SyncSpiresAndCountMarkers(uint8_t* client, uint8_t* mapState, const uint32_
     };
     auto applyMarkerVisibility = [&](uint8_t* m, uint32_t origHash, uint32_t savedId08, bool show,
                                      bool showSubpinAsQuest = false, bool allowSubpinWhenShown = true) {
-        uint32_t desiredHash = show ? origHash : (showSubpinAsQuest ? 0xafce0c5fu : 0u);
+        const bool beacon = origHash == beacon_quest::kVaultType && IsBeaconToDo(savedId08);
+        if (beacon) allowSubpinWhenShown = true; // (its id is the place's own, with no quest pin to hide)
+        uint32_t desiredHash = show ? origHash : (showSubpinAsQuest ? (beacon ? beacon_quest::kPinType : 0xafce0c5fu) : 0u);
         uint32_t desiredId08 = (show ? allowSubpinWhenShown : showSubpinAsQuest) ? savedId08 : 0u;
         if (keepWaypointPin(m, origHash, desiredHash)) desiredId08 = savedId08;
         if (*reinterpret_cast<uint32_t*>(m + 0x30) != desiredHash) {
@@ -8055,6 +8099,11 @@ void RebuildFindResults(uint8_t* client, uint8_t* mapState, uint32_t nearestRow,
                 if (quest && ReadLocaText(*reinterpret_cast<const uint32_t*>(quest + 4), questName, sizeof(questName)) && questName[0])
                     rumorLine = questName;
             }
+            if (rumorLine.empty() && origHash == beacon_quest::kVaultType && IsBeaconToDo(savedId08)) {
+                const uint8_t* quest = g_questById ? g_questById(beacon_quest::kQuest) : nullptr;
+                char questName[160]{};
+                if (quest && ReadLocaText(*reinterpret_cast<const uint32_t*>(quest + 4), questName, sizeof(questName))) rumorLine = questName;
+            }
             processCandidate(wx, wz, filterHash, filterHash, isFilterOn, isLocked, title, typeLabel, false, rumorLine);
         }
     }
@@ -8754,7 +8803,8 @@ bool ToggleDonePlaceAt(uint8_t* client, float wx, float wz, float maxDist, bool 
             }
             // only a place shown as itself: one drawn as a quest's "!" or a rumor's "?" (its own row off, the Cave
             // Passage under "Emerald Shores And Sanguine Seas") is the quest's, not a place to check off
-            if (*reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu) continue;
+            if (*reinterpret_cast<const uint32_t*>(m + 0x30) == 0xafce0c5fu ||
+                *reinterpret_cast<const uint32_t*>(m + 0x30) == beacon_quest::kPinType) continue;
             best = d2;
             hit = m;
             hitRow = fh;
@@ -13891,21 +13941,24 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
             // The game restores a place's original marker type between drawing passes.
             const bool asPin = orig != 0u && orig != 0xafce0c5fu &&
                                (nativeCard || *reinterpret_cast<const uint32_t*>(hm + 0x30) == 0xafce0c5fu);
-            if (orig != 0u && orig != 0xafce0c5fu && (*reinterpret_cast<const uint32_t*>(hm + 0x30) == orig || asPin)) {
+            const bool beacon = orig == beacon_quest::kVaultType &&
+                                IsBeaconToDo(IsSlotSaved(hm) ? *reinterpret_cast<const uint32_t*>(hm + 0x4c) : *reinterpret_cast<const uint32_t*>(hm + 0x08));
+            if (orig != 0u && orig != 0xafce0c5fu && (*reinterpret_cast<const uint32_t*>(hm + 0x30) == orig || asPin || beacon)) {
                 uint32_t id = IsSlotSaved(hm) ? *reinterpret_cast<const uint32_t*>(hm + 0x4c) : 0u;
                 if (!id) id = hm == g_blankedPin ? g_blankedId : *reinterpret_cast<const uint32_t*>(hm + 0x08);
                 static const uint8_t* s_lineMarker = nullptr;
                 static uint32_t s_lineId = 0;
                 static int s_lineLang = -1;
-                static bool s_lineAsPin = false;
+                static bool s_lineAsPin = false, s_lineBeacon = false;
                 static char s_line[256]{};
                 static std::string s_name;
-                if (hm != s_lineMarker || id != s_lineId || asPin != s_lineAsPin || s_lineLang != static_cast<int>(umm_lang::Current())) {
-                    s_lineMarker = hm, s_lineId = id, s_lineAsPin = asPin, s_lineLang = static_cast<int>(umm_lang::Current());
+                if (hm != s_lineMarker || id != s_lineId || asPin != s_lineAsPin || beacon != s_lineBeacon || s_lineLang != static_cast<int>(umm_lang::Current())) {
+                    s_lineMarker = hm, s_lineId = id, s_lineAsPin = asPin, s_lineBeacon = beacon, s_lineLang = static_cast<int>(umm_lang::Current());
                     char line[240]{};
                     s_line[0] = 0;
                     s_name.clear();
                     const uint8_t* quest = asPin && id && g_getQuestByMarkerId ? static_cast<const uint8_t*>(g_getQuestByMarkerId(id)) : nullptr;
+                    if (beacon && g_questById) quest = g_questById(beacon_quest::kQuest);
                     char questName[160]{};
                     if (quest && ReadLocaText(*reinterpret_cast<const uint32_t*>(quest + 4), questName, sizeof(questName)) && questName[0])
                         std::snprintf(s_line, sizeof(s_line), "! %s", questName);
@@ -19075,6 +19128,9 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                                   origHash == 0x98b2d65du || normHash == 0x1095684eu || normHash == 0xa17072beu)) continue;
                 if (rumorHere) {
                     normHash = 0x8ba7c122u;
+                } else if (!vanillaData && origHash == beacon_quest::kVaultType && IsBeaconToDo(savedId08) &&
+                           IsFilterEnabled(filterEntries, filterCount, beacon_quest::kPinType)) {
+                    normHash = beacon_quest::kPinType;
                 } else {
                     if (!vanillaData && tracking::value[tracking::MiniPlaces]==tracking::Hide && (nativeDone || visitedSanctum || handDone) && origHash != 0xafce0c5fu &&
                         !IsWaypointMarker(m)) continue; // Completed Places: Hide, a place marked done by hand too
@@ -19648,6 +19704,11 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                         if (q == tq || *reinterpret_cast<const uint32_t*>(q) == tracked) return true;
                         return tqObj && tqObjN < 256 && q >= tqObj && q < tqObj + tqObjN * 0x50;
                     };
+                    if (tq == g_questById(beacon_quest::kQuest))
+                        if (const BeaconPins& pins = CurrentBeaconPins(); pins.open)
+                            for (size_t b = 0; b < beacon_quest::kCount; ++b)
+                                if (pins.scan.Left(b))
+                                    s_spots.emplace_back(static_cast<float>(beacon_quest::kBeacons[b].x), static_cast<float>(beacon_quest::kBeacons[b].z));
                     const size_t kArrays[4] = {M.markerArrays[0], M.markerArrays[1], M.markerArrays[2], M.markerArrays[3]}; // (QuestPinIdForPlaceInner's)
                     for (size_t a = 0; a < 4; ++a) {
                         uint8_t* const arrA = *reinterpret_cast<uint8_t**>(client + kArrays[a]);
@@ -19660,8 +19721,15 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                             uint32_t id = IsSlotSaved(m) ? *reinterpret_cast<const uint32_t*>(m + 0x4c) : 0u;
                             if (!id) id = *reinterpret_cast<const uint32_t*>(m + 0x08);
                             if (!id) continue;
+                            // Only an open objective's marker, or a quest pin the maps show for it (a side quest's
+                            // search area): a finished step's place counted too, and with no marker for the open step
+                            // the pin led back to a vault already done (2026-12-28)
                             const auto* q1 = g_getActiveQuestForMarkerId ? static_cast<const uint8_t*>(g_getActiveQuestForMarkerId(id)) : nullptr;
-                            if (!isTracked(q1) && !isTracked(static_cast<const uint8_t*>(g_getQuestByMarkerId(id)))) continue;
+                            if (!isTracked(q1)) {
+                                if (GetMarkerOrigTypeHash(m) != 0xafce0c5fu || !isTracked(static_cast<const uint8_t*>(g_getQuestByMarkerId(id)))) continue;
+                                const uint32_t shown = ClassifyQuestOrRumorMarker(id, m[0x35]);
+                                if (shown != 0xa7cadc08u && shown != 0xc52e92e5u) continue;
+                            }
                             s_spots.emplace_back(static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x14)),
                                                  static_cast<float>(*reinterpret_cast<const int32_t*>(m + 0x24)));
                         }
@@ -26679,7 +26747,8 @@ bool HoveredMarkerFilteredOut(const void* m) {
     if (!m) return false;
     const auto* mm = static_cast<const uint8_t*>(m);
     const uint32_t orig = GetMarkerOrigTypeHash(mm);
-    if (orig == 0u || orig == 0xafce0c5fu || *reinterpret_cast<const uint32_t*>(mm + 0x30) == 0xafce0c5fu) return false;
+    if (orig == 0u || orig == 0xafce0c5fu || *reinterpret_cast<const uint32_t*>(mm + 0x30) == 0xafce0c5fu ||
+        *reinterpret_cast<const uint32_t*>(mm + 0x30) == beacon_quest::kPinType) return false;
     uint8_t* client = GetUiClient();
     if (!client) return false;
     auto* entries = reinterpret_cast<FilterEntry*>(client + M.filterEntries);
