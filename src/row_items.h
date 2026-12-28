@@ -92,4 +92,6 @@ constexpr RowItem kRowItems[] = {
     {255, 0x83376ef6u}, // Moth
     {256, 0xfc3dad4fu}, // Date
     {257, 0x77b6f21bu}, // Yucca Fruit
+    {263, 0x0d89ee9bu}, // Beehive (honey)
+    {263, 0x5682c2abu}, // Beehive (wax)
 };

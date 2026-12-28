@@ -170,6 +170,7 @@ void ExtraSettings(LONG* data) {
     flag(g_mapTips);
     flag(g_glowSwitches);
     flag(shroud_progress::g_show);
+    sync(g_hoverNamePct/10,15,[&](int v){ save = true; g_hoverNamePct = std::max(5,v)*10; return g_hoverNamePct/10; });
     InterlockedExchange(data+32,slot);
     static_assert(extraWords==65);
     InterlockedExchange(data,141);

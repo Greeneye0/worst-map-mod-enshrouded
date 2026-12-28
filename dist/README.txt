@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.2
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.3
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -157,7 +157,8 @@ Read from the game's own world files, so every spot is where the game put it.
 - MINING: every ore deposit, 21 kinds (copper, iron, silver, gold, sulfur, salt...), 7,452 in
   all.
 - MATERIALS: farm soil, fertilised farm soil, flower soil, twigs, bones, tar, toxic slime, luminous growth, ice,
-  gold coins, archaic essence, and Pearl: the underwater clams, tracked like chests once opened.
+  gold coins, archaic essence, Pearl: the underwater clams, tracked like chests once opened, and Beehive: the
+  wild hives in trees that drop honey and wax.
 - PLANTS: 30 harvestable plants, as patches, and each region's night plants (Midnight Lily,
   Gloomberry, Calla Luna, Shadowbloom, Glimmer Gentian, Stapelia Starflower, Passionflower,
   Gleam Root) where they grow at night.
@@ -321,7 +322,9 @@ ignore the keyboard.
 - Stacked Pins List (WORLD MAP), off at first: rest the cursor on pins on top of each other and
   a card beside them lists every one; a row lights its pin, a click opens its menu.
 - Hover Name Backgrounds (WORLD MAP), off at first: the dark panel behind a pin's name when you
-  hover it. Off: the name alone, as plain text with a faint shadow.
+  hover it. Off: the name alone, in the game's own style.
+- Hover Name Size (WORLD MAP), 100% at first: the size of a hovered pin's name and of the lines
+  under it, 50% to 150% of the game's own. Quests, rumors and Ancient Spires keep the game's.
 - Level Areas (WORLD MAP), off at first: the world map in the areas of the enemies' levels, each
   tinted from green (low) through orange and red to purple and blue (high), with the borders
   between them and each area's level in a badge. Read from the levels the game gives its
@@ -492,6 +495,12 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.3
+- Beehives on the map: a new Beehive row under Materials (off at first) shows the wild hives that drop honey and wax, on the World Map and the minimap (suggested by Offshade).
+- New setting, Hover Name Size (Settings > World Map, and Kiln): 50% to 150% for the name of a pin you point at and the lines under it (suggested by Grosbrams).
+- The name of a pin you point at is no longer drawn twice (reported by Grosbrams).
+- Pins no longer cover the Flame level and the altar, craftspeople and water source counts at the bottom left of the World Map.
+
 1.5.2
 - G G: your tombstones glow in the shape of the stone, through walls too, instead of only showing an icon (suggested by IsaacOscar).
 - G G: buttons, levers and targets that are already pressed no longer light up (suggested by IsaacOscar).

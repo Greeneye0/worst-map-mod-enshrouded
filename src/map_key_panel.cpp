@@ -499,6 +499,7 @@ bool g_worldScaleBar = false, g_miniScaleBar = false;
 // (the user, 2026-12-19: "an option to hide the map tips at the bottom"; on by default)
 bool g_mapTips = true;
 bool g_glowSwitches = true; // buttons, levers, pressure plates and targets light up with G twice (chest_glow.inl)
+int g_hoverNamePct = 100;  // Settings > Hover Name Size, 50 to 150 %: the name of a hovered pin and the lines under it (Grosbrams)
 int g_playerNamePct = 100; // 0 hides remote labels, preserving markers and height indicators
 int g_distanceSizePct = 80, g_distanceTextPct = 100, g_distanceBackgroundPct = 40;
 bool g_dottedBorders = false;
@@ -1203,11 +1204,11 @@ size_t kBoxInnerGlowPrimitive = 0xdaac;       // primitives.boxInnerGlow
 size_t kGlowBoxSmallPrimitive = 0xdacc;       // primitives.glowBoxSmall
 size_t kRoundedBoxPrimitive = 0xdb0c;         // primitives.roundedBoxSmall
 size_t kSmallTextStyleOffset = 0x111e4;       // namedStyles (.defaultStyle at +0)
-// FbUiBundle.namedStyles.h3: the game's bold 24 px heading, the base of the deposit title
-size_t kH3StyleOffset = 0x114fc;
+// What the game's own World Map hover card writes a pin's name with: namedStyles.map.tooltip, bold, at fontSizes.large
+size_t kMapTooltipStyleOffset = 0x12684;
+size_t kFontLargeOffset = 0x111cc;
 // FbUiBundle.namedStyles.map.locationName: the map's region names (uppercase, outlined)
 size_t kMapLocationNameStyleOffset = 0x1257c;
-constexpr size_t kUiCharacterStyleSize = 0x58;
 
 // The renderer's place in a scene, from the game's scene wrappers ("mov rcx, [rcx + x]; jmp", dozens of them): 0x98 up
 // to the 11-04 build, 0xa0 since the 2026-12-01 patch. Set by ResolveUiBundle; 0 keeps what needs it off.
@@ -1257,8 +1258,9 @@ void ResolveUiBundle() {
         {&kGlowBoxSmallPrimitive, M.glowBoxSmall, "primitives.glowBoxSmall", true},
         {&kRoundedBoxPrimitive, M.roundedBox, "primitives.roundedBoxSmall", true},
         {&kSmallTextStyleOffset, M.namedStyles, "namedStyles", false},
-        {&kH3StyleOffset, M.h3Style, "namedStyles.h3", false},
         {&kMapLocationNameStyleOffset, M.locationNameStyle, "namedStyles.map.locationName", false},
+        {&kMapTooltipStyleOffset, M.tooltipStyle, "namedStyles.map.tooltip", false},
+        {&kFontLargeOffset, M.fontLarge, "fontSizes.large", false},
     };
     int moved = 0, missing = 0;
     for (const Place& p : places) {
@@ -1275,7 +1277,6 @@ void ResolveUiBundle() {
     if (g_log) g_log("UI bundle: %d places read from the game's types (%d differ from the 12-01 build, %d missing)",
                      static_cast<int>(sizeof(places) / sizeof(places[0])) - missing, moved, missing);
 }
-constexpr size_t kStyleFontSize = 0x20; // UiCharacterStyle.fontSize
 constexpr float kFilterRowFontScale = 0.86f; // the Map Key's filter rows, a little smaller so long lists do not crowd
 constexpr float kCategoryTitleFontScale = 0.9f; // the category bars' titles, inside their bar
 constexpr float kBadgeFontScale = 0.78f;        // ON / OFF, inside the 18 px badge
@@ -1389,11 +1390,12 @@ constexpr std::array<MarkerRowSpec, A + B> JoinRows(const std::array<MarkerRowSp
     for (size_t i = 0; i < B; ++i) out[A + i] = b[i];
     return out;
 }
-// The Materials rows, then Pearl (the underwater clams, added after every other row so their index stays)
-constexpr auto kMaterialsRows = JoinRows(
+// The Materials rows, then Pearl (the underwater clams) and Beehive (make_hives.py), added after every other row so their index stays
+constexpr auto kMaterialsRows = JoinRows(JoinRows(
     MakeResourceRows<kMaterialsFirst, kMaterialsCategory, umm_lang::Str::CatMaterials>(std::make_index_sequence<kMaterialsCount>{}),
     MakeResourceRows<kLateMaterialsFirst, kMaterialsCategory, umm_lang::Str::CatMaterials>(
-        std::make_index_sequence<kLateMaterialsCount>{}));
+        std::make_index_sequence<kLateMaterialsCount>{})),
+    MakeResourceRows<kHivesFirst, kMaterialsCategory, umm_lang::Str::CatMaterials>(std::make_index_sequence<kHivesCount>{}));
 constexpr auto kPlantsRows = JoinRows(JoinRows(JoinRows(
     MakeResourceRows<kPlantsFirst, kPlantsCategory, umm_lang::Str::CatPlants>(std::make_index_sequence<kPlantsCount>{}),
     MakeResourceRows<kNightPlantsFirst, kPlantsCategory, umm_lang::Str::CatPlants>(std::make_index_sequence<kNightPlantsCount>{})),
@@ -1417,7 +1419,8 @@ static_assert(kSummonsCount == 1, "one Fell Summoning Stone row");
 static_assert(kCosmeticCount == 1, "one Cosmetics row");
 static_assert(kMiningCount + kMaterialsCount + kPlantsCount + kBaitCount + kTreesCount + kBeaconsCount + kCapsulesCount + kWaterCount +
                   kLoreCount + kSoulsCount + kBossesCount + kUniqueCount + kSummonsCount + kNightPlantsCount + kCreaturesCount +
-                  kCosmeticCount + kGroundCount + kLatePlantsCount + kLateBaitCount + kLatePlants2Count + kSurfaceCount + kLateMaterialsCount == kOreCount,
+                  kCosmeticCount + kGroundCount + kLatePlantsCount + kLateBaitCount + kLatePlants2Count + kSurfaceCount + kLateMaterialsCount +
+                  kHivesCount == kOreCount,
               "every row in one category");
 
 struct CategoryGroupSpec {
@@ -2607,6 +2610,9 @@ extern "C" __declspec(dllexport) int MapHoveredIconName(char* out, int capacity)
 }
 // The game's "People & Places" legend at the top left (its row of icons under the title): the same
 DrawExclusion g_legendBox;
+// The game's counts at the bottom left (Flame level, active altars, craftspeople, placed water sources: doWorldStats, 30
+// units in from the corner): the same. The mod's pins lay over their text (the user, 2026-12-28)
+DrawExclusion g_statsBox;
 // The players' locators on the World Map (the game's pins, drawn under the mod's icons): no mod icon over them
 // The game draws its markers after them too, so DrawWorldMapMarkerIconHook skips one whose spot is in a locator's box
 // (g_locatorKeep: last frame's boxes, kept while the map is drawn)
@@ -2622,7 +2628,7 @@ bool MapLayerReady(); // below: the map-layer pass is running (the desk's, or th
 // Drawn under it in the map layer (UnderRing), the desk's pass or the bare one (desk::DrawBareLayer)
 bool OverGameUi(float x, float y, float w, float h) {
     auto in = [&](const DrawExclusion& e) { return e.active && x < e.x1 && x + w > e.x0 && y < e.y1 && y + h > e.y0; };
-    return in(g_drawExclusion) || in(g_hintStrip) || in(g_legendBox);
+    return in(g_drawExclusion) || in(g_hintStrip) || in(g_legendBox) || in(g_statsBox);
 }
 bool g_ringReplayFlag = false; // (DrawUnderRing replaying: nothing excluded)
 bool Excluded(float x, float y, float w, float h) {
@@ -2647,6 +2653,8 @@ struct RingDraw {
     const uint8_t* style = nullptr;
     float opacity = 1.0f; // the UI opacity to draw it at (a faint place name's)
     float border = 0.0f;
+    float titleSize = 0.0f; // (DrawLabelAbs)
+    bool ownColor = false;  // (the same)
 };
 float g_queueOpacity = 1.0f; // set by a caller that would have lowered the UI opacity (regions.inl DrawFaintPlaceName)
 std::vector<RingDraw> g_ringQueue, g_ringDrawing;
@@ -2758,6 +2766,9 @@ void SetLocatorExclusions(uint8_t* client, uint8_t* mapState) {
 bool g_skipDraws = false;
 #ifdef UMM_DEV_BRIDGE
 float g_devCursor[2] = {-1.0f, -1.0f}; // dev: a stand-in cursor for the mod's World Map hover (map op "cursor")
+uint64_t g_devCursorAt = 0;
+// It lets go after a minute: one left on made every click of the user's land on it (2026-12-28)
+bool DevCursorOn() { return g_devCursor[0] >= 0.0f && GetTickCount64() - g_devCursorAt < 60000; }
 HWND g_devCursorHwnd = nullptr;
 // dev (map op "cursor" with "view x z zoom"): the open World Map moves there. Only on the exe of 2026-12-15
 float g_devView[3]{}; // (zoom 0: none asked for)
@@ -3263,7 +3274,7 @@ constexpr uint8_t kGradientToBottomTexture[16] = {0xf0, 0x6a, 0xae, 0x8f, 0xe8, 
 void DrawLabelAbs(float absX, float absY, float w, float h, const char* utf8,
                   uint32_t rgba = 0xffffffffu, float alpha = 1.0f,
                   TextAlignH hAlign = TextAlignH::Left, TextAlignV vAlign = TextAlignV::Center,
-                  const uint8_t* style = nullptr, float fontScale = 1.0f) {
+                  const uint8_t* style = nullptr, float fontScale = 1.0f, float titleSize = 0.0f, bool ownColor = false) {
     UMM_COUNT(HcDrawLabel);
     uint8_t* assets = GetUiAssets();
     if (!assets || !utf8 || !*utf8 || Excluded(absX, absY, w, h)) return;
@@ -3271,6 +3282,7 @@ void DrawLabelAbs(float absX, float absY, float w, float h, const char* utf8,
         if (g_ringQueue.size() < 4096) {
             RingDraw d{2, 0, {}, absX, absY, w, h, rgba, alpha, fontScale};
             d.text = utf8, d.hAlign = static_cast<int>(hAlign), d.vAlign = static_cast<int>(vAlign), d.style = style; d.opacity = g_queueOpacity;
+            d.titleSize = titleSize, d.ownColor = ownColor;
             g_ringQueue.push_back(std::move(d));
         }
         return;
@@ -3294,11 +3306,34 @@ void DrawLabelAbs(float absX, float absY, float w, float h, const char* utf8,
         *reinterpret_cast<float*>(label + 0x7c) *= fontScale;
         *reinterpret_cast<uint16_t*>(label + 0x90) |= 8;
     }
+    if (titleSize > 0.0f) { // that size itself and bold (+0x96, flag 2), as the game's hover card writes a pin's name
+        *reinterpret_cast<float*>(label + 0x7c) = titleSize;
+        *reinterpret_cast<uint16_t*>(label + 0x90) |= 8 | 2;
+        label[0x96] |= 1;
+    }
     label[0x3c] = 0; // Single-line (do not word-wrap)
     label[0x3d] = 1;
     *reinterpret_cast<uint32_t*>(label + 0xb0) = rgba;
     *reinterpret_cast<float*>(label + 0xb4) = alpha;
+    if (ownColor) {
+        // Without flag 0x40 (+0x90) the style's colour is used, whatever stands at +0xb0. With it: rgba, its opacity in
+        // the colour itself (+0xb4 is a brightness)
+        const auto a = static_cast<uint32_t>(std::clamp(alpha, 0.0f, 1.0f) * static_cast<float>(rgba >> 24) + 0.5f);
+        *reinterpret_cast<uint32_t*>(label + 0xb0) = (rgba & 0x00ffffffu) | (a << 24);
+        *reinterpret_cast<float*>(label + 0xb4) = 1.0f;
+        *reinterpret_cast<uint16_t*>(label + 0x90) |= 0x40;
+        *reinterpret_cast<uint16_t*>(label + 0x92) = 0;
+        label[0xd4] |= 1;
+    }
     g_endLabel(label);
+}
+
+// A text over a black copy of itself, one unit down and right. The copy asks for its own colour: until 2026-12-28 it
+// didn't, came out as light as the text, and everything with a shadow looked written twice (Grosbrams)
+void DrawShadowedLabelAbs(float absX, float absY, float w, float h, const char* utf8, uint32_t rgba, float alpha, float shadow,
+                          TextAlignH hAlign, float fontScale = 1.0f) {
+    DrawLabelAbs(absX + 1.0f, absY + 1.0f, w, h, utf8, 0xff000000u, shadow, hAlign, TextAlignV::Center, nullptr, fontScale, 0.0f, true);
+    DrawLabelAbs(absX, absY, w, h, utf8, rgba, alpha, hAlign, TextAlignV::Center, nullptr, fontScale);
 }
 
 // Map key colours (0xAABBGGRR, as the game's UI takes them): dark panels with gold frames, in the
@@ -9568,7 +9603,7 @@ void DrawGraveHeightsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clie
 // beside its chest doesn't print its name over "Silver Chest"
 uint64_t g_modHoverTitleTick = 0;
 
-// Like the game's own hover title ("Gem Forge"): bold and large, starting at x and centred on y, on a soft shadow.
+// Like the game's own hover title ("Gem Forge"): bold and large, starting at x and centred on y.
 // A copy of the game's bold h3 style at 40 px, the game's own title's size (its identifier string dropped: it is a
 // relative pointer).
 bool GameTitleReplaced(const void* m); // with the title hook
@@ -9752,23 +9787,24 @@ void FlushMapHoverTitles() {
         g_log("Map: hover names:%s; on game icon %d", w.c_str(), GameIconUnderCursor());
     }
 #endif
-    auto render = [](float x, float y, const PendingTitle& title, float minimum = 0.0f) {
+    const float k = static_cast<float>(g_hoverNamePct) * 0.01f; // Settings > Hover Name Size
+    auto render = [k](float x, float y, const PendingTitle& title, float minimum = 0.0f) {
         if (title.spot<kOreDepositCount) {
             const auto subtitle=CollectibleQuestSubtitle(title.spot);
             const auto* root=g_overlayRootRect;
             if (!subtitle.empty() && subtitle!=title.name && root[2]>150 && root[3]>110) {
-                const float headingW=umm_lang::TextWidth(title.name.c_str())*2.05f;
-                const float subtitleW=umm_lang::TextWidth(subtitle.c_str())*1.42f;
+                const float headingW=umm_lang::TextWidth(title.name.c_str())*2.05f*k;
+                const float subtitleW=umm_lang::TextWidth(subtitle.c_str())*1.42f*k;
                 const float width=std::min(root[2]-20.f,32.f+std::max(headingW,subtitleW));
                 const float left=std::clamp(x-6.f,root[0]+8.f,root[0]+root[2]-width-8.f);
-                const float top=std::clamp(y-40.f,root[1]+6.f,root[1]+root[3]-86.f);
-                g_modTitleBox={true,left,top,left+width,top+80.f};
+                const float top=std::clamp(y-40.f*k,root[1]+6.f,root[1]+root[3]-80.f*k-6.f);
+                g_modTitleBox={true,left,top,left+width,top+80.f*k};
                 g_modTitleBoxTick=GetTickCount64();
-                if (g_hoverPanels) DrawFramedBoxAbs(g_hoverTitleWidget,left,top,width,80.f,0xff15191au,0.96f,0xff6c8c96u,0.6f,6.f);
-                const float scale=std::min(1.f,(width-32.f)/std::max(1.f,std::max(headingW,subtitleW)));
-                DrawLabelAbs(left+16,top+5,width-32,38,title.name.c_str(),0xffffffffu,1.f,
+                if (g_hoverPanels) DrawFramedBoxAbs(g_hoverTitleWidget,left,top,width,80.f*k,0xff15191au,0.96f,0xff6c8c96u,0.6f,6.f);
+                const float scale=k*std::min(1.f,(width-32.f)/std::max(1.f,std::max(headingW,subtitleW)));
+                DrawLabelAbs(left+16,top+5*k,width-32,38*k,title.name.c_str(),0xffffffffu,1.f,
                     TextAlignH::Left,TextAlignV::Center,nullptr,1.45f*scale);
-                DrawLabelAbs(left+16,top+42,width-32,30,subtitle.c_str(),0xffa3deffu,1.f,
+                DrawLabelAbs(left+16,top+42*k,width-32,30*k,subtitle.c_str(),0xffa3deffu,1.f,
                     TextAlignH::Left,TextAlignV::Center,nullptr,scale);
                 return;
             }
@@ -9776,18 +9812,15 @@ void FlushMapHoverTitles() {
         DrawMapHoverTitleNow(x, y, title.name.c_str(), minimum);
         const auto status = title.spot<kOreDepositCount ? SpotStatus(title.spot) : ChestStatus(title.chest);
         if (status.empty()) return;
-        float top = y + (title.chest >= kEndChestFirst && title.chest<kTotalChestCount ? 49.0f : 23.0f);
+        float top = y + (title.chest >= kEndChestFirst && title.chest<kTotalChestCount ? 49.0f : 23.0f) * k;
         for (size_t start = 0; start < status.size();) {
             const auto end = status.find('\n', start);
             const auto line = status.substr(start, end - start);
-            const float width = umm_lang::TextWidth(line.c_str()) * 1.55f + 20;
-            DrawLabelAbs(x + 1, top + 1, width, 26, line.c_str(), 0xff000000u, 0.8f,
-                         TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
-            DrawLabelAbs(x, top, width, 26, line.c_str(), 0xffa4dfffu, 1.0f,
-                         TextAlignH::Left, TextAlignV::Center, nullptr, 1.2f);
+            const float width = umm_lang::TextWidth(line.c_str()) * 1.55f * k + 20;
+            DrawShadowedLabelAbs(x, top, width, 26 * k, line.c_str(), 0xffa4dfffu, 1.0f, 0.8f, TextAlignH::Left, 1.2f * k);
             if (end == std::string::npos) break;
             start = end + 1;
-            top += 26.0f;
+            top += 26.0f * k;
         }
     };
     if (quest && mine) { // the mod's icon is under the cursor: its name, over the quest's card
@@ -9802,18 +9835,12 @@ void FlushMapHoverTitles() {
     g_pendingTitles.clear();
 }
 void DrawMapHoverTitleNow(float x, float y, const char* name, float minText) {
-    static uint8_t titleStyle[kUiCharacterStyleSize]{};
-    static uint8_t* titleStyleFor = nullptr;
     uint8_t* assets = GetUiAssets();
     if (!assets) return;
-    if (titleStyleFor != assets) {
-        std::memcpy(titleStyle, assets + kH3StyleOffset, sizeof(titleStyle));
-        std::memset(titleStyle, 0, 8);
-        const float titleSize = 40.0f;
-        std::memcpy(titleStyle + kStyleFontSize, &titleSize, sizeof(titleSize));
-        titleStyleFor = assets;
-    }
-    const float fontScale = 40.0f / 15.0f; // TextWidth is calibrated on the small text
+    const float k = static_cast<float>(g_hoverNamePct) * 0.01f; // Settings > Hover Name Size
+    const float size = *reinterpret_cast<const float*>(assets + kFontLargeOffset) * k;
+    if (!(size >= 3.0f && size <= 180.0f)) return;
+    const float fontScale = 40.0f / 15.0f * k; // TextWidth is calibrated on the small text
     const float h = 18.0f * fontScale, w = umm_lang::TextWidth(name) * fontScale + 12.0f;
     const float by = y - h * 0.5f;
     g_modTitleBox = {true, x - 4.0f, by - 4.0f, x + w * 1.45f + 8.0f, by + h + 4.0f};
@@ -9821,17 +9848,19 @@ void DrawMapHoverTitleNow(float x, float y, const char* name, float minText) {
     // a dark tooltip panel behind it, like the game's titles get (SafeDrawTitlePanel), unless Hover Name Backgrounds is off
     if (g_hoverPanels) {
         // (the drawn title measured on screen: ~0.62 of TextWidth at this scale; no soft shadow: it showed as a smear)
-        const float pw = std::max(umm_lang::TextWidth(name), minText) * fontScale * 0.68f + 44.0f, ph = h * 0.95f; // ("Gold Chest (Locked)" ran past 0.62)
+        const float pw = std::max(umm_lang::TextWidth(name), minText) * fontScale * 0.77f + 40.0f, ph = h * 0.95f; // (measured 0.71 for "Flintstone", 0.76 for "Wooden Sarcophagus")
         const float px = x - 18.0f, py = y - ph * 0.5f;
         DrawFramedBoxAbs(g_hoverTitleWidget, px, py, pw, ph, 0xff15191au, 0.93f, 0xff6c8c96u, 0.45f, 6.0f);
     }
-    // No band behind it (the soft glow reads as a dark oval on the map): a faint 1 px drop shadow, like the game's own
-    // hover title (Silver Chest)
-    // The style's size only caps the label's: the label is scaled up to the game's title (measured: 1.45x)
-    constexpr float kTitleScale = 1.45f;
-    DrawLabelAbs(x + 1.0f, by + 1.0f, w, h, name, 0xff000000u, 0.5f, TextAlignH::Left, TextAlignV::Center, titleStyle,
-                 kTitleScale);
-    DrawLabelAbs(x, by, w, h, name, 0xffffffffu, 1.0f, TextAlignH::Left, TextAlignV::Center, titleStyle, kTitleScale);
+    // Once, in the style, weight and size of the game's own hover card. No black copy under it as a shadow: a style's
+    // colour goes over the label's, so the copy came out as white as the name and every name looked doubled (Grosbrams,
+    // 2026-12-28; the heading style h3 until then).
+    DrawLabelAbs(x, by, w, h, name, 0xffffffffu, 1.0f, TextAlignH::Left, TextAlignV::Center, assets + kMapTooltipStyleOffset,
+                 1.0f, size);
+#ifdef UMM_DEV_BRIDGE
+    static float s_said = 0.0f;
+    if (g_log && s_said != size) s_said = size, g_log("Map: hover names at size %.1f", size);
+#endif
 }
 
 namespace halls {
@@ -9865,10 +9894,9 @@ void DrawSpoilsHover(size_t c, float x, float y) {
     char line[160];
     if (kEndChestKind[e] == 0) std::snprintf(line, sizeof(line), "7 \xc3\x97 %s", names[hall]);
     else std::snprintf(line, sizeof(line), "45 / 60 \xc3\x97 %s", names[hall]);
-    DrawLabelAbs(x + 1.0f, y + 23.0f, umm_lang::TextWidth(line) * 1.6f + 20.0f, 26.0f, line, 0xff000000u, 0.5f,
-                 TextAlignH::Left, TextAlignV::Center, nullptr, 1.25f);
-    DrawLabelAbs(x, y + 22.0f, umm_lang::TextWidth(line) * 1.6f + 20.0f, 26.0f, line, 0xffd6e6eeu, 1.0f, TextAlignH::Left,
-                 TextAlignV::Center, nullptr, 1.25f);
+    const float k = static_cast<float>(g_hoverNamePct) * 0.01f; // Settings > Hover Name Size
+    DrawShadowedLabelAbs(x, y + 22.0f * k, umm_lang::TextWidth(line) * 1.6f * k + 20.0f, 26.0f * k, line, 0xffd6e6eeu, 1.0f, 0.5f,
+                         TextAlignH::Left, 1.25f * k);
 }
 
 size_t g_hoveredDepositSpot = kOreDepositCount;
@@ -11098,6 +11126,7 @@ float SettingsCardWidth() {
         TextWidth(T(Str::MiniScaleBar)),
         TextWidth(T(Str::RegionNames)),
         TextWidth(T(Str::HoverPanels)),
+        TextWidth(T(Str::HoverNameSize)),
         TextWidth(T(Str::VanillaWorldMap)),
         TextWidth(T(Str::VanillaMinimap)) + 14.0f, // indented under Vanilla World Map
         TextWidth(T(Str::DungeonMaps)),
@@ -11573,6 +11602,39 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
+    // A percentage with [-] [100%] [+], in steps of 10
+    auto percentRow = [&](Str label, int& value, int low, int high, bool usable, float indent = 26.0f) {
+        if (!SetRowShown(secOpen, T(label))) return;
+        const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
+        const float plusX = ctrlRight - stepBtnW;
+        const float badgeX = plusX - gap - badgeW;
+        const float minusX = badgeX - gap - stepBtnW;
+        const float by = ry + (kRowH - stepBtnH) * 0.5f;
+        DrawLabelAbs(sx + indent, ry, minusX - (sx + indent) - 10.0f, kRowH, T(label),
+                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
+        const bool canLess = usable && value > low, canMore = usable && value < high;
+        const bool hovMinus = usable && isHov(minusX, by, stepBtnW, stepBtnH);
+        const bool hovPlus = usable && isHov(plusX, by, stepBtnW, stepBtnH);
+        DrawKeyButtonAbs(widgetRaw, minusX, by, stepBtnW, stepBtnH, hovMinus, false);
+        DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f,
+                     TextAlignH::Center, TextAlignV::Center);
+        char pct[8];
+        if (label == Str::PlayerNameSize && !value) std::snprintf(pct, sizeof(pct), "%s", T(Str::Off));
+        else std::snprintf(pct, sizeof(pct), "%d%%", value);
+        DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
+        DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f, TextAlignH::Center,
+                     TextAlignV::Center);
+        DrawKeyButtonAbs(widgetRaw, plusX, by, stepBtnW, stepBtnH, hovPlus, false);
+        DrawLabelAbs(plusX, by, stepBtnW, stepBtnH, "+", canMore ? (hovPlus ? kActiveText : kText) : kOffText, 0.95f,
+                     TextAlignH::Center, TextAlignV::Center);
+        if (clicked && ((hovMinus && canLess) || (hovPlus && canMore))) {
+            value += hovPlus ? 10 : -10;
+            SaveMinimapConfig();
+            changed = true;
+        }
+        ry += kRowH;
+    };
+
     // Row 6c: Fog Reveal Radius: [-] [100%] [+] in steps of 50 %, 50 to 500 % of the game's own
     if (SetRowShown(secOpen, T(Str::FogReveal))) {
         const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
@@ -11685,6 +11747,7 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         }
         ry += kRowH;
     }
+    percentRow(Str::HoverNameSize, g_hoverNamePct, 50, 150, true, 12.0f); // Row A3a3
 
     // Row A3b: Level Areas (the World Map in the areas of the enemies' levels) [ON / OFF]
     if (SetRowShown(secOpen, T(Str::LevelAreas))) {
@@ -11954,37 +12017,6 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         ry += kRowH;
     }
 
-    auto percentRow = [&](Str label, int& value, int low, int high, bool usable) {
-        if (!SetRowShown(secOpen, T(label))) return;
-        const float stepBtnW = 26.0f, stepBtnH = 22.0f, badgeW = 66.0f, gap = 4.0f;
-        const float plusX = ctrlRight - stepBtnW;
-        const float badgeX = plusX - gap - badgeW;
-        const float minusX = badgeX - gap - stepBtnW;
-        const float by = ry + (kRowH - stepBtnH) * 0.5f;
-        DrawLabelAbs(sx + 26.0f, ry, minusX - (sx + 26.0f) - 10.0f, kRowH, T(label),
-                     usable ? 0xffd6e6eeu : kOffText, usable ? 0.96f : 0.6f, TextAlignH::Left, TextAlignV::Center);
-        const bool canLess = usable && value > low, canMore = usable && value < high;
-        const bool hovMinus = usable && isHov(minusX, by, stepBtnW, stepBtnH);
-        const bool hovPlus = usable && isHov(plusX, by, stepBtnW, stepBtnH);
-        DrawKeyButtonAbs(widgetRaw, minusX, by, stepBtnW, stepBtnH, hovMinus, false);
-        DrawLabelAbs(minusX, by, stepBtnW, stepBtnH, "-", canLess ? (hovMinus ? kActiveText : kText) : kOffText, 0.95f,
-                     TextAlignH::Center, TextAlignV::Center);
-        char pct[8];
-        if (label == Str::PlayerNameSize && !value) std::snprintf(pct, sizeof(pct), "%s", T(Str::Off));
-        else std::snprintf(pct, sizeof(pct), "%d%%", value);
-        DrawFramedBoxAbs(widgetRaw, badgeX, by, badgeW, stepBtnH, kCategoryFill, 0.95f, kButtonFrame, 0.9f, 3.0f);
-        DrawLabelAbs(badgeX, by, badgeW, stepBtnH, pct, usable ? kActiveText : kOffText, 0.98f, TextAlignH::Center,
-                     TextAlignV::Center);
-        DrawKeyButtonAbs(widgetRaw, plusX, by, stepBtnW, stepBtnH, hovPlus, false);
-        DrawLabelAbs(plusX, by, stepBtnW, stepBtnH, "+", canMore ? (hovPlus ? kActiveText : kText) : kOffText, 0.95f,
-                     TextAlignH::Center, TextAlignV::Center);
-        if (clicked && ((hovMinus && canLess) || (hovPlus && canMore))) {
-            value += hovPlus ? 10 : -10;
-            SaveMinimapConfig();
-            changed = true;
-        }
-        ry += kRowH;
-    };
     percentRow(Str::MinimapOpacity, g_minimapOpacityPct, 20, 100, g_minimapVisible);
     percentRow(Str::PlayerNameSize, g_playerNamePct, 0, 150, true);
     if (SetRowShown(secOpen, T(Str::MiniScaleBar))) {
@@ -13538,7 +13570,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                           GetClientRect(foreground, &clientRect) && clientRect.right > 0 && clientRect.bottom > 0;
 #ifdef UMM_DEV_BRIDGE
         // dev (map op "cursor" x,y in the game window's pixels, "off"): the mod's own hover from there, no mouse moved
-        if (g_devCursor[0] >= 0.0f) {
+        if (DevCursorOn()) {
             HWND gameWnd = g_devCursorHwnd;
             if (gameWnd && GetClientRect(gameWnd, &clientRect) && clientRect.right > 0 && clientRect.bottom > 0) {
                 cursor.x = static_cast<LONG>(g_devCursor[0]), cursor.y = static_cast<LONG>(g_devCursor[1]);
@@ -13783,6 +13815,8 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         RunQuestAt(client);
 #endif
         g_legendBox = {!halls::MapActive(), rootRect[0] + 30.0f, rootRect[1] + 112.0f, rootRect[0] + 340.0f, rootRect[1] + 232.0f};
+        // (four rows, 315 units up; the widest, the water sources', 246 in English, with room for longer languages)
+        g_statsBox = {!halls::MapActive(), rootRect[0], rootRect[1] + rootH - 330.0f, rootRect[0] + 340.0f, rootRect[1] + rootH};
         // The mod's map drawing (borders, areas, deposits, chests, portals, Find's pins) sorts under the game's hover card:
         // the overlay's layer (kLayerOrder 0x16, draw key 0x1680) is over the card's ("CrosshairWindow", order 10, key
         // 0x0a80: FUN_1411bf610 keys a layer (order << 8) | 0x80, the draw list sorts by it), so every mod pin lay over
@@ -13910,14 +13944,15 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
                     }
                 }
                 if (s_line[0] && !asPin && !EquipmentFor(id)) {
-                    const float x = g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, y = g_hoveredIcon[1] + 40.0f;
+                    // Settings > Hover Name Size, where the name over it is the mod's (the game's own keeps its size)
+                    const float k = GameTitleReplaced(hm) ? static_cast<float>(g_hoverNamePct) * 0.01f : 1.0f;
+                    const float x = g_hoveredIcon[0] + g_hoveredIcon[2] * 0.65f + 26.0f, y = g_hoveredIcon[1] + 40.0f * k;
                     // the line drawn at this scale is ~1.62x TextWidth (measured on the user's screen); the panel is the
                     // text's width with 18 on each side
-                    const float textW = umm_lang::TextWidth(s_line) * 1.62f, w = textW + 20.0f;
+                    const float textW = umm_lang::TextWidth(s_line) * 1.62f * k, w = textW + 20.0f;
                     if (g_hoverPanels)
-                        DrawFramedBoxAbs(root.raw, x - 18.0f, y - 16.0f, textW + 36.0f, 32.0f, 0xff15191au, 0.85f, 0xff6c8c96u, 0.35f, 6.0f);
-                    DrawLabelAbs(x + 1.0f, y - 12.0f, w, 26.0f, s_line, 0xff000000u, 0.5f, TextAlignH::Left, TextAlignV::Center, nullptr, 1.25f);
-                    DrawLabelAbs(x, y - 13.0f, w, 26.0f, s_line, 0xffd6e6eeu, 1.0f, TextAlignH::Left, TextAlignV::Center, nullptr, 1.25f);
+                        DrawFramedBoxAbs(root.raw, x - 18.0f, y - 16.0f * k, textW + 36.0f, 32.0f * k, 0xff15191au, 0.85f, 0xff6c8c96u, 0.35f, 6.0f);
+                    DrawShadowedLabelAbs(x, y - 13.0f * k, w, 26.0f * k, s_line, 0xffd6e6eeu, 1.0f, 0.5f, TextAlignH::Left, 1.25f * k);
                 }
             }
         }
@@ -13958,6 +13993,7 @@ void DrawMapKeyOverlay(void* mapStateVoid) {
         if (!g_liveWorldMap) DrawMapCursorPosition(root.raw, rootRect, mapState, haveCursor, mx, my, false);
         g_hintStrip.active = false;
         g_legendBox.active = false;
+        g_statsBox.active = false;
         DrawFilterNotice(root.raw, rootRect);
         halls::g_mapFrameTick = GetTickCount64(); // MapDungeonBand: this copy draws the map
         g_mapFrameClient = client;
@@ -15924,7 +15960,7 @@ bool BlockWorldMapInput(uint8_t* mapState) {
             RECT cr{};
             bool haveCursor = GetCursorPos(&pt) && ScreenToClient(foreground, &pt) && GetClientRect(foreground, &cr);
 #ifdef UMM_DEV_BRIDGE
-            if (g_devCursor[0] >= 0.0f && g_devCursorHwnd) { // dev: the stand-in cursor blocks as the real one would
+            if (DevCursorOn() && g_devCursorHwnd) { // dev: the stand-in cursor blocks as the real one would
                 haveCursor = GetClientRect(g_devCursorHwnd, &cr);
                 pt = {static_cast<LONG>(g_devCursor[0]), static_cast<LONG>(g_devCursor[1])};
             }
@@ -16208,7 +16244,7 @@ void ReplayLabel(void* widget, const RingDraw& d) {
     if (op) *op = was * d.opacity;
     __try {
         DrawLabelAbs(d.x, d.y, d.w, d.h, d.text.c_str(), d.rgba, d.alpha, static_cast<TextAlignH>(d.hAlign),
-                     static_cast<TextAlignV>(d.vAlign), d.style, d.brightness);
+                     static_cast<TextAlignV>(d.vAlign), d.style, d.brightness, d.titleSize, d.ownColor);
     } __finally {
         if (op) *op = was;
     }
@@ -16837,6 +16873,7 @@ void LoadMinimapConfigBody() {
         return std::clamp(value, low, high) / 10 * 10;
     };
     g_playerNamePct = readPercent("PlayerNameSize", 100, 0, 150);
+    g_hoverNamePct = readPercent("HoverNameSize", 100, 50, 150);
     g_distanceSizePct = readPercent("DistanceSize", 80, 50, 150);
     g_distanceTextPct = readPercent("DistanceTextOpacity", 100, 0, 100);
     g_distanceBackgroundPct = readPercent("DistanceBackgroundOpacity", 40, 0, 100);
@@ -17162,6 +17199,8 @@ void SaveMinimapConfig() {
         async_io::IniWrite("MinimapV2", "ShowDistances", g_minimapDistances ? "1" : "0", cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_playerNamePct);
         async_io::IniWrite("MinimapV2", "PlayerNameSize", tint, cfg.c_str());
+        std::snprintf(tint, sizeof(tint), "%d", g_hoverNamePct);
+        async_io::IniWrite("MinimapV2", "HoverNameSize", tint, cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_distanceSizePct);
         async_io::IniWrite("MinimapV2", "DistanceSize", tint, cfg.c_str());
         std::snprintf(tint, sizeof(tint), "%d", g_distanceTextPct);
@@ -17517,9 +17556,7 @@ void DrawMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_
                 std::memcpy(nameBuf, namePtr, nameLen);
                 const float nameScale = g_playerNamePct / 100.f;
                 const float lblW = 140.0f * nameScale, lblH = 18.0f * nameScale, lblY = sy - 14.0f * kScale - lblH;
-                DrawLabelAbs(sx - lblW * 0.5f + 1.0f, lblY + 1.0f, lblW, lblH, nameBuf, 0xFF080A0Cu, 0.9f, TextAlignH::Center,
-                             TextAlignV::Center, nullptr, nameScale);
-                DrawLabelAbs(sx - lblW * 0.5f, lblY, lblW, lblH, nameBuf, 0xFFF4ECDCu, 1.0f, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
+                DrawShadowedLabelAbs(sx - lblW * 0.5f, lblY, lblW, lblH, nameBuf, 0xFFF4ECDCu, 1.0f, 0.9f, TextAlignH::Center, nameScale);
             }
         }
     }
@@ -19523,10 +19560,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
                             lblY = osy + pSz * 0.5f + 1.0f * btnScale;
                         }
                         // Subtle shadow + crisp bright label
-                        DrawLabelAbs(osx - lblW * 0.5f + 1.0f, lblY + 1.0f, lblW, lblH,
-                                     nameBuf, 0xFF080A0Cu, 0.90f * pAlpha, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
-                        DrawLabelAbs(osx - lblW * 0.5f, lblY, lblW, lblH,
-                                     nameBuf, 0xFFF4ECDCu, pAlpha, TextAlignH::Center, TextAlignV::Center, nullptr, nameScale);
+                        DrawShadowedLabelAbs(osx - lblW * 0.5f, lblY, lblW, lblH, nameBuf, 0xFFF4ECDCu, pAlpha, 0.90f * pAlpha,
+                                             TextAlignH::Center, nameScale);
                     }
                 }
             }
@@ -24159,8 +24194,7 @@ void DrawInner(uint8_t* client, void* w) {
             DrawLabelAbs(sx - kBadge * 0.5f, sy - kBadge * 0.5f, kBadge, kBadge, num, 0xffffffffu, 1.0f, TextAlignH::Center, TextAlignV::Center);
             char title[128];
             std::snprintf(title, sizeof(title), "%s %u", OreName(kBeaconsFirst), halls::ShownBeaconNumber(d, i));
-            DrawLabelAbs(sx + kBadge * 0.5f + 9.0f, sy - 11.0f, 320.0f, 24.0f, title, 0xff000000u, 0.9f, TextAlignH::Left, TextAlignV::Center);
-            DrawLabelAbs(sx + kBadge * 0.5f + 8.0f, sy - 12.0f, 320.0f, 24.0f, title, 0xffffffffu, 1.0f, TextAlignH::Left, TextAlignV::Center);
+            DrawShadowedLabelAbs(sx + kBadge * 0.5f + 8.0f, sy - 12.0f, 320.0f, 24.0f, title, 0xffffffffu, 1.0f, 0.9f, TextAlignH::Left);
         }
     }
     // the spot of ground the pointer is on (at your height): the camera's place and the pointer's line from the two
@@ -25111,6 +25145,7 @@ const std::vector<PresetMoreItem>& PresetMoreItems() {
         flag("GlowSwitches", g_glowSwitches);
         flag("StackedPinsList", g_spreadPins);
         flag("HoverPanels", g_hoverPanels);
+        pct("HoverNameSize", g_hoverNamePct, 50, 150);
         flag("LevelNumbers", g_levelNumbers);
         flag("DottedBorders", g_dottedBorders);
         v.push_back({"HdMap", 0, 1, [] { return hdworld::g_on.load() ? 1 : 0; }, [](int x) { if (hdworld::Load()) hdworld::g_on = x; }});
@@ -27342,6 +27377,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         if (g_log) g_log("Hover destination mode %d at %.3f %.3f %.3f",mode,xyz[0],xyz[1],xyz[2]);
     } else if (std::strcmp(action, "cursor") == 0) {
         if (DevMapView(value)) return true;
+        g_devCursorAt = GetTickCount64();
         if (std::strcmp(value, "off") == 0) g_devCursor[0] = g_devCursor[1] = -1.0f;
         else if (std::sscanf(value, "%f,%f", &g_devCursor[0], &g_devCursor[1]) != 2) g_devCursor[0] = g_devCursor[1] = -1.0f;
         DWORD pid = GetCurrentProcessId();

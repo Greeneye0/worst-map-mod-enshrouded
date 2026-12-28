@@ -27,7 +27,12 @@ class Test {
             fields[61].Write(settings,step);
             if (settings.PlayerNameSize!=step*10 || fields[61].Read(settings)!=step) throw new Exception("Name size");
         }
-        int[] snapshot = {1,1,1,1,1,1,1,0,0,0,1,0,1,0,0,0,1,1,10,2,0,8,10,4,0,0,0, 2,1,0,1,2,0,1,2,0,2,130,1,0,0,20,45,1,0,1, 0,2,2,2,0,1,1,0,0,0,0,0,0, 1,0,10,1,1,0};
+        if (settings.WorldMap.Pins.HoverNameSize != 100) throw new Exception("Hover name size default");
+        for (int step=5; step<=15; ++step) {
+            fields[65].Write(settings,step);
+            if (settings.WorldMap.Pins.HoverNameSize!=step*10 || fields[65].Read(settings)!=step) throw new Exception("Hover name size");
+        }
+        int[] snapshot = {1,1,1,1,1,1,1,0,0,0,1,0,1,0,0,0,1,1,10,2,0,8,10,4,0,0,0, 2,1,0,1,2,0,1,2,0,2,130,1,0,0,20,45,1,0,1, 0,2,2,2,0,1,1,0,0,0,0,0,0, 1,0,10,1,1,0,12};
         int[] high = {2,10,2,6,2};
         for (int i=0; i<snapshot.Length; i++) fields[i].Write(settings,snapshot[i]);
         if (settings.LevelAreas.TintStrength!=10 || settings.Minimap.Opacity!=100 ||
@@ -37,7 +42,7 @@ class Test {
         for (int i=0; i<snapshot.Length; i++) {
             if (MapControls.Slot(i)!=(i<20 ? i+1 : i==24 ? 29 : i==25 ? 31 : i==26 ? 60 : i>=46 ? 2149+i-46 : i>=27 ? 172+i-27 : i+4)) throw new Exception("Bridge slot");
             if (MapControls.RequestSlot(i)-MapControls.Slot(i)!=(i==26 ? 2 : i>=27 && i<46 ? 64 : 32)) throw new Exception("Request slot");
-            int changed = i==61 ? 0 : i>=46 && i<51 ? (snapshot[i]==high[i-46] ? high[i-46]-1 : high[i-46]) : i>=27 && i<37 ? (snapshot[i]+1)%3 : i==37 ? 80 : i>=40 && i<=42 ? 10 : i==26 ? 16 : i>=21 && i<=23 ? 6 : i==17 ? 8 : i==18 ? 2 : i==19 ? 0 : 1-snapshot[i];
+            int changed = i==61 ? 0 : i==65 ? 5 : i>=46 && i<51 ? (snapshot[i]==high[i-46] ? high[i-46]-1 : high[i-46]) : i>=27 && i<37 ? (snapshot[i]+1)%3 : i==37 ? 80 : i>=40 && i<=42 ? 10 : i==26 ? 16 : i>=21 && i<=23 ? 6 : i==17 ? 8 : i==18 ? 2 : i==19 ? 0 : 1-snapshot[i];
             fields[i].Write(settings,changed);
             for (int j=0; j<snapshot.Length; j++)
                 if (fields[j].Read(settings)!=(i==j ? changed : snapshot[j])) throw new Exception("Slot "+j);
@@ -48,7 +53,7 @@ class Test {
         settings.LevelAreas.ShowLevelAreas=false;
         if (fields[9].Read(settings)!=1 || fields[10].Read(settings)!=1 || fields[17].Read(settings)!=1)
             throw new Exception("Lost level area preferences");
-        Console.WriteLine("PASS: 65 independent settings, percentage scaling and retained level preferences");
+        Console.WriteLine("PASS: 66 independent settings, percentage scaling and retained level preferences");
         foreach (var section in new[]{"MapMarkerKeys","MapKeyAndFilters","FindOnMapKeys"})
             if (typeof(MapSettings).GetProperty(section)!=null) throw new Exception(section);
         var keys = File.ReadAllLines("bindings.txt");
@@ -57,7 +62,7 @@ class Test {
             var chord=KeyChord.Parse(MapControls.DefaultKey(k));
             if(MapControls.Keyboard(chord)!=k+1) throw new Exception(line);
         }
-        if(keys.Length!=43 || MapControls.Fields.Length!=65 ||
+        if(keys.Length!=43 || MapControls.Fields.Length!=66 ||
             MapControls.Pad(KeyChord.Parse("Pad:LT+Up"))!=65537 ||
             MapControls.Keyboard(KeyChord.Parse("None"))!=1) throw new Exception();
         var contexts = new MapControls.ShortcutContexts();

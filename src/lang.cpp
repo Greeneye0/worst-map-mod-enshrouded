@@ -1071,6 +1071,23 @@ const Row kTable[] = {
     {"No Shroud on the map belongs to this root", "Zu dieser Wurzel gehört kein Miasma auf der Karte", "Aucune Brume sur la carte n’est liée à cette racine", "Nessun Manto sulla mappa appartiene a questa radice", "Ningún Velo del mapa pertenece a esta raíz", "Nenhuma Mortalha no mapa pertence a esta raiz", "Żadna Mgła na mapie nie należy do tego korzenia", "К этому корню не относится Пелена на карте", "До цього кореня не належить Саван на мапі", "Haritada bu köke ait Pus yok", "この根に属するシュラウドはマップ上にありません", "지도에 이 뿌리에 속한 어둠의 장막이 없습니다", "地图上没有属于此根的瘴气", "地圖上沒有屬於此根的瘴氣", "ไม่มีชราวด์บนแผนที่ที่เป็นของเหง้านี้"},
     // RootsSharedFmt: the same, a root of an area that several roots share (destroyed, all)
     {"Destroy all the roots here to clear this Shroud: %d of %d", "Zerstöre alle Wurzeln hier, um dieses Miasma zu entfernen: %d von %d", "Détruisez toutes les racines ici pour dissiper cette Brume : %d sur %d", "Distruggi tutte le radici qui per dissipare questo Manto: %d di %d", "Destruye todas las raíces de aquí para despejar este Velo: %d de %d", "Destrua todas as raízes aqui para remover esta Mortalha: %d de %d", "Zniszcz wszystkie korzenie w tym miejscu, aby usunąć tę Mgłę: %d z %d", "Уничтожьте все корни здесь, чтобы убрать эту Пелену: %d из %d", "Знищіть усі корені тут, щоб прибрати цей Саван: %d із %d", "Bu Pusu temizlemek için buradaki tüm kökleri yok et: %d / %d", "ここの根をすべて破壊するとシュラウドが晴れます: %d / %d", "이곳의 뿌리를 모두 파괴하면 어둠의 장막이 걷힙니다: %d / %d", "摧毁此处所有的根即可清除这片瘴气：%d / %d", "摧毀此處所有的根即可清除這片瘴氣：%d / %d", "ทำลายเหง้าทั้งหมดที่นี่เพื่อล้างชราวด์นี้: %d / %d"},
+    // HoverNameSize: Settings > World Map, under Hover Name Backgrounds: how big the name of a hovered pin is, with the
+    // lines under it (50 to 150 %; Grosbrams)
+    {"Hover Name Size",
+     "Größe der Namen beim Zeigen",
+     "Taille des noms au survol",
+     "Dimensione dei nomi al passaggio",
+     "Tamaño de los nombres al pasar",
+     "Tamanho dos nomes ao passar",
+     "Rozmiar nazw po najechaniu",
+     "Размер названий при наведении",
+     "Розмір назв під час наведення",
+     "Üzerine gelince ad boyutu",
+     "ホバー時の名前の大きさ",
+     "마우스 오버 이름 크기",
+     "悬停名称大小",
+     "懸停名稱大小",
+     "ขนาดชื่อเมื่อชี้"},
 };
 // clang-format on
 
@@ -1352,6 +1369,9 @@ const Row kLatePlantNames[] = {
     {"Surface Water", "Oberflächenwasser", "Eaux de surface", "Acque superficiali", "Aguas superficiales", "Águas superficiais", "Wody powierzchniowe", "Поверхностные воды", "Поверхневі води", "Yüzey suyu", "地表水", "지표수", "地表水", "地表水", "น้ำผิวดิน"},
     // Pearl (kLateMaterialsFirst: the underwater clams, Materials category): the game's Pearl item text
     {"Pearl", "Perle", "Perle", "Perla", "Perla", "Pérola", "Perła", "Жемчужина", "Перлина", "İnci", "真珠", "진주", "珍珠", "珍珠", "ไข่มุก"},
+    {}, {}, // Survivor Souls, Hourglass Capsule: the row's own label
+    // Beehive (kHivesFirst: the wild hives in trees, Materials category): the game's name of them
+    {"Beehive", "Bienenstock", "Ruche", "Alveare", "Colmena", "Colmeia", "Ul", "Пчелиный улей", "Вулик", "Arı Kovanı", "養蜂箱", "벌집", "蜂巢", "蜂巢", "รังผึ้ง"},
 };
 // clang-format on
 

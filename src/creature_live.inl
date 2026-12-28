@@ -202,15 +202,15 @@ void ScanInner(std::vector<LiveCreature>& out, float px, float pz, float range, 
                 if (capsuleProbe) capsuleProbe->push_back({p[0],p[1],p[2]});
 #endif
                 if (!updateCapsules) continue;
-                // The generator appends fixed capsule pins last. Suppress a second
+                // The fixed capsule pins come last, before the beehives (make_hives.py). Suppress a second
                 // pin for those sites and for coincident render records.
                 auto sameSpot = [&](float x,float y,float z) {
                     return std::fabs(x-p[0])<1.5f && std::fabs(y-p[1])<2.f && std::fabs(z-p[2])<1.5f;
                 };
                 bool duplicate=false;
-                for (size_t j=kOreDepositCount; j && kOreDeposits[j-1].ore==kCapsulesFirst; --j) {
+                for (size_t j=kOreDepositCount; j && kOreDeposits[j-1].ore>=kCapsulesFirst; --j) {
                     const auto& d=kOreDeposits[j-1];
-                    if (sameSpot(d.x,d.topY,d.z)) { duplicate=true; break; }
+                    if (d.ore==kCapsulesFirst && sameSpot(d.x,d.topY,d.z)) { duplicate=true; break; }
                 }
                 for (const auto& d : g_liveCapsules) if (sameSpot(d.x,d.y,d.z)) duplicate=true;
                 if (!duplicate) g_liveCapsules.push_back({p[0],p[1],p[2]});

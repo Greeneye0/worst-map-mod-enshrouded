@@ -58,7 +58,7 @@ struct Layout {
     uint8_t* textureHeap;                        // "mov qword [rbp+0xa8], heap size" (the UI texture heap's config)
     // ---- the UI bundle (keen::FbUiBundle), by name ----
     uint64_t primitives, circle, circleOutline, softGlow, attentionColor, checkmark, playerPing, compassPlayer, findStar;
-    uint64_t edgeBorder, edgeStrip, boxInnerGlow, glowBoxSmall, roundedBox, namedStyles, h3Style, locationNameStyle;
+    uint64_t edgeBorder, edgeStrip, boxInnerGlow, glowBoxSmall, roundedBox, namedStyles, locationNameStyle, tooltipStyle, fontLarge;
     // ---- other parts of the map ----
     uint8_t *waterViewInit, *glowNext, *glowSetter, *glowInstance, *glowEntityComponent, *glowCreate, *glowTransform, *glowDelete;
     uint8_t *glowBind, *glowUpload, *glowStage, *glowPalette, *glowFight[2], *glowAlert[2];

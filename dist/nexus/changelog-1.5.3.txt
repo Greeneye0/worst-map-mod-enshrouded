@@ -1,0 +1,4 @@
+Beehives on the map: a new Beehive row under Materials (off at first) shows the wild hives that drop honey and wax, on the World Map and the minimap (suggested by Offshade).
+New setting, Hover Name Size (Settings > World Map, and Kiln): 50% to 150% for the name of a pin you point at and the lines under it (suggested by Grosbrams).
+The name of a pin you point at is no longer drawn twice (reported by Grosbrams).
+Pins no longer cover the Flame level and the altar, craftspeople and water source counts at the bottom left of the World Map.

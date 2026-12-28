@@ -84,6 +84,9 @@ public sealed class PinOptions
     [Range(50,200,25,Unit="%")] public int CustomPinSize { get; set; } = 100;
     [Comment("Draw a dark background behind marker names when you hover over them.")]
     public bool HoverPanels { get; set; }
+    [Comment("Size of the name shown when you point at a map marker, together with the lines below it, such as a chest's status. 100% is the game's own size. Quests, rumors and Ancient Spires keep the game's size.")]
+    [PreviewImage("previews/hover-name-size.png")]
+    [Range(50,150,10,Unit="%")] public int HoverNameSize { get; set; } = 100;
     [Comment("List overlapping map markers so you can select one.")]
     public bool StackedPinsList { get; set; }
     [Comment("Hide chests on the world map while keeping your other chest filters.")]
@@ -359,7 +362,8 @@ public sealed class MapControls : Mod
         new(s=>s.PlayerNameSize/10, (s,v)=>s.PlayerNameSize=v*10),
         Toggle(s=>s.WorldMap.MapTips, (s,v)=>s.WorldMap.MapTips=v),
         Toggle(s=>s.Tracking.GlowButtonsAndLevers, (s,v)=>s.Tracking.GlowButtonsAndLevers=v),
-        Toggle(s=>s.WorldMap.ShroudRootProgress, (s,v)=>s.WorldMap.ShroudRootProgress=v)
+        Toggle(s=>s.WorldMap.ShroudRootProgress, (s,v)=>s.WorldMap.ShroudRootProgress=v),
+        new(s=>s.WorldMap.Pins.HoverNameSize/10, (s,v)=>s.WorldMap.Pins.HoverNameSize=v*10)
     };
     // Older Kiln builds cannot distinguish Find's Tab from the map's Tab.
     internal static bool NativeOnly(string action) => action is

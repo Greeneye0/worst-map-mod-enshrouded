@@ -48,7 +48,7 @@ enum class Str : int {
     WorldScaleBar, MiniScaleBar, PlayerColor, AutoColor,
     BasePhoto, UpdatePhoto, PhotoOpenMap, PhotoNotInBase,
     PinsFound, PinsFoundTip, PinsExploredTip, PinsHybridTip, PinsRevealAllTip, RenameAltar,
-    GlowSwitches, GlowSwitchesTip, ShroudRootProgress, RootNoShroud, RootsSharedFmt,
+    GlowSwitches, GlowSwitchesTip, ShroudRootProgress, RootNoShroud, RootsSharedFmt, HoverNameSize,
     Count
 };
 

@@ -566,8 +566,9 @@ void ResolveBundle(layout::Table& t)
     M.glowBoxSmall = t.Field("bundle.glowBoxSmall", "images", B, "primitives.glowBoxSmall");
     M.roundedBox = t.Field("bundle.roundedBoxSmall", "images", B, "primitives.roundedBoxSmall");
     M.namedStyles = t.Field("bundle.namedStyles", "images", B, "namedStyles");
-    M.h3Style = t.Field("bundle.h3", "images", B, "namedStyles.h3");
     M.locationNameStyle = t.Field("bundle.locationName", "images", B, "namedStyles.map.locationName");
+    M.tooltipStyle = t.Field("bundle.mapTooltip", "images", B, "namedStyles.map.tooltip");
+    M.fontLarge = t.Field("bundle.fontLarge", "images", B, "fontSizes.large");
 }
 
 void ResolveParts(layout::Table& t)

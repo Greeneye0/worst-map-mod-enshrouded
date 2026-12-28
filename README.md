@@ -4,7 +4,7 @@ Find resources and places with searchable world map markers and a customizable m
 
 ## One ZIP for standalone and Kiln
 
-Download **The-Worst-Map-Mod-1.5.2.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
+Download **The-Worst-Map-Mod-1.5.3.zip** from [Releases](https://github.com/Greeneye0/worst-map-mod-enshrouded/releases/latest). Kiln is optional. Choose one method.
 
 **Standalone** — Close the game and copy `dbgcore.dll` and the `greeneye` folder beside `enshrouded.exe`. On Linux or Steam Deck, follow `LINUX.txt`.
 
@@ -31,11 +31,11 @@ Download **The-Worst-Map-Mod-1.5.2.zip** from [Releases](https://github.com/Gree
 ![Minimap](dist/nexus/images/06-minimap-setup.jpg)
 
 - **Every marker on the world map**: spires, altars, sanctums, vaults, lairs, towns, camps, mines, caves, garrisons, quests, lore rumors, graves, and all 449 gold and 1031 silver chests.
-- **Mining, Materials, Plants, Bait and Trees**: every ore deposit (21 kinds), material, plant patch and bait spot, read from the game's own world files, on the world map, the minimap and in Find; every forest drawn as a shape in its tree type's colour.
+- **Mining, Materials, Plants, Bait and Trees**: every ore deposit (21 kinds), material, wild beehive, plant patch and bait spot, read from the game's own world files, on the world map, the minimap and in Find; every forest drawn as a shape in its tree type's colour.
 - **Map Key & Filters panel** drawn with the game's own UI pieces: icon, count and ON/OFF per marker type, whole categories, custom pin filters, completed quests, SHOW ALL / HIDE ALL. It scrolls; Tab folds it away.
 - **Two more zoom steps out** on the world map.
 - **Find on the map** (Shift+F): type a name or a kind of place and the map moves to show the matches.
-- **Settings** (the cog): fog modes (EXPLORED, HYBRID, REVEAL ALL), pin modes (FOUND: only what you've found yourself; EXPLORED: only where you've been; HYBRID: grayed in unexplored land; REVEAL ALL), custom marker size and minimap options (a thin border, and hiding the info bar under it).
+- **Settings** (the cog): fog modes (EXPLORED, HYBRID, REVEAL ALL), pin modes (FOUND: only what you've found yourself; EXPLORED: only where you've been; HYBRID: grayed in unexplored land; REVEAL ALL), custom marker size, the size of the names you point at, and minimap options (a thin border, and hiding the info bar under it).
 - **Shroud Root Progress** (Settings > World Map, off by default): the Shroud of destroyed Shroud Roots in green, the Shroud of roots still standing in red, and each root's marker in the same color, on the World Map and the minimap. Point at a root's marker on the World Map to light up all the Shroud that belongs to it. The setting appears only while [Deshrouded](https://www.nexusmods.com/enshrouded/mods/518) runs with its own Shroud Root Progress turned on.
 - TRACKING & COMPLETION. Choose Hide, Grayed Out or Show for each category.
   Show keeps the usual pin color. Fog, region and Map Key filters still apply.
