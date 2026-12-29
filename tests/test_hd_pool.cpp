@@ -54,6 +54,34 @@ int main() {
         for(const auto& slot:slots)if(slot.valid&&frame-slot.lastUse<=10)assert(!Retired(slot,frame,8));
     }
     assert(replacements>39000);
-    static_assert(kSlots*kBytes==96*1024*1024);
-    std::puts("PASS: bounded 96 MiB pool, 39,900+ reuses, pending and in-flight guards, rollback, LRU and key zero");
+    static_assert(kBaseSlots*kBytes==96*1024*1024 && kSlots*kBytes==160*1024*1024);
+    // the smaller pool: nothing past its count is ever handed out or found
+    slots={};
+    for(size_t i=0;i<kBaseSlots;++i)slots[i]={uint64_t(i+1),0,100,100,true,false};
+    assert(Victim(slots.data(),101,3,kBaseSlots)==-1 && Victim(slots.data(),101,3)==int(kBaseSlots));
+    slots[500]={777777,0,100,100,true,false};
+    Lookup both;
+    assert(both.Locate(slots.data(),777777)==500 && both.Locate(slots.data(),777777,kBaseSlots)==-1 && Find(slots.data(),777777,kBaseSlots)==-1);
+    // which pack and screen take the bigger pool: 8 px a metre from about 3,200 pixels wide (UI units 1,920 a width)
+    assert(SlotsFor(8,4,3840/1920.f)==kSlots && SlotsFor(8,4,2560/1920.f)==kBaseSlots && SlotsFor(8,4,1)==kBaseSlots);
+    assert(SlotsFor(4,2,3840/1920.f)==kBaseSlots && SlotsFor(2,1,2)==kBaseSlots && SlotsFor(8,0,2)==kBaseSlots);
+    // a 4K screen: 8 px a metre at the closest zoom and at the furthest one it is chosen for; the smaller pool as before
+    for(float zoom : {6.4f,5.34f}) {
+        const float tile=32*zoom;
+        assert(Fits(Coverage(3840,tile,320),Coverage(2160,tile,320),1+3840/tile,1+2160/tile,kSlots));
+        assert(!Fits(Coverage(3840,tile,320),Coverage(2160,tile,320),1+3840/tile,1+2160/tile,kBaseSlots));
+    }
+    assert(Fits(16,10,16,10,kBaseSlots) && Fits(18,10,17,9.4f,kBaseSlots) && !Fits(18,10,18,10,kBaseSlots) && !Fits(19,10,10,10,kBaseSlots));
+    assert(TilesKept(kSlots)>TilesKept(kBaseSlots) && TilesKept(kSlots)>=2*340);
+    // uploads a frame: more while the game's own buffer is under half full, the 8 of before when it is not or unknown
+    constexpr uint64_t mb=1024*1024;
+    assert(UploadsFor(0,88*mb)==24 && UploadsFor(43*mb,88*mb)==24 && UploadsFor(44*mb,88*mb)==8 && UploadsFor(88*mb,88*mb)==8 && UploadsFor(89*mb,88*mb)==8);
+    assert(UploadsFor(0,0)==8 && UploadsFor(0,32*mb)==8 && UploadsFor(0,48*mb)==24);
+    // the threads that make tiles ready: never all of a small processor
+    assert(Workers(1)==2 && Workers(4)==2 && Workers(6)==3 && Workers(8)==4 && Workers(24)==4);
+    // base photos: 8 px a metre only on a screen that shows them, 4 otherwise whatever the pack, never less than the pack has
+    auto level=[](std::initializer_list<float> ppm,float screen){return PhotoLevel(int(ppm.size()),screen,[&](int k){return ppm.begin()[k];});};
+    assert(level({8,4,2,1},3840/1920.f)==0 && level({8,4,2,1},3440/1920.f)==0 && level({8,4,2,1},2560/1920.f)==1 && level({8,4,2,1},1)==1 && level({8,4,2,1},.67f)==1);
+    assert(level({4,2,1},3840/1920.f)==0 && level({4,2,1},1)==0 && level({4,2,1},.67f)==0 && level({2,1},1)==0 && level({8},1)==0 && level({},1)==0);
+    std::puts("PASS: bounded 96 MiB pool (160 MiB for 8 px/m on a 4K screen), 39,900+ reuses, pending and in-flight guards, rollback, LRU and key zero");
 }

@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.3
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.4
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -495,6 +495,15 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.4
+- HD Map: ready for HD Map 1.4.0, with new and sharper pictures of the whole world and an optional download with 8 pixels a meter for 4K screens (suggested by IsaacOscar).
+- The HD map gets sharp about twice as fast after moving or zooming.
+- Base photos: no more haze, dust or gray sky over your base, and night photos match the night map. A world with many bases no longer hitches when it loads. Older photos are taken again the next time you open the World Map there.
+- Main quest "Complete All Beacon Dungeons": the beacon dungeons you still have to do now carry the quest's pin on the World Map and the minimap. The minimap's edge pin no longer leads back to a finished one.
+- Places and creatures are up to date with the game's December 15 update: more night spawns of Fell Scouts, Fell Soldiers and Fell Sporeheads, new bosses, and the Circular Sawblades quest pin in its new place.
+- Pins of loot that lies in a chest, like Exclusive Hollow Pants, now give Embervale Teleport the chest's exact spot (reported by FrostdevFelup).
+- Kiln: the launcher tells you when a new version is out.
+
 1.5.3
 - Beehives on the map: a new Beehive row under Materials (off at first) shows the wild hives that drop honey and wax, on the World Map and the minimap (suggested by Offshade).
 - New setting, Hover Name Size (Settings > World Map, and Kiln): 50% to 150% for the name of a pin you point at and the lines under it (suggested by Grosbrams).

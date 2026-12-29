@@ -120,11 +120,14 @@ QuestDestination TargetSource(const QuestTarget& t) {
     const auto d=QuestSpot(t);
     if(d==kOreDepositCount) return dest;
     if(MissedSoul(d)) return {};
-    const auto match=d-kKnowledgeFirstDeposit;
     const auto& p=kOreDeposits[d];
     if(!dest.mode && p.topY>0) {
         dest.x=p.x; dest.y=p.topY; dest.z=p.z;
-        dest.mode=IsBossSpot(d)?2:kKnowledgeChest[match]<kTotalChestCount?4:1;
+        dest.mode=IsBossSpot(d)?2:1;
+        if(const auto c=LootChest(d);c<kTotalChestCount) {
+            const auto at=ChestAt(c);
+            dest={at.x,at.y,at.z,4};
+        }
     }
     dest.done=KnowledgeDone(d);
     return dest;

@@ -90,7 +90,7 @@ int main() {
         assert(kOreDeposits[d].ore==94);
         pins.insert(p->marker);
         if(p->marker==0x393a15a4u) {
-            assert(d==29745);
+            assert(kOreDeposits[d].x==4373 && kOreDeposits[d].z==2756 && kOreDeposits[d].topY==788);
             assert(CollectibleQuestLabelId(d)==0x6b6a4171u); // Fleeting Memory
             assert(!CollectibleQuestLabelId(kOreDepositCount));
             assert(!CollectibleQuestLabelId(0));

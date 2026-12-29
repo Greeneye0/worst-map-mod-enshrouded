@@ -14,6 +14,12 @@
 //         zone; a few seconds for the far-away detail to settle; one frame's scene colour copied back (hd_grab.inl); the
 //         camera back. A worker gives the frame a tone curve, cuts it to the zone at 2 px a metre, matches its light to the
 //         add-on's own picture of the place, feathers the edge and saves it with the other patches.
+//   In parts (2026-12-28): the frame has the player's own render resolution. Where that is well under the pictures' px a
+//         metre (8 px a metre, or a small render resolution), the camera then turns, from the same spot, to one part of
+//         the zone after the other with a narrower view (photo_frames.h), about a second each. The first shot of the
+//         whole zone gives the exposure and the light, and stands in wherever a part is missing.
+#include "photo_frames.h"
+#include "night_cast.h"
 namespace base_photo {
 
 std::atomic<int> g_auto{1};    // on its own whenever the conditions hold (dev op "basephoto auto 0|1")
@@ -24,9 +30,16 @@ std::atomic<int> g_force{0};   // the Update button (and dev op "basephoto now")
 bool g_asked = false;          // the photo being taken is such a one
 std::string g_askWorld;        // the world the button was pressed in: the wish waits there only
 constexpr float kHeight = 1500.0f, kFeather = 8.0f, kMaxHalf = 100.0f;
-// A patch's px a metre: the add-on's finest detail (2 up to 2026-12-12, 4 since), so a base is as sharp as the ground round
-// it and StockPixels' picture of the place (at that detail) lines up with the patch for the light match
-float PatchPpm() { return hdworld::g_lods > 0 ? static_cast<float>(hdworld::g_lod[0].n) / hdworld::kWorld : 2.0f; }
+// A patch's px a metre: the add-on's finest detail this screen is ever drawn with (4; 8 with an 8 px a metre pack on a
+// screen from about 3,200 pixels wide), so a base is as sharp as the ground round it and StockPixels' picture of the place
+// (at that detail) lines up with the patch for the light match. Moved to such a screen, a base is taken again (coarser).
+float LevelPpm(int k) { return static_cast<float>(hdworld::g_lod[k].n) / hdworld::kWorld; }
+int PatchLevel() { return hd_pool_policy::PhotoLevel(hdworld::g_lods, hdworld::g_screenPerUi.load(), LevelPpm); }
+float PatchPpm() { return hdworld::g_lods > 0 ? LevelPpm(PatchLevel()) : 2.0f; }
+constexpr ULONGLONG kPartSettleMs = 900; // (nothing new to load: the same ground from the same spot)
+// After the clock's jump to midnight the bounced light of noon takes about 12 s to fade: at 6 s the photo had a blotchy,
+// too green ground, and its parts did not match (seen in the game 2026-12-29; from 14 s on it hardly changes)
+constexpr ULONGLONG kNightSettleMs = 14000;
 constexpr ULONGLONG kSettleMs = 6000, kGrabWaitMs = 4000, kAgainMs = 10 * 60 * 1000, kMapOpenMs = 700;
 
 enum class Step { Idle, Settling, Waiting };
@@ -37,11 +50,32 @@ std::atomic<int> g_night{1}; // dev op "basephoto night 0|1"
 bool g_nightShot = false;
 std::atomic<float> g_dayExposure{0.0f};
 std::atomic<int> g_dayKept{0};
-std::set<std::pair<int, int>> g_nightTried; // zones whose missing night photo was gone after once this run
+std::map<std::pair<int, int>, int> g_nightTried; // how often a zone's night photo was started this run
+constexpr int kNightTries = 3; // (it needs the World Map open for about 25 s: closed before, it is tried again at a later opening)
+// One frame of a photo and what it was taken with
+struct Shot {
+    std::vector<uint16_t> px; // half floats, R G B A
+    uint32_t w = 0, h = 0;
+    photo_frames::View view;
+    float fov = 0; // over the frame's height
+};
+std::vector<Shot> g_shots;     // this photo's so far: the whole zone, then its parts
+int g_cells = 0, g_part = -1;  // parts a side (0: not known yet), the one the camera is on (-1: the whole zone)
+photo_frames::Aim g_first;     // the whole zone's camera
+photo_frames::View g_eye;      // where it stands, all through the photo
+float g_shotFov = 0;           // the view angle of the shot being taken
+std::atomic<int> g_partsOn{1}; // dev op "basephoto parts 0|1"
+std::atomic<int> g_nightSettle{0}, g_noonSettle{0}; // dev ops "basephoto settle|noonsettle <ms>": the wait before the midnight or noon photo (0: as shipped)
+// How long the camera has to stand before the next frame is taken
+ULONGLONG SettleMs() {
+    if (g_part >= 0) return kPartSettleMs;
+    const int asked = g_nightShot ? g_nightSettle.load() : g_noonSettle.load();
+    return asked > 0 ? static_cast<ULONGLONG>(asked) : g_nightShot ? kNightSettleMs : kSettleMs;
+}
 Step g_step = Step::Idle;
 ULONGLONG g_stepTick = 0, g_mapOpenTick = 0;
 int g_seqWas = 0, g_failWas = 0;
-float g_cx = 0, g_cz = 0, g_half = 0, g_camX = 0, g_camZ = 0, g_fov = 0, g_hour = -1;
+float g_cx = 0, g_cz = 0, g_half = 0, g_camX = 0, g_camZ = 0, g_fov = 0, g_hour = -1, g_playerX = 0, g_playerZ = 0;
 int LightOf(float hour) { return hour >= 12.0f && hour < 16.0f ? 2 : hour >= 9.0f && hour < 17.0f ? 1 : 0; }
 std::map<std::pair<int, int>, ULONGLONG> g_lastShot; // by zone middle (metres)
 std::atomic<bool> g_working{false};
@@ -51,7 +85,7 @@ bool g_noCamera = false; // the camera hook could not go in: no photos this run
 struct Kept {
     bool clean, lights, shroudOff, cutAuto, northUp, distChosen, glide, on;
     int cutMode;
-    float cut, distMax, tilt, yaw, fovWant, dist, distGoal, panX, panZ;
+    float cut, distMax, tilt, yaw, fovWant, dist, distGoal, panX, panZ, roll;
 };
 Kept g_kept{};
 
@@ -150,10 +184,15 @@ void Sweep(uint8_t* client) {
     }
     s_missing = std::move(missing);
     if (gone.empty()) return;
-    const bool ok = hdworld::hdpatch::Remove([&](const hdworld::hdpatch::Patch& q) {
-        return std::find(gone.begin(), gone.end(), std::pair<int, int>{static_cast<int>(q.west), static_cast<int>(q.north)}) == gone.end();
-    });
-    if (g_log) g_log("Base photo: %zu photo(s) of bases that are gone or changed taken off the map%s", gone.size(), ok ? "" : " (the file could not be written)");
+    s_missing.clear(); // (should it fail, the next try is three looks away)
+    std::thread([gone = std::move(gone)] { // (the whole file is written again)
+        greeneye::Lease lease;
+        if (!lease) return;
+        const bool ok = hdworld::hdpatch::Remove([&](const hdworld::hdpatch::Patch& q) {
+            return std::find(gone.begin(), gone.end(), std::pair<int, int>{static_cast<int>(q.west), static_cast<int>(q.north)}) == gone.end();
+        });
+        if (g_log) g_log("Base photo: %zu photo(s) of bases that are gone or changed taken off the map%s", gone.size(), ok ? "" : " (the file could not be written)");
+    }).detach();
 }
 
 // Noon for the photo, on this client only (the user, 2026-12-12: "can we set the time to noon on the client without
@@ -230,24 +269,29 @@ void Restore() {
     g_on = false, g_photo = false;
     g_clean = g_kept.clean, g_lights = g_kept.lights, g_shroudOff = g_kept.shroudOff, g_cutAuto = g_kept.cutAuto, g_northUp = g_kept.northUp, g_distChosen = g_kept.distChosen, g_glide = g_kept.glide;
     g_cutMode = g_kept.cutMode, g_cut = g_kept.cut, g_distMax = g_kept.distMax, g_tilt = g_kept.tilt, g_yaw = g_kept.yaw, g_fovWant = g_kept.fovWant, g_dist = g_kept.dist, g_distGoal = g_kept.distGoal;
-    g_panX = g_kept.panX, g_panZ = g_kept.panZ;
+    g_panX = g_kept.panX, g_panZ = g_kept.panZ, g_roll = g_kept.roll;
     g_step = Step::Idle, g_nightShot = false;
+    g_shots.clear(), g_part = -1;
 }
 
 bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
     using namespace live_view;
     g_cx = (zone.minX + zone.maxX) * 0.5f, g_cz = (zone.minZ + zone.maxZ) * 0.5f;
     g_half = std::min(kMaxHalf, std::max(zone.maxX - zone.minX, zone.maxZ - zone.minZ) * 0.5f);
-    g_kept = Kept{g_clean, g_lights, g_shroudOff, g_cutAuto, g_northUp, g_distChosen, g_glide, g_on, g_cutMode, g_cut, g_distMax, g_tilt, g_yaw, g_fovWant, g_dist, g_distGoal, g_panX, g_panZ};
+    g_kept = Kept{g_clean, g_lights, g_shroudOff, g_cutAuto, g_northUp, g_distChosen, g_glide, g_on, g_cutMode, g_cut, g_distMax, g_tilt, g_yaw, g_fovWant, g_dist, g_distGoal, g_panX, g_panZ, g_roll};
     g_liveInputActive = false;
     g_photo = true, g_clean = true, g_lights = false, g_distMax = 2000.0f, g_shroudOff = true;
-    g_cutAuto = false, g_cutMode = 0, g_cut = 0.0f, g_northUp = true, g_yaw = 0.0f, g_tilt = 1.5699f;
+    g_cutAuto = false, g_cutMode = 0, g_cut = 0.0f, g_northUp = true, g_yaw = 0.0f, g_tilt = 1.5699f, g_roll = 0.0f;
     g_fov = std::max(2.0f * 0.0174533f, 2.0f * std::atan((g_half + kFeather) / kHeight)); // the zone and a margin fill the picture's height
     g_fovWant = g_fov;
     g_dist = g_distGoal = kHeight, g_distChosen = true;
     g_glide = false, g_floorAnchorOn = false, g_floorFollow = true;
     g_panX = std::max(-kPanMax, std::min(kPanMax, g_cx - playerX)), g_panZ = std::max(-kPanMax, std::min(kPanMax, g_cz - playerZ));
     g_camX = playerX + g_panX, g_camZ = playerZ + g_panZ;
+    g_playerX = playerX, g_playerZ = playerZ;
+    g_first = photo_frames::Aim{0.0f, g_tilt, kHeight, g_camX, g_camZ, 0.0f};
+    g_eye = photo_frames::From(g_first);
+    g_shots.clear(), g_cells = 0, g_part = -1, g_shotFov = g_fov;
     ResetMouse();
     g_on = HookCamera();
     if (!g_on) {
@@ -264,55 +308,128 @@ bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
     return true;
 }
 
-// The frame to a patch. Worker thread.
-void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float cz, float half, float camX, float camZ, float fov, float hour, bool night = false) {
+// The camera to part i of the zone (-1: back to the whole zone), from the same spot
+void LookAt(int i) {
+    using namespace live_view;
+    photo_frames::Aim a = g_first;
+    g_shotFov = g_fov;
+    if (i >= 0) {
+        const photo_frames::Cell c = photo_frames::Part(i, g_cells, g_cx, g_cz, g_half * 2.0f);
+        a = photo_frames::Turn(g_eye, c.x, c.z);
+        g_shotFov = photo_frames::FovFor(c, kHeight);
+    }
+    const float fraction = vein_surface::grab::g_photoFraction.load();
+    g_part = i;
+    g_yaw = a.yaw, g_tilt = a.tilt, g_roll = a.roll, g_dist = g_distGoal = a.dist;
+    g_panX = a.atX - g_playerX, g_panZ = a.atZ - g_playerZ;
+    g_fovWant = fraction > 0.f && fraction < 1.f ? 2.f * std::atan(std::tan(g_shotFov * 0.5f) / fraction) : g_shotFov;
+}
+// After a frame came back: the camera to the next part. False when that was the last one.
+bool NextPart(uint32_t frameHeight) {
+    if (!g_cells) {
+        const float scale = frameHeight * 0.5f / std::tan(g_fov * 0.5f) / kHeight;
+        g_cells = g_partsOn.load() ? photo_frames::CellsPerSide(frameHeight, scale, PatchPpm(), g_half * 2.0f) : 1;
+        if (g_cells > 1 && g_log) g_log("Base photo: %u lines a frame are %.1f px a metre over the whole zone, the pictures have %.0f: %d parts more", frameHeight, scale, PatchPpm(), g_cells * g_cells);
+    }
+    if (g_cells < 2 || g_part + 1 >= g_cells * g_cells) return false;
+    LookAt(g_part + 1);
+    return true;
+}
+
+// The frames to a patch: shots[0] the whole zone, then its parts (cells a side) as far as they were taken. Worker thread.
+void Build(std::vector<Shot> shots, int cells, float cx, float cz, float half, float hour, bool night = false) {
     greeneye::Lease lease;
     struct Done {
         ~Done() { g_working = false; }
     } done;
-    if (!lease || !w || !h) return;
+    if (!lease || shots.empty() || !shots[0].w || !shots[0].h) return;
+    const uint32_t w = shots[0].w, h = shots[0].h;
     // half floats to linear light
     auto unhalf = [](uint16_t v) {
         const uint32_t e = (v >> 10) & 0x1f, m = v & 0x3ff;
         float f = e == 0 ? std::ldexp(static_cast<float>(m), -24) : e == 31 ? 65504.0f : std::ldexp(static_cast<float>(m | 0x400), static_cast<int>(e) - 25);
         return (v & 0x8000) ? 0.0f : f; // (light is never negative)
     };
-    std::vector<float> lin(static_cast<size_t>(w) * h * 3);
-    std::vector<float> lum(static_cast<size_t>(w) * h);
-    for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-        const float r = unhalf(frame[i * 4]), g = unhalf(frame[i * 4 + 1]), b = unhalf(frame[i * 4 + 2]);
-        lin[i * 3] = r, lin[i * 3 + 1] = g, lin[i * 3 + 2] = b;
-        lum[i] = (r + g + b) / 3.0f;
-    }
+    std::vector<float> lin, lum;
+    auto develop = [&](const Shot& shot) {
+        const size_t many = static_cast<size_t>(shot.w) * shot.h;
+        lin.resize(many * 3), lum.resize(many);
+        for (size_t i = 0; i < many; ++i) {
+            const float r = unhalf(shot.px[i * 4]), g = unhalf(shot.px[i * 4 + 1]), b = unhalf(shot.px[i * 4 + 2]);
+            lin[i * 3] = r, lin[i * 3 + 1] = g, lin[i * 3 + 2] = b;
+            lum[i] = (r + g + b) / 3.0f;
+        }
+    };
+    develop(shots[0]);
     // exposure from the frame's middle brightness, then a plain shoulder and the display curve: 0..255
     std::vector<float> sorted = lum;
     std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
     const float ownExposure = 0.18f / std::max(sorted[sorted.size() / 2], 1e-6f);
     const float exposure = night ? g_dayExposure.load() : ownExposure; // (the midnight frame as the noon one was exposed)
-    for (float& v : lin) {
-        const float x = v * exposure;
-        v = std::pow(x / (1.0f + x), 1.0f / 2.2f) * 255.0f;
-    }
-    // the zone out of the frame: camera straight down over (camX, camZ), north up, kHeight over the ground
-    const float scale = (h * 0.5f) / std::tan(fov * 0.5f) / kHeight; // frame px a metre
-    const float kPpm = PatchPpm();
+    auto tone = [&](float light) {
+        for (float& v : lin) {
+            const float x = v * light;
+            v = std::pow(x / (1.0f + x), 1.0f / 2.2f) * 255.0f;
+        }
+    };
+    tone(exposure);
+    // the zone out of the frame: camera over its middle, north up, kHeight over the ground
+    const float scale = static_cast<float>(photo_frames::Lens(shots[0].view, shots[0].fov, w, h).Scale()); // frame px a metre
+    const int level = PatchLevel();
+    const float kPpm = hdworld::g_lods > 0 ? LevelPpm(level) : 2.0f;
     const int n = static_cast<int>(std::lround(half * 2.0f * kPpm));
     std::vector<float> cut(static_cast<size_t>(n) * n * 3, 0.0f);
     std::vector<uint8_t> have(static_cast<size_t>(n) * n, 0);
-    const float box = std::max(1.0f, scale / kPpm); // frame px under one patch px
-    for (int v = 0; v < n; ++v) {
-        for (int u = 0; u < n; ++u) {
-            const float wx = cx - half + (u + 0.5f) / kPpm, wz = cz + half - (v + 0.5f) / kPpm;
-            const float fx = w * 0.5f + (wx - camX) * scale, fy = h * 0.5f - (wz - camZ) * scale;
-            const int x0 = static_cast<int>(std::floor(fx - box * 0.5f)), x1 = static_cast<int>(std::ceil(fx + box * 0.5f)), y0 = static_cast<int>(std::floor(fy - box * 0.5f)), y1 = static_cast<int>(std::ceil(fy + box * 0.5f));
-            if (x0 < 0 || y0 < 0 || x1 > static_cast<int>(w) || y1 > static_cast<int>(h)) continue; // (off the frame: left clear)
-            float sum[3] = {0, 0, 0};
-            for (int y = y0; y < y1; ++y)
-                for (int x = x0; x < x1; ++x)
-                    for (int c = 0; c < 3; ++c) sum[c] += lin[(static_cast<size_t>(y) * w + x) * 3 + c];
-            const float count = static_cast<float>((x1 - x0) * (y1 - y0));
-            for (int c = 0; c < 3; ++c) cut[(static_cast<size_t>(v) * n + u) * 3 + c] = sum[c] / count;
-            have[static_cast<size_t>(v) * n + u] = 1;
+    // a shot into the zone's pixels: the whole zone, or one part's (part >= 0)
+    auto lay = [&](const Shot& shot, int part) {
+        const photo_frames::Lens lens(shot.view, shot.fov, shot.w, shot.h);
+        const float box = static_cast<float>(lens.Scale()) / kPpm; // frame px under one patch px
+        int u0 = 0, u1 = n, v0 = 0, v1 = n;
+        if (part >= 0) u0 = part % cells * n / cells, u1 = (part % cells + 1) * n / cells, v0 = part / cells * n / cells, v1 = (part / cells + 1) * n / cells;
+        for (int v = v0; v < v1; ++v) {
+            for (int u = u0; u < u1; ++u) {
+                const float wx = cx - half + (u + 0.5f) / kPpm, wz = cz + half - (v + 0.5f) / kPpm;
+                const size_t i = static_cast<size_t>(v) * n + u;
+                float fx = 0, fy = 0;
+                if (lens.At(wx, wz, fx, fy) && photo_frames::Sample(lin.data(), shot.w, shot.h, fx, fy, box, &cut[i * 3])) have[i] = 1; // (off the frame: left as it is)
+            }
+        }
+    };
+    lay(shots[0], -1);
+    int partsLaid = 0;
+    if (cells > 1) {
+        // Each part at the brightness the first shot has there: light is light, but a cloud's shadow may have moved on
+        std::vector<float> partLum(shots.size(), 0.0f);
+        const photo_frames::Lens first(shots[0].view, shots[0].fov, w, h);
+        for (size_t s = 1; s < shots.size(); ++s) {
+            const photo_frames::Cell c = photo_frames::Part(static_cast<int>(s) - 1, cells, cx, cz, half * 2.0f);
+            float ax = 0, ay = 0, bx = 0, by = 0;
+            if (!first.At(c.x - c.half, c.z + c.half, ax, ay) || !first.At(c.x + c.half, c.z - c.half, bx, by)) continue;
+            double sum = 0;
+            size_t many = 0;
+            for (int y = std::max(0, static_cast<int>(ay)); y < std::min(static_cast<int>(h), static_cast<int>(by)); ++y)
+                for (int x = std::max(0, static_cast<int>(ax)); x < std::min(static_cast<int>(w), static_cast<int>(bx)); ++x) sum += std::min(lum[static_cast<size_t>(y) * w + x], 65504.0f), ++many;
+            if (many) partLum[s] = static_cast<float>(sum / many);
+        }
+        for (size_t s = 1; s < shots.size(); ++s) {
+            if (!shots[s].w || !(partLum[s] > 0)) continue;
+            develop(shots[s]);
+            const photo_frames::Cell c = photo_frames::Part(static_cast<int>(s) - 1, cells, cx, cz, half * 2.0f);
+            const photo_frames::Lens lens(shots[s].view, shots[s].fov, shots[s].w, shots[s].h);
+            float ax = 0, ay = 0, bx = 0, by = 0;
+            if (!lens.At(c.x - c.half, c.z + c.half, ax, ay) || !lens.At(c.x + c.half, c.z - c.half, bx, by)) continue;
+            double sum = 0;
+            size_t many = 0;
+            for (int y = std::max(0, static_cast<int>(ay)); y < std::min(static_cast<int>(shots[s].h), static_cast<int>(by)); ++y)
+                for (int x = std::max(0, static_cast<int>(ax)); x < std::min(static_cast<int>(shots[s].w), static_cast<int>(bx)); ++x) sum += lum[static_cast<size_t>(y) * shots[s].w + x], ++many;
+            const float ratio = many && sum > 0 ? partLum[s] / static_cast<float>(sum / many) : 0.0f;
+            if (!(ratio > 0.5f && ratio < 2.0f)) { // (not the same light: that part stays the first shot's)
+                if (g_log) g_log("Base photo: part %zu is %.2f times as bright as the whole; left out", s, ratio > 0 ? 1.0f / ratio : 0.0f);
+                continue;
+            }
+            tone(exposure * ratio);
+            lay(shots[s], static_cast<int>(s) - 1);
+            ++partsLaid;
         }
     }
     // its light to the add-on's own picture of the place: the spread and the middle of 8 px block averages, of the
@@ -325,21 +442,24 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     // "yikes, what happened?"): every colour then has far less contrast than the stock map. Such a photo is thrown away.
     int hazy = 0;
     bool haveStock = false;
-    if (!night) haveStock = hdworld::hdpatch::StockPixels(cx - half, cz + half, n, stock);
+    if (!night) haveStock = hdworld::hdpatch::StockPixels(cx - half, cz + half, n, stock, false, level);
     else {
-        // the night pack starts one level up (half the detail): each of its pixels for two of the patch's
-        std::vector<uint32_t> coarse;
-        const int m = (n + 1) / 2;
-        if (hdworld::g_lods > 1 && std::fabs(hdworld::g_lod[1].n * 2.0f - hdworld::g_lod[0].n) < 1.0f && hdworld::hdpatch::StockPixels(cx - half, cz + half, m, coarse, true, 1)) {
+        // the night pack starts one level up or two (half or a quarter of the detail): each of its pixels for two or four
+        // of the patch's
+        for (int up = 1; up < 4 && level + up < hdworld::g_lods && !haveStock; ++up) {
+            std::vector<uint32_t> coarse;
+            const int many = 1 << up, m = (n + many - 1) / many;
+            if (std::fabs(static_cast<float>(hdworld::g_lod[level + up].n) * many - hdworld::g_lod[level].n) >= 1.0f || !hdworld::hdpatch::StockPixels(cx - half, cz + half, m, coarse, true, level + up)) continue;
             stock.resize(static_cast<size_t>(n) * n);
             for (int y = 0; y < n; ++y)
-                for (int x = 0; x < n; ++x) stock[static_cast<size_t>(y) * n + x] = coarse[static_cast<size_t>(y / 2) * m + x / 2];
+                for (int x = 0; x < n; ++x) stock[static_cast<size_t>(y) * n + x] = coarse[static_cast<size_t>(y / many) * m + x / many];
             haveStock = true;
         }
     }
     bool matched = false;
+    std::vector<float> edgePhoto[3], edgeMap[3]; // (night: the blocks along the edge, for the tint)
     if (haveStock) {
-        constexpr int kBlock = 8;
+        const int kBlock = std::max(4, static_cast<int>(std::lround(kPpm * 2.0f))); // (2 m: 8 px at 4 px a metre)
         for (int c = 0; c < 4; ++c) { // red, green, blue, then the brightness (3)
             double sa = 0, sa2 = 0, sb = 0, sb2 = 0;
             int blocks = 0;
@@ -366,6 +486,7 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
                     a /= kBlock * kBlock, b /= kBlock * kBlock;
                     sa += a, sa2 += a * a, sb += b, sb2 += b * b, ++blocks;
                     if (night && c == 3) as.push_back(static_cast<float>(a)), bs.push_back(static_cast<float>(b));
+                    if (night && c < 3 && night_cast::Edge(bx / kBlock, by / kBlock, n / kBlock)) edgePhoto[c].push_back(static_cast<float>(a)), edgeMap[c].push_back(static_cast<float>(b));
                 }
             }
             if (blocks < 16) continue;
@@ -382,6 +503,12 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
                 gain[0] = gain[1] = gain[2] = static_cast<float>(std::clamp((b75 - b25) / std::max(a75 - a25, 0.5), 0.3, 3.0));
                 offset[0] = offset[1] = offset[2] = static_cast<float>(b50 - a50 * gain[0]);
                 matched = true;
+                // then the tint, which differs with the hour in the world (see night_cast.h)
+                for (int k = 0; k < 3; ++k) {
+                    for (float& v : edgePhoto[k]) v = std::clamp(v * gain[k] + offset[k], 0.0f, 255.0f);
+                    const night_cast::Fit f = night_cast::Balance(std::move(edgePhoto[k]), std::move(edgeMap[k]));
+                    gain[k] *= f.gain, offset[k] = offset[k] * f.gain + f.offset;
+                }
                 continue;
             }
             const double ma = sa / blocks, mb = sb / blocks, da = std::sqrt(std::max(0.0, sa2 / blocks - ma * ma)), db = std::sqrt(std::max(0.0, sb2 / blocks - mb * mb));
@@ -396,7 +523,7 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
     hdworld::hdpatch::Patch p;
     p.west = cx - half, p.north = cz + half, p.ppm = kPpm, p.w = p.h = static_cast<uint32_t>(n), p.hour = night ? 0.0f : hour;
     p.taken = static_cast<uint64_t>(std::time(nullptr));
-    p.px.resize(static_cast<size_t>(n) * n);
+    auto pixels = std::make_shared<std::vector<uint32_t>>(static_cast<size_t>(n) * n);
     const float feather = kFeather * kPpm;
     size_t covered = 0;
     for (int v = 0; v < n; ++v) {
@@ -408,9 +535,11 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
             const uint32_t alpha = static_cast<uint32_t>(edge * edge * (3.0f - 2.0f * edge) * 255.0f);
             uint32_t c[3];
             for (int k = 0; k < 3; ++k) c[k] = static_cast<uint32_t>(std::clamp(cut[i * 3 + k] * gain[k] + offset[k], 0.0f, 255.0f));
-            p.px[i] = (alpha << 24) | (c[2] << 16) | (c[1] << 8) | c[0];
+            (*pixels)[i] = (alpha << 24) | (c[2] << 16) | (c[1] << 8) | c[0];
         }
     }
+    const bool mostly = covered > pixels->size() / 2;
+    p.px = std::move(pixels);
     // Noon light or nothing: every noon frame so far needed an exposure of 1.69; one taken 6 s after a world load, with the
     // clock moved from 5:00 to noon before the lighting followed, needed 40.8 and came out as a night shot brightened up
     // (teal and orange glow; the user, 2026-12-12: "did not capture at the right time of day"). Retried later as usual.
@@ -418,17 +547,17 @@ void Build(std::vector<uint16_t> frame, uint32_t w, uint32_t h, float cx, float 
         // Midnight light or nothing: the frame must be far darker than the noon one was (the lighting has followed the
         // clock), and its light matched to the night pack's picture of the place.
         const bool nightLight = ownExposure > exposure * 2.5f; // (4.45 times in the first test: moonlit grass)
-        const bool kept = nightLight && matched && g_dayKept.load() && covered > p.px.size() / 2 && hdworld::hdpatch::Add(std::move(p));
+        const bool kept = nightLight && matched && g_dayKept.load() && mostly && hdworld::hdpatch::Add(std::move(p));
         if (g_log)
-            g_log("Base photo (midnight): %ux%u frame, own exposure %.2f against noon's %.2f, patch %d px, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, ownExposure, exposure, n, gain[0], gain[1],
+            g_log("Base photo (midnight): %ux%u frame, own exposure %.2f against noon's %.2f, %d parts, patch %d px, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, ownExposure, exposure, partsLaid, n, gain[0], gain[1],
                   gain[2], offset[0], offset[1], offset[2], kept ? "saved" : !nightLight ? "not midnight light (the lighting had not followed the clock), NOT saved" : !matched ? "no night picture of the place to match, NOT saved" : "NOT saved");
         return;
     }
     const bool noonLight = exposure > 0.6f && exposure < 5.0f;
-    const bool saved = noonLight && hazy < 3 && covered > p.px.size() / 2 && hdworld::hdpatch::Add(std::move(p));
+    const bool saved = noonLight && hazy < 3 && mostly && hdworld::hdpatch::Add(std::move(p));
     g_dayExposure = exposure, g_dayKept = saved ? 1 : 0;
     if (g_log)
-        g_log("Base photo: %ux%u frame, exposure %.2f, %.2f frame px a metre, patch %d px, %.0f%% covered, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, exposure, scale, n,
+        g_log("Base photo: %ux%u frame, exposure %.2f, %.2f frame px a metre, %d parts, patch %d px, %.0f%% covered, light gain %.2f %.2f %.2f offset %.0f %.0f %.0f: %s", w, h, exposure, scale, partsLaid, n,
               100.0 * covered / (static_cast<double>(n) * n), gain[0], gain[1], gain[2], offset[0], offset[1], offset[2], saved ? "saved" : !noonLight ? "not noon light (the lighting had not followed the clock), NOT saved" : hazy >= 3 ? "washed out (rain or fog), NOT saved" : "NOT saved");
 }
 
@@ -477,6 +606,14 @@ bool WorldSure(uint8_t* client) {
         s_sure = sure;
     }
     return s_sure;
+}
+// A noon photo that ends early with the whole zone shot and some parts missing: made of what there is
+bool UseShots() {
+    if (g_nightShot || g_shots.empty() || g_working.load()) return false;
+    g_working = true, g_dayKept = 0;
+    std::thread(Build, std::move(g_shots), g_cells, g_cx, g_cz, g_half, g_hour, false).detach();
+    g_shots.clear();
+    return true;
 }
 void Tick(uint8_t* client) {
     if (!client || !UiDrawPassNow()) return;
@@ -534,10 +671,12 @@ void Tick(uint8_t* client) {
     }
     if (g_step != Step::Idle) {
         if (!mapOpen || !live_view::g_on) { // the map was closed: the game's own camera back at once, no photo
-            const bool again = g_asked && !g_nightShot; // (its noon photo is not taken yet: again when the map is next open here)
+            // (before the shot of the whole zone nothing is kept, and a photo asked for is taken when the map is next open here)
+            const bool some = UseShots();
+            const bool again = g_asked && !g_nightShot && !some;
             Restore();
             if (again) g_force = 1;
-            if (g_log) g_log("Base photo: the map was closed first; nothing taken%s", again ? " (still asked for)" : "");
+            if (g_log) g_log("Base photo: the map was closed first; %s%s", some ? "the shots so far are used" : "nothing taken", again ? " (still asked for)" : "");
             if (g_testClose.load()) vein_surface::grab::g_askW = 100000, vein_surface::grab::g_askH = 100000, vein_surface::grab::g_ask = 2; // dev: this very frame to hdgrab.bin
             return;
         }
@@ -547,51 +686,63 @@ void Tick(uint8_t* client) {
             const float fraction = vein_surface::grab::g_photoFraction.load();
             // Build uses the cropped image height and its original vertical
             // angle. Widen only the game camera to keep metres per pixel.
-            if (fraction > 0.f && fraction < 1.f && live_view::g_fovWant == g_fov) {
+            if (g_part < 0 && fraction > 0.f && fraction < 1.f && live_view::g_fovWant == g_fov) {
                 live_view::g_fovWant = 2.f * std::atan(std::tan(g_fov*0.5f)/fraction);
                 g_stepTick = now;
                 if (g_log) g_log("Base photo: fitting full zone into %.1f%% of frame height",fraction*100.f);
             }
         }
-        if (g_step == Step::Settling && now - g_stepTick >= kSettleMs) {
+        if (g_step == Step::Settling && now - g_stepTick >= (SettleMs())) {
             g_seqWas = vein_surface::grab::g_resultSeq.load(), g_failWas = vein_surface::grab::g_failSeq.load();
             vein_surface::grab::g_ask = 3;
             g_step = Step::Waiting, g_stepTick = now;
         } else if (g_step == Step::Waiting) {
             if (vein_surface::grab::g_resultSeq.load() != g_seqWas) {
-                std::vector<uint16_t> frame;
-                uint32_t w = 0, h = 0;
+                Shot shot;
                 {
                     std::lock_guard<std::mutex> lock(vein_surface::grab::g_resultLock);
-                    frame.swap(vein_surface::grab::g_result);
-                    w = vein_surface::grab::g_resultW, h = vein_surface::grab::g_resultH;
+                    shot.px.swap(vein_surface::grab::g_result);
+                    shot.w = vein_surface::grab::g_resultW, shot.h = vein_surface::grab::g_resultH;
                 }
+                shot.view = g_part < 0 ? g_eye : photo_frames::From(photo_frames::Aim{live_view::g_yaw, live_view::g_tilt, live_view::g_dist, g_playerX + live_view::g_panX, g_playerZ + live_view::g_panZ, live_view::g_roll});
+                shot.fov = g_shotFov;
+                const uint32_t lines = shot.h;
+                g_shots.push_back(std::move(shot));
+                if (NextPart(lines)) {
+                    g_step = Step::Settling, g_stepTick = now;
+                    return;
+                }
+                std::vector<Shot> shots = std::move(g_shots);
+                g_shots.clear();
                 if (g_nightShot) {
+                    g_nightTried[{static_cast<int>(g_cx), static_cast<int>(g_cz)}] = kNightTries; // (taken: not again before its worker has saved it)
                     Restore();
                     // after the noon photo's worker (its exposure and whether it was kept decide this one)
-                    std::thread([frame = std::move(frame), w, h, cx = g_cx, cz = g_cz, half = g_half, camX = g_camX, camZ = g_camZ, fov = g_fov]() mutable {
+                    std::thread([shots = std::move(shots), cells = g_cells, cx = g_cx, cz = g_cz, half = g_half]() mutable {
                         greeneye::Lease lease;
                         if (!lease) return;
                         for (int i = 0; i < 1200 && g_working.exchange(true); ++i) Sleep(50);
-                        Build(std::move(frame), w, h, cx, cz, half, camX, camZ, fov, 0.0f, true);
+                        Build(std::move(shots), cells, cx, cz, half, 0.0f, true);
                     }).detach();
                     return;
                 }
                 g_lastShot[{static_cast<int>(g_cx), static_cast<int>(g_cz)}] = now;
                 g_working = true;
                 g_dayKept = 0;
-                std::thread(Build, std::move(frame), w, h, g_cx, g_cz, g_half, g_camX, g_camZ, g_fov, g_hour, false).detach();
+                std::thread(Build, std::move(shots), g_cells, g_cx, g_cz, g_half, g_hour, false).detach();
                 if (g_night.load() && g_noon.load() && hdworld::g_dayNight.load() && hdworld::NightPackReady()) {
+                    LookAt(-1);
                     g_nightShot = true, g_step = Step::Settling, g_stepTick = now;
-                    g_nightTried.insert({static_cast<int>(g_cx), static_cast<int>(g_cz)});
+                    ++g_nightTried[{static_cast<int>(g_cx), static_cast<int>(g_cz)}];
                     if (g_log) g_log("Base photo: noon frame taken; the clock to midnight here for the night photo");
                 } else {
                     Restore();
                 }
             } else if (vein_surface::grab::g_failSeq.load() != g_failWas || now - g_stepTick >= kGrabWaitMs) {
+                const bool some = UseShots();
                 Restore();
                 g_lastShot[{static_cast<int>(g_cx), static_cast<int>(g_cz)}] = now;
-                if (g_log) g_log("Base photo: the frame did not come back; nothing taken");
+                if (g_log) g_log("Base photo: the frame did not come back; %s", some ? "the shots so far are used" : "nothing taken");
             }
         }
         return;
@@ -610,9 +761,13 @@ void Tick(uint8_t* client) {
             const float cx = (z.minX + z.maxX) * 0.5f, cz = (z.minZ + z.maxZ) * 0.5f, half = std::min(kMaxHalf, std::max(z.maxX - z.minX, z.maxZ - z.minZ) * 0.5f);
             const int light = LightOf(hour);
             int had = -1; // the light of the photo this zone has (-1: none)
+            bool coarser = false; // it was taken for pictures of less detail than the ones here now
             if (const auto set = hdworld::hdpatch::Current())
                 for (const auto& q : *set)
-                    if (std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) had = std::max(had, LightOf(q.hour));
+                    if (std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) {
+                        had = std::max(had, LightOf(q.hour));
+                        if (!hdworld::hdpatch::IsNight(q) && q.ppm < PatchPpm() * 0.7f) coarser = true;
+                    }
             const auto last = g_lastShot.find({static_cast<int>(cx), static_cast<int>(cz)});
             bool recent = last != g_lastShot.end() && now - last->second < kAgainMs;
             // Ten minutes from when the photo it has was taken, in an earlier run too: every start of the game and every
@@ -623,9 +778,9 @@ void Tick(uint8_t* client) {
                     for (const auto& q : *set)
                         if (!hdworld::hdpatch::IsNight(q) && std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f &&
                             static_cast<uint64_t>(std::time(nullptr)) < q.taken + kAgainMs / 1000)
-                            recent = true;
-            // Day and Night Map on and this base has no midnight photo yet: once a run, without waiting the ten minutes
-            if (recent && had == 2 && g_night.load() && hdworld::g_dayNight.load() && hdworld::NightPackReady() && !g_nightTried.count({static_cast<int>(cx), static_cast<int>(cz)})) {
+                            recent = !coarser;
+            // Day and Night Map on and this base has no midnight photo yet: a few times a run at most, without waiting the ten minutes
+            if (recent && had == 2 && g_night.load() && hdworld::g_dayNight.load() && hdworld::NightPackReady() && g_nightTried[{static_cast<int>(cx), static_cast<int>(cz)}] < kNightTries) {
                 bool dark = false;
                 if (const auto set = hdworld::hdpatch::Current())
                     for (const auto& q : *set)

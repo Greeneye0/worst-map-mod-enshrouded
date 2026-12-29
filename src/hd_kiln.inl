@@ -49,9 +49,10 @@ std::wstring WideHDPath(const std::string& path) {
 
 std::wstring PicturePath(const char* file, const wchar_t* wideName) {
     if (!g_kilnDir.empty()) {
-        // (the night pictures are a download of their own: they may sit in the game folder while the rest is Kiln's)
+        // (the night and the 8 px a metre pictures can be downloads of their own: they may sit in the game folder while the
+        // rest is Kiln's)
         const std::wstring there = g_kilnDir + L"\\" + wideName;
-        if (std::strcmp(file, "hdworld_night.pak") != 0 || GetFileAttributesW(there.c_str()) != INVALID_FILE_ATTRIBUTES) return there;
+        if (std::strncmp(file, "hdworld_", 8) != 0 || GetFileAttributesW(there.c_str()) != INVALID_FILE_ATTRIBUTES) return there;
     }
     return WideHDPath(AddonPath(file));
 }

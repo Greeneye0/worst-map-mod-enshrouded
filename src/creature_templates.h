@@ -99,6 +99,7 @@ constexpr CreatureModel kCreatureModels[] = {
     {0x5ee42cb13044459bull, 187}, // Enemy_Scavenger_Ranger01
     {0x673fad65c2f2cf97ull, 130}, // Enemy_Wildlife_Stinger
     {0x673fad65c2f2cf97ull, 136}, // Enemy_Wildlife_Stinger_Poison_Variant
+    {0x6af3809348fb4a50ull, 193}, // Enemy_Wildbeast_Raven_Scavenger_Hover
     {0x70c744e120c69186ull, 166}, // Enemy_Fogger_Soldier_Clothed02_mace
     {0x71ec9e7573a4206cull, 172}, // Enemy_Fogger_Heavy_unarmored
     {0x736bdfa98c913445ull, 166}, // Enemy_Fogger_Soldier_Clothed05
@@ -191,7 +192,6 @@ constexpr CreatureModel kCreatureModels[] = {
     {0xf5bec8a8b6af309eull, 122}, // Enemy_Animal_Wildlife_Mushroom_Small
     {0xf6213fbe9b1515cbull, 157}, // Enemy_Fogger_Depleted_Spear_start_cave
     {0xfa850d239aa78a17ull, 124}, // Enemy_Wildbeast_Raven_Neutral_Hover
-    {0xfa850d239aa78a17ull, 193}, // Enemy_Wildbeast_Raven_Scavenger_Hover
     {0xfb41145fb60f448bull, 142}, // Enemy_Fogger_Banshee_Hover_hook
     {0xfbac525dee599641ull, 175}, // Enemy_Vulture_Hover_Roaming_Fog
     {0xfc2f6ca09d57aeecull, 218}, // Enemy_Skeleton_Melee02_BonePile

@@ -2,10 +2,11 @@
     "id": "unlock-map-markers",
     "kilnSharedFunctions": "engine",
     "name": "The Worst Map Mod",
-    "version": "1.5.3",
+    "version": "1.5.4",
     "dll": "unlock-map-markers.dll",
     "side": "client",
     "api": 2,
     "description": "In game map markers and a minimap: every marker on the world map, a Map Key & Filters panel, Find on the map, fog modes and a HUD minimap.",
-    "author": "GreeneyeDS"
+    "author": "GreeneyeDS",
+    "updates": {"provider": "github", "repository": "Greeneye0/worst-map-mod-enshrouded", "asset": "The-Worst-Map-Mod-{version}.zip"}
 }

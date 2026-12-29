@@ -12,13 +12,12 @@
 // Off unless the dev op "live hdworld 1" turns it on; no files, no drawing.
 namespace hdworld {
 #include "shroud_islands.h"
+#include "night_levels.h"
+#include "hd_extra.h"
 constexpr int kTilePx = 256, kMaxLods = 12, kWorld = 10240;
-// ~144 MiB of pixels kept: two or three detail levels of a 4K screen (160 tiles each), so zooming back and forth finds them
+// hd_pool_policy::TilesKept: ~144 MiB of pixels kept: two or three detail levels of a 4K screen (160 tiles each), so zooming back and forth finds them
 // ready (220 held barely one level of the 4 px/m pack: the same spot went blurry on every zoom, the user, 2026-12-12)
-constexpr size_t kMaxTiles = 576;
-constexpr int kWorkers = 4; // tiles decoded and painted side by side (one alone took ~2 s to sharpen a screen)
-constexpr int kMaxOnScreen = 160; // average tiles, allowing up to 180 at partial edges (the GPU pool's 384 images are shared; 160 = a 4K screen at a
-                                   // picture pixel for a screen pixel, coarser past it)
+// (how many tiles a screen may take: hd_pool_policy::Fits; the GPU pool's images are shared)
 
 struct LodInfo {
     uint32_t n = 0, across = 0;
@@ -42,6 +41,10 @@ constexpr uint64_t kSharpenMs = 300; // a tile's fade in over the blurrier stand
 int g_lods = 0;
 LodInfo g_lod[kMaxLods];
 std::wstring g_pakPath;
+// The 8 px a metre pictures, a download of their own (hd_extra.h): then level 0 is that file's, the map's own levels follow
+std::wstring g_pakPathExtra;
+bool g_extra = false;
+inline const std::wstring& PakOf(int k) { return g_extra && k == 0 ? g_pakPathExtra : g_pakPath; }
 // zones
 std::vector<uint8_t> g_runs;                // {u16 count, u8 level} runs, no run crosses a row
 std::vector<uint32_t> g_rowAt;              // per row (z ascending): its first run's byte offset
@@ -74,12 +77,40 @@ std::unordered_map<uint64_t, std::shared_ptr<Tile>> g_tiles;
 std::vector<uint64_t> g_queue;
 std::set<uint64_t> g_queued, g_failed;
 int g_workers = 0; // running Worker threads (g_lock)
+#ifdef UMM_DEV_BRIDGE
+// Dev op "hdstat <tag>": what the pictures cost since it was last asked (microseconds; the draw per frame of an open map)
+struct Stat {
+    std::atomic<uint64_t> tiles{0}, read{0}, decode{0}, patch{0}, shroud{0}, rest{0}, draws{0}, draw{0}, drawMost{0}, views{0}, sharp{0}, sharpMost{0};
+};
+Stat g_stat;
+inline uint64_t StatNow() {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t), QueryPerformanceFrequency(&f);
+    return static_cast<uint64_t>(t.QuadPart) * 1000000ull / static_cast<uint64_t>(f.QuadPart);
+}
+inline void Most(std::atomic<uint64_t>& most, uint64_t v) {
+    if (v > most.load()) most = v;
+}
+#define HD_LAP(part) (now_ = StatNow(), g_stat.part += now_ - lap_, lap_ = now_)
+#else
+#define HD_LAP(part) ((void)0)
+#endif
 std::condition_variable g_jobs;
 void Worker();
-// More workers for a longer queue, up to kWorkers. Under g_lock.
+// Tiles are decoded and painted side by side (one alone took ~2 s to sharpen a screen): on how many threads, by the cores
+// this game may use (its affinity: a player's own limit counts)
+int WorkersWanted() {
+    DWORD_PTR mine = 0, all = 0;
+    const int cores = GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) && mine ? std::popcount(static_cast<uint64_t>(mine)) : static_cast<int>(std::thread::hardware_concurrency());
+    return hd_pool_policy::Workers(cores);
+}
+// More workers for a longer queue, up to that many. Under g_lock.
 void StartWorkers() {
     if (g_workers && !g_queue.empty()) g_jobs.notify_one();
-    while (g_workers < kWorkers && g_workers < static_cast<int>(g_queue.size())) {
+    static ULONGLONG s_asked = 0;
+    static int s_most = 2;
+    if (const ULONGLONG now = GetTickCount64(); !s_asked || now - s_asked > 2000) s_asked = now, s_most = WorkersWanted();
+    while (g_workers < s_most && g_workers < static_cast<int>(g_queue.size())) {
         ++g_workers;
         std::thread(Worker).detach();
     }
@@ -102,27 +133,61 @@ bool ReadAll(const std::wstring& path, std::vector<uint8_t>& d, size_t most) {
     return ok;
 }
 
-// Where an add-on file is: beside the mod's own data, else in the mod's folder in the game's greeneye\ folder, else in
-// <game>\greeneye\unlock-map-markers\ (where the add-on's zip unpacks). Kiln runs the mod from its Library folder, so
-// the pictures a player unzipped into the game folder weren't found there: the setting stayed grayed out (SwampyDan,
-// Nexus 515, 2026-12-11).
+// Where an add-on file is. The map mod looks in the add-on's own folder first, <game>\greeneye\hd-map\ (its home since 1.3.0):
+// versions up to 1.2.0 unpacked into greeneye\unlock-map-markers\, and pictures left there from back then hid the new ones
+// after an update (2026-12-29). Then beside the mod's own data, in the mod's folder in the game's greeneye\ folder, and in
+// <game>\greeneye\unlock-map-markers\. Kiln can run the mod from its Library folder, so the pictures a player unzipped into
+// the game folder weren't found there: the setting stayed grayed out (SwampyDan, Nexus 515, 2026-12-11).
 std::string AddonPath(const char* file) {
-    const std::string beside = greeneye::DataPath(file);
-    if (GetFileAttributesA(beside.c_str()) != INVALID_FILE_ATTRIBUTES) return beside;
-    const std::string saved = greeneye::SavePath(file);
-    if (GetFileAttributesA(saved.c_str()) != INVALID_FILE_ATTRIBUTES) return saved;
+    const auto there = [](const std::string& path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; };
     wchar_t game[MAX_PATH]{};
     greeneye::GameDir(game, MAX_PATH);
     char dir[MAX_PATH * 3] = "";
     WideCharToMultiByte(CP_ACP, 0, game, -1, dir, sizeof(dir), nullptr, nullptr);
-    const std::string unpacked = std::string(dir) + "greeneye\\unlock-map-markers\\" + file;
-    if (GetFileAttributesA(unpacked.c_str()) != INVALID_FILE_ATTRIBUTES) return unpacked;
-    // (the add-on as its own mod since its 1.2.0: greeneye\hd-map\, where its stand-alone DLL lives; the map mod draws from there)
     const std::string addon = std::string(dir) + "greeneye\\hd-map\\" + file;
-    return GetFileAttributesA(addon.c_str()) != INVALID_FILE_ATTRIBUTES ? addon : beside;
+    if (!kHdOnly && there(addon)) return addon; // (the add-on itself has its own files beside it, perhaps in Kiln's Library)
+    const std::string beside = greeneye::DataPath(file);
+    if (there(beside)) return beside;
+    const std::string saved = greeneye::SavePath(file);
+    if (there(saved)) return saved;
+    const std::string unpacked = std::string(dir) + "greeneye\\unlock-map-markers\\" + file;
+    if (there(unpacked)) return unpacked;
+    return there(addon) ? addon : beside;
 }
 
 #include "hd_kiln.inl"
+
+// hdworld_8px.pak, if it is there and whole: a finer level in front of the map's own. Its bytes, 0 for none.
+uint64_t LoadExtra(uint64_t& tiles) {
+    g_extra = false;
+    g_pakPathExtra = PicturePath("hdworld_8px.pak", L"hdworld_8px.pak");
+    HANDLE f = CreateFileW(g_pakPathExtra.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    uint32_t head[4]{};
+    DWORD got = 0;
+    LARGE_INTEGER size{};
+    LodInfo fine;
+    uint64_t pictures = 0;
+    hd_extra::Fit fit = hd_extra::Fit::NotOneLevel;
+    if (g_lods < kMaxLods && GetFileSizeEx(f, &size) && ReadFile(f, head, 16, &got, nullptr) && got == 16 && std::memcmp(head, "HDW2", 4) == 0)
+        fit = hd_extra::Head(g_lod[0].n, g_lod[0].across, head[1], head[2], head[3]);
+    if (fit == hd_extra::Fit::Yes) {
+        fine.n = head[2], fine.across = head[3];
+        fine.table.resize(static_cast<size_t>(fine.across) * fine.across * 2);
+        const DWORD bytes = static_cast<DWORD>(fine.table.size() * 4);
+        fit = ReadFile(f, fine.table.data(), bytes, &got, nullptr) && got == bytes ? hd_extra::Table(fine.table, static_cast<uint64_t>(size.QuadPart), pictures) : hd_extra::Fit::CutShort;
+    }
+    CloseHandle(f);
+    if (fit != hd_extra::Fit::Yes) {
+        if (g_log) g_log("HD world: 8 pixels a meter pictures %ls left out: %s", g_pakPathExtra.c_str(), hd_extra::Why(fit));
+        return 0;
+    }
+    for (int k = g_lods; k > 0; --k) g_lod[k] = std::move(g_lod[k - 1]);
+    g_lod[0] = std::move(fine);
+    ++g_lods, tiles += pictures, g_extra = true;
+    if (g_log) g_log("HD world: 8 pixels a meter pictures %ls, %llu pictures, %.1f MiB", g_pakPathExtra.c_str(), static_cast<unsigned long long>(pictures), size.QuadPart / 1048576.0);
+    return static_cast<uint64_t>(size.QuadPart);
+}
 
 bool Load() {
     if (g_tried) return g_ready && g_sourceActive;
@@ -205,24 +270,28 @@ bool Load() {
         return false;
     }
     // (the trailing constant: how the Shroud is painted from the data; a new one, new GPU pictures after a hot reload)
+    size.QuadPart += LoadExtra(tiles);
     g_dataKey = (static_cast<uint64_t>(size.QuadPart) * 0x9e3779b97f4a7c15ull) ^ (tiles << 17) ^ g_runs.size() ^ 0x5a0e0005ull;
     g_ready = true;
     if (g_log) g_log("HD world: source %ls",g_pakPath.c_str());
-    // the night pack, if it is there: the same detail levels and sizes, or it is left out
+    // the night pack, if it is there: the day pack's detail levels, all of them or without its finest ones; any other is left out
     g_nightReady = false;
     g_pakPathNight = PicturePath("hdworld_night.pak",L"hdworld_night.pak");
     if (HANDLE nf = CreateFileW(g_pakPathNight.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); nf != INVALID_HANDLE_VALUE) {
         uint32_t nh[2]{};
-        bool nok = ReadFile(nf, nh, 8, &got, nullptr) && got == 8 && std::memcmp(nh, "HDW2", 4) == 0 && static_cast<int>(nh[1]) == g_lods;
+        bool nok = ReadFile(nf, nh, 8, &got, nullptr) && got == 8 && std::memcmp(nh, "HDW2", 4) == 0 && nh[1] >= 1 && nh[1] <= static_cast<uint32_t>(g_lods);
         uint64_t nightTiles = 0;
-        for (int k = 0; k < g_lods && nok; ++k) {
-            uint32_t v[2]{};
-            nok = ReadFile(nf, v, 8, &got, nullptr) && got == 8 && v[0] == g_lod[k].n && v[1] == g_lod[k].across;
-            g_lodNight[k].n = v[0], g_lodNight[k].across = v[1];
-        }
+        const int levels = nok ? static_cast<int>(nh[1]) : 0;
+        night_levels::Level day[kMaxLods]{}, dark[kMaxLods]{};
+        for (int k = 0; k < g_lods; ++k) day[k] = {g_lod[k].n, g_lod[k].across};
+        nok = nok && ReadFile(nf, dark, levels * 8, &got, nullptr) && got == static_cast<DWORD>(levels * 8);
+        const int skip = nok ? night_levels::First(day, g_lods, dark, levels) : -1;
+        nok = nok && skip >= 0;
         for (int k = 0; k < g_lods && nok; ++k) {
             LodInfo& l = g_lodNight[k];
-            l.table.resize(g_lod[k].table.size());
+            l.n = g_lod[k].n, l.across = g_lod[k].across;
+            l.table.assign(g_lod[k].table.size(), 0);
+            if (k < skip) continue; // (finer than any night picture)
             const DWORD bytes = static_cast<DWORD>(l.table.size() * 4);
             nok = ReadFile(nf, l.table.data(), bytes, &got, nullptr) && got == bytes;
             for (size_t i = 1; i < l.table.size(); i += 2) nightTiles += l.table[i] != 0;
@@ -511,23 +580,6 @@ void ZoneRow(int z, int xa, int xb, uint8_t* out, uint8_t* raised, const shroud_
     cleared.Apply(z, xa, xb, out);
 }
 
-inline void CloudAt(float u, float v, float* rgb) { // the cloud texture, repeating, smoothed
-    u -= std::floor(u / 256.0f) * 256.0f, v -= std::floor(v / 256.0f) * 256.0f;
-    const int x0 = static_cast<int>(u) & 255, y0 = static_cast<int>(v) & 255, x1 = (x0 + 1) & 255, y1 = (y0 + 1) & 255;
-    const float fx = u - std::floor(u), fy = v - std::floor(v);
-    const float* t = g_cloudRgb.data();
-    for (int c = 0; c < 3; ++c)
-        rgb[c] = (t[(y0 * 256 + x0) * 3 + c] * (1 - fx) + t[(y0 * 256 + x1) * 3 + c] * fx) * (1 - fy) +
-                 (t[(y1 * 256 + x0) * 3 + c] * (1 - fx) + t[(y1 * 256 + x1) * 3 + c] * fx) * fy;
-}
-inline float LumAt(float u, float v) {
-    u -= std::floor(u / 256.0f) * 256.0f, v -= std::floor(v / 256.0f) * 256.0f;
-    const int x0 = static_cast<int>(u) & 255, y0 = static_cast<int>(v) & 255, x1 = (x0 + 1) & 255, y1 = (y0 + 1) & 255;
-    const float fx = u - std::floor(u), fy = v - std::floor(v);
-    const float* t = g_cloudLum.data();
-    return (t[y0 * 256 + x0] * (1 - fx) + t[y0 * 256 + x1] * fx) * (1 - fy) + (t[y1 * 256 + x0] * (1 - fx) + t[y1 * 256 + x1] * fx) * fy;
-}
-
 // The Shroud over a decoded tile (rgba: R,G,B,A bytes; rows north to south). The same maths as
 // evidence/hd-world-map/shroud_overlay.py overlay_cloud().
 void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, int strength, const shroud_cleared::Mask& cleared = {},
@@ -592,107 +644,10 @@ void PaintShroud(std::vector<uint32_t>& rgba, int k, int tx, int ty, int flame, 
             }
         }
     }
-    // A box's average with its edges anywhere, not only between cells: whole cells made every pixel of a metre alike, 4 x 4
-    // blocks around the islands at 4 px a metre (IsaacOscar, Nexus 515 bug 1197134, 2026-12-20). A pixel row's sums between
-    // the box's north and south edges first, then each pixel's between its west and east edges.
-    struct Edge { int at; float part; };
-    auto edgeAt = [](float cells, int n) {
-        const float c = std::clamp(cells, 0.0f, static_cast<float>(n));
-        const int at = std::min(static_cast<int>(c), n - 1);
-        return Edge{at, c - at};
-    };
-    auto rowSums = [&](const std::vector<uint32_t>& t, float half, float z, std::vector<float>& out) {
-        const Edge n = edgeAt((mz0 - z - half) / cs, H), s = edgeAt((mz0 - z + half) / cs, H);
-        const uint32_t *n0 = t.data() + static_cast<size_t>(n.at) * (W + 1), *n1 = n0 + W + 1;
-        const uint32_t *s0 = t.data() + static_cast<size_t>(s.at) * (W + 1), *s1 = s0 + W + 1;
-        for (int c = 0; c <= W; ++c)
-            out[c] = static_cast<float>(s0[c] - n0[c]) + static_cast<float>(s1[c] - s0[c]) * s.part - static_cast<float>(n1[c] - n0[c]) * n.part;
-    };
-    auto between = [](const std::vector<float>& sums, const Edge& w, const Edge& e) {
-        return sums[e.at] + (sums[e.at + 1] - sums[e.at]) * e.part - sums[w.at] - (sums[w.at + 1] - sums[w.at]) * w.part;
-    };
-    const float nearR = std::max(0.5f, mpp * 0.65f); // the islands' own, smaller box (wider, and small islands never came clear)
-    const float perBox = (cs / (2 * R)) * (cs / (2 * R)), perNear = (cs / (2 * nearR)) * (cs / (2 * nearR)) / 16.0f;
-    struct Column { float x; Edge west, east, nearWest, nearEast; };
-    Column columns[kTilePx];
-    for (int u = 0; u < kTilePx; ++u) {
-        const float x = west + (u + 0.5f) / ppm, at = x - mx0;
-        columns[u] = {x, edgeAt((at - R) / cs, W), edgeAt((at + R) / cs, W), edgeAt((at - nearR) / cs, W), edgeAt((at + nearR) / cs, W)};
-    }
-    std::vector<float> lineM(W + 1), lineD(W + 1), lineHigh(W + 1), lineGreen(W + 1);
-    // The cloud's detail finer than about two pixels is left out (its average instead): point samples gave each detail
-    // level its own billow pattern, which seemed to crawl while zooming (the user, 2026-12-12).
-    auto keep = [&](float texelMetres) { return std::clamp(texelMetres / mpp - 1.0f, 0.0f, 1.0f); }; // 1 from 2 px a texel, 0 at 1
-    const float wBase = keep(10.0f), wMid = keep(10.0f / 6.0f), wFine = keep(10.0f / 13.0f);
-    for (int v = 0; v < kTilePx; ++v) {
-        const float z = north - (v + 0.5f) / ppm;
-        rowSums(sumM, R, z, lineM);
-        if (lineM[W] <= 0) continue;
-        rowSums(sumD, R, z, lineD);
-        if (progress) rowSums(sumGreen, R, z, lineGreen);
-        if (!sumHigh.empty()) rowSums(sumHigh, nearR, z, lineHigh);
-        for (int u = 0; u < kTilePx; ++u) {
-            uint32_t& px = rgba[static_cast<size_t>(v) * kTilePx + u];
-            const uint32_t alpha = px >> 24;
-            if (!alpha) continue;
-            const Column& col = columns[u];
-            const float x = col.x;
-            float m = std::min(between(lineM, col.west, col.east) * perBox, 1.0f);
-            if (m <= 1e-4f) continue;
-            float dead = std::clamp(between(lineD, col.west, col.east) * perBox, 0.0f, m);
-            const float ms = m * m * (3 - 2 * m); // (smoothstep: soft at both ends of the fade; deadly keeps its share)
-            float green = progress ? std::clamp(between(lineGreen, col.west, col.east) * perBox, 0.0f, m) / m : 0.0f, red = progress ? dead / m : 0.0f; // of the Shroud here
-            dead *= ms / m, m = ms;
-            // Keep the broad outer cloud fade, but resolve islands with a much
-            // smaller footprint. Sample in world space across tile boundaries.
-            float rim = 0.f;
-            if (!sumHigh.empty()) {
-                const float high = std::clamp(between(lineHigh, col.nearWest, col.nearEast) * perNear, 0.0f, 1.0f);
-                if (rimOn) rim = 4.f * high * (1.f-high) * m * share;
-                const float cover = 1.f - high*high*(3.f-2.f*high);
-                dead *= cover;
-                m *= cover;
-            }
-            float r = static_cast<float>(px & 0xff), g = static_cast<float>((px >> 8) & 0xff), b = static_cast<float>((px >> 16) & 0xff);
-            // the ground greyed (cool), so nothing under the Shroud keeps a colour of its own
-            const float grey = (r + g + b) / 3.0f, kg = 0.92f * m * share;
-            r += (grey * 0.82f - r) * kg, g += (grey * 0.92f - g) * kg, b += (grey - b) * kg;
-            // the cloud: the game's texture twice, 10 m a texel, with finer billows from the same texture
-            const float cu = x * 0.1f, cv = z * 0.1f;
-            float c1[3], c2[3];
-            CloudAt(cu, cv, c1), CloudAt(cu + 25.6f, cv + 38.4f, c2);
-            for (int c = 0; c < 3; ++c) c1[c] = g_cloudMean[c] + (c1[c] - g_cloudMean[c]) * wBase, c2[c] = g_cloudMean[c] + (c2[c] - g_cloudMean[c]) * wBase;
-            const float puff = std::clamp((wMid > 0 ? 0.6f * wMid * LumAt(cu * 6.0f + 31.0f, cv * 6.0f + 18.6f) : 0.0f) +
-                                              (wFine > 0 ? 0.4f * wFine * LumAt(cu * 13.0f + 97.0f, cv * 13.0f + 58.2f) : 0.0f),
-                                          -2.0f, 2.0f);
-            const float lift = 0.75f * (1.0f + 0.22f * puff);
-            const float cr = (c1[0] + c2[0]) * lift, cg = (c1[1] + c2[1]) * lift, cb = (c1[2] + c2[2]) * lift;
-            // deadly: the same cloud, its hue turned to a dusky rose
-            const float d = m > 0 ? dead / m : 0.0f;
-            float sr = std::min(255.0f, cr + (cb + 10.0f - cr) * d) * lr, sg = std::min(255.0f, cg + (cr * 0.85f - cg) * d) * lg,
-                  sb = std::min(255.0f, cb + ((cg + cr) * 0.42f + 6.0f - cb) * d) * lb;
-            float a = std::clamp(0.56f * m * (0.86f + 0.14f * puff), 0.0f, 0.9f) * share;
-            if (progress) { // the cloud's light in the two colours; Shroud that is no root's stays grey
-                const float light = (cr + cg + cb) / 3.0f, plain = std::max(0.0f, 1.0f - green - red), glow = (0.55f + light / 220.0f) * (night ? 0.75f : 1.0f);
-                float s[3] = {cr * lr, cg * lg, cb * lb};
-                for (int c = 0; c < 3; ++c)
-                    s[c] = std::min(255.0f, s[c] * plain + (shroud_progress::kClearedRgb[c] * green + shroud_progress::kStandingRgb[c] * red) * glow);
-                sr = s[0], sg = s[1], sb = s[2];
-                // the ground under it takes the same tint first: the red ground some Shroud glows on turned green to grey
-                if (const float tinted = green + red; tinted > 0.0f) {
-                    const float gray = 0.3f * r + 0.59f * g + 0.11f * b, strip = 0.8f * std::min(1.0f, m) * share;
-                    auto tint = [&](int c) { return gray * (shroud_progress::kClearedRgb[c] * green + shroud_progress::kStandingRgb[c] * red) / 170.0f; };
-                    r += (tint(0) - r * tinted) * strip, g += (tint(1) - g * tinted) * strip, b += (tint(2) - b * tinted) * strip;
-                }
-                a = a * (1.0f - 0.2f * (green + red)); // (a strong colour: the ground stays readable)
-            }
-            r += (sr - r) * a, g += (sg - g) * a, b += (sb - b) * a;
-            const float edge = 0.48f * rim;
-            r += (255.f*lr-r)*edge, g += (225.f*lg-g)*edge, b += (157.f*lb-b)*edge;
-            px = (alpha << 24) | (static_cast<uint32_t>(std::clamp(b, 0.0f, 255.0f)) << 16) | (static_cast<uint32_t>(std::clamp(g, 0.0f, 255.0f)) << 8) |
-                 static_cast<uint32_t>(std::clamp(r, 0.0f, 255.0f));
-        }
-    }
+    // (the colours: shroud_cloud.h)
+    const shroud_cloud::Look look{west, north, ppm, share, rimOn, night, {lr, lg, lb}, shroud_progress::kClearedRgb, shroud_progress::kStandingRgb};
+    const shroud_cloud::Sums sums{W, H, cs, mx0, mz0, sumM.data(), sumD.data(), progress ? sumGreen.data() : nullptr, sumHigh.empty() ? nullptr : sumHigh.data()};
+    shroud_cloud::Paint(rgba.data(), look, sums, {g_cloudRgb.data(), g_cloudLum.data(), g_cloudMean});
 }
 
 // A picture from memory (JPEG or PNG) to 256 x 256 R,G,B,A
@@ -723,6 +678,15 @@ bool Decode(IWICImagingFactory* factory, const std::vector<uint8_t>& blob, std::
 
 #include "hd_patch.inl"
 
+// How many levels up the nearest picture for a tile is in a pack (0: its own), or -1.
+int NearestAbove(const LodInfo* lods, int k, int tx, int ty) {
+    return night_levels::Above(k, tx, ty, g_lods, 3, [lods](int lod, int x, int y) {
+        const LodInfo& l = lods[lod];
+        const uint32_t bytes = l.table[(static_cast<size_t>(y) * l.across + x) * 2 + 1];
+        return bytes < (8u << 20) ? bytes : 0u;
+    });
+}
+
 void Worker() {
     greeneye::Lease lease; // a hot reload waits for the tile in hand
     const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -730,7 +694,7 @@ void Worker() {
     HANDLE f = INVALID_HANDLE_VALUE;
     if (lease && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
         f = CreateFileW(g_pakPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
-    HANDLE fNight = INVALID_HANDLE_VALUE; // opened with the first night tile
+    HANDLE fNight = INVALID_HANDLE_VALUE, fExtra = INVALID_HANDLE_VALUE; // opened with the first night and 8 px a metre tile
     std::vector<uint8_t> blob;
     for (;;) {
         uint64_t job = 0;
@@ -759,47 +723,32 @@ void Worker() {
         if (fNight == INVALID_HANDLE_VALUE) fromNight = false;
         auto t = std::make_shared<Tile>();
         bool ok = false;
-        // The night pack has no pictures at the finest level (they would put the download past what Kiln's Add Mod takes,
-        // 512 MiB a zip): such a tile is its quarter of the night picture one level up, enlarged.
-        if (night && g_nightReady && !fromNight && k + 1 < g_lods) {
-            const LodInfo& up = g_lodNight[k + 1];
-            const size_t upSlot = (static_cast<size_t>(ty >> 1) * up.across + (tx >> 1)) * 2;
-            const uint32_t size = upSlot + 1 < up.table.size() ? up.table[upSlot + 1] : 0;
-            if (size > 0 && size < (8u << 20) && fNight == INVALID_HANDLE_VALUE)
-                fNight = CreateFileW(g_pakPathNight.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
-            if (size > 0 && size < (8u << 20) && fNight != INVALID_HANDLE_VALUE) {
-                blob.resize(size);
-                OVERLAPPED at{};
-                at.Offset = up.table[upSlot];
-                DWORD got = 0;
-                std::vector<uint32_t> big;
-                if (ReadFile(fNight, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, big)) {
-                    // (tile rows run north first, ty counts from the south)
-                    const int half = kTilePx / 2, c0 = (tx & 1) * half, r0 = (1 - (ty & 1)) * half;
-                    t->rgba.resize(static_cast<size_t>(kTilePx) * kTilePx);
-                    for (int y = 0; y < kTilePx; ++y) {
-                        const float fy = std::clamp((y + 0.5f) * 0.5f - 0.5f, 0.0f, half - 1.0f);
-                        const int y0 = static_cast<int>(fy), y1 = std::min(y0 + 1, half - 1);
-                        const int wy = static_cast<int>((fy - y0) * 256.0f);
-                        for (int x = 0; x < kTilePx; ++x) {
-                            const float fx = std::clamp((x + 0.5f) * 0.5f - 0.5f, 0.0f, half - 1.0f);
-                            const int x0 = static_cast<int>(fx), x1 = std::min(x0 + 1, half - 1);
-                            const int wx = static_cast<int>((fx - x0) * 256.0f);
-                            const uint32_t p00 = big[(r0 + y0) * kTilePx + c0 + x0], p01 = big[(r0 + y0) * kTilePx + c0 + x1],
-                                           p10 = big[(r0 + y1) * kTilePx + c0 + x0], p11 = big[(r0 + y1) * kTilePx + c0 + x1];
-                            uint32_t px = 0;
-                            for (int sh = 0; sh < 32; sh += 8) {
-                                const int top = static_cast<int>((p00 >> sh) & 0xff) * (256 - wx) + static_cast<int>((p01 >> sh) & 0xff) * wx;
-                                const int bottom = static_cast<int>((p10 >> sh) & 0xff) * (256 - wx) + static_cast<int>((p11 >> sh) & 0xff) * wx;
-                                px |= static_cast<uint32_t>((top * (256 - wy) + bottom * wy) >> 16) << sh;
-                            }
-                            t->rgba[static_cast<size_t>(y) * kTilePx + x] = px;
-                        }
-                    }
-                    ok = true;
-                }
-            }
-        }
+#ifdef UMM_DEV_BRIDGE
+        uint64_t lap_ = StatNow(), now_ = 0;
+        ++g_stat.tiles;
+#endif
+        // A tile without a picture of its own is its part of the nearest one above it, enlarged. The night pack has none at the
+        // finest level (they would put the download past what Kiln's Add Mod takes, 512 MiB a zip) nor at a day pack's 8 px
+        // a metre; the 8 px day pictures have none over the flat sea at the world's rim, where they would only weigh.
+        // (lost: its own picture could not be read)
+        const auto enlarged = [&](const LodInfo* lods, HANDLE& file, const std::wstring& path, bool lost = false) {
+            const int up = lost ? NearestAbove(lods, k + 1, tx >> 1, ty >> 1) + 1 : NearestAbove(lods, k, tx, ty);
+            if (up <= 0) return false;
+            if (file == INVALID_HANDLE_VALUE) file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return false;
+            const LodInfo& l = lods[k + up];
+            const size_t upSlot = (static_cast<size_t>(ty >> up) * l.across + (tx >> up)) * 2;
+            const uint32_t size = l.table[upSlot + 1];
+            blob.resize(size);
+            OVERLAPPED at{};
+            at.Offset = l.table[upSlot];
+            DWORD got = 0;
+            std::vector<uint32_t> big;
+            if (!ReadFile(file, blob.data(), size, &got, &at) || got != size || !Decode(factory, blob, big)) return false;
+            night_levels::Enlarge(big, kTilePx, tx, ty, up, t->rgba);
+            return true;
+        };
+        if (night && g_nightReady && !fromNight) ok = enlarged(g_lodNight, fNight, g_pakPathNight);
         for (int attempt = fromNight ? 0 : 1; attempt < 2 && !ok; ++attempt) {
             const LodInfo& l = attempt == 0 ? g_lodNight[k] : g_lod[k];
             const uint32_t offset = l.table[slot], size = l.table[slot + 1];
@@ -809,16 +758,27 @@ void Worker() {
                 OVERLAPPED at{};
                 at.Offset = offset;
                 DWORD got = 0;
-                ok = ReadFile(attempt == 0 ? fNight : f, blob.data(), size, &got, &at) && got == size && Decode(factory, blob, t->rgba);
+                const bool extra = attempt == 1 && g_extra && k == 0;
+                if (extra && fExtra == INVALID_HANDLE_VALUE)
+                    fExtra = CreateFileW(g_pakPathExtra.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+                ok = ReadFile(attempt == 0 ? fNight : extra ? fExtra : f, blob.data(), size, &got, &at) && got == size;
+                HD_LAP(read);
+                ok = ok && Decode(factory, blob, t->rgba);
+                if (!ok && extra) ok = enlarged(g_lod, f, g_pakPath, true); // (that file is gone: the map's own picture)
             }
+            else if (attempt == 1) ok = enlarged(g_lod, f, g_pakPath);
             if (ok && night && attempt == 1)
                 for (uint32_t& px : t->rgba) px = NightPixel(px);
         }
+        HD_LAP(decode);
         const ClearedMask cleared = ClearedNow();
+        const std::shared_ptr<const hdpatch::Set> photos = hdpatch::Current();
         const auto progress = strength & kProgress ? shroud_progress::Now() : nullptr;
         if (ok) {
-            hdpatch::Paint(t->rgba, k, tx, ty, night); // (newer photos of the player's bases; taken at noon, darkened at night)
+            hdpatch::Paint(t->rgba, photos.get(), k, tx, ty, night); // (newer photos of the player's bases; taken at noon, darkened at night)
+            HD_LAP(patch);
             PaintShroud(t->rgba, k, tx, ty, flame, strength, *cleared, progress.get());
+            HD_LAP(shroud);
             // (the UI blends images as premultiplied colour: the partly covered tiles at the photos' edge)
             uint64_t h = 0xcbf29ce484222325ull ^ job ^ g_dataKey;
             for (uint32_t& px : t->rgba) {
@@ -829,9 +789,10 @@ void Worker() {
                 h = (h ^ px) * 0x100000001b3ull;
             }
             t->imageKey = h | 1;
+            HD_LAP(rest);
         }
         std::lock_guard<std::mutex> lock(g_lock);
-        if (cleared != ClearedNow() || (progress && progress != shroud_progress::Now())) { // (other areas are cleared by now: once more)
+        if (cleared != ClearedNow() || photos != hdpatch::Current() || (progress && progress != shroud_progress::Now())) { // (other areas are cleared, or a base has a newer photo by now: once more)
             g_queue.push_back(job);
             continue;
         }
@@ -841,7 +802,7 @@ void Worker() {
             continue;
         }
         t->lastUse = GetTickCount64();
-        if (g_tiles.size() >= kMaxTiles && !g_tiles.count(job)) {
+        if (g_tiles.size() >= hd_pool_policy::TilesKept(hdpool::Slots()) && !g_tiles.count(job)) {
             auto oldest = g_tiles.begin();
             for (auto it = g_tiles.begin(); it != g_tiles.end(); ++it)
                 if (it->second->lastUse < oldest->second->lastUse) oldest = it;
@@ -852,13 +813,14 @@ void Worker() {
     }
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
     if (fNight != INVALID_HANDLE_VALUE) CloseHandle(fNight);
+    if (fExtra != INVALID_HANDLE_VALUE) CloseHandle(fExtra);
     if (factory) factory->Release();
     if (SUCCEEDED(init)) CoUninitialize();
 }
 
-bool Has(int k, int tx, int ty) {
+bool Has(int k, int tx, int ty) { // (its own picture, or its part of a coarser one)
     const LodInfo& l = g_lod[k];
-    return tx >= 0 && ty >= 0 && tx < static_cast<int>(l.across) && ty < static_cast<int>(l.across) && l.table[(static_cast<size_t>(ty) * l.across + tx) * 2 + 1] != 0;
+    return tx >= 0 && ty >= 0 && tx < static_cast<int>(l.across) && ty < static_cast<int>(l.across) && NearestAbove(g_lod, k, tx, ty) >= 0;
 }
 
 // The tile when it is ready; else it is asked for (ask = false: only looked up)
@@ -887,7 +849,7 @@ int g_steadyFlame = -1, g_steadyStrength = -1;
 // 4K screen shows twice the pixels a zoom level says. The detail is picked for real pixels (IsaacOscar's 4K report,
 // 2026-12-12: at every zoom level a 4K screen got half the detail the pictures have, stretched). Read from the game's
 // window at most twice a second (a window search at most every 5 s, never per frame: Find's FPS lesson).
-std::atomic<float> g_screenPerUi{1.0f};
+std::atomic<float> g_screenPerUi{1.0f}, g_scaleForce{0.0f}; // (g_scaleForce: dev op "hdscale 2", the detail of a 4K screen on a smaller one)
 void NoteUiRoot(float rootW) {
     static ULONGLONG s_next = 0;
     const ULONGLONG now = GetTickCount64();
@@ -916,11 +878,14 @@ void NoteUiRoot(float rootW) {
     }
     RECT rc{};
     if (!s_game || !GetClientRect(s_game, &rc) || rc.right < 320) return;
-    const float scale = std::clamp(static_cast<float>(rc.right) / rootW, 0.5f, 4.0f);
+    const float forced = g_scaleForce.load(), scale = forced > 0.0f ? forced : std::clamp(static_cast<float>(rc.right) / rootW, 0.5f, 4.0f);
     if (std::fabs(scale - g_screenPerUi.load()) > 0.01f) {
         g_screenPerUi = scale;
         if (g_log) g_log("HD world: %.2f screen pixels a UI unit (window %ld px wide)", scale, rc.right);
     }
+    // (known before anything is asked of the GPU pool: how many images it is made with)
+    if (g_on.load() && Load() && g_lods > 1)
+        hdpool::g_wantSlots = hd_pool_policy::SlotsFor(static_cast<float>(g_lod[0].n) / kWorld, static_cast<float>(g_lod[1].n) / kWorld, scale);
 }
 
 // A tile's picture on the GPU, with the one it replaces: the old one alone until the new one is uploaded, then the old
@@ -1011,8 +976,7 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
         const int across = static_cast<int>(g_lod[k].across);
         const int cols = hd_pool_policy::Coverage(right-left, tm*zoom, across);
         const int rows = hd_pool_policy::Coverage(bottom-top, tm*zoom, across);
-        if (cols*rows <= kMaxOnScreen || (cols*rows <= 180 &&
-            (1+(right-left)/(tm*zoom))*(1+(bottom-top)/(tm*zoom)) <= kMaxOnScreen)) break;
+        if (hd_pool_policy::Fits(cols, rows, 1+(right-left)/(tm*zoom), 1+(bottom-top)/(tm*zoom), hdpool::Slots())) break;
         tm = range(++k, tx0, tx1, ty0, ty1);
     }
     const int flame = FlameLevel(), strength = ShroudStrength() | (g_islandBorders.load() ? 0 : kNoRim) | (NightNow() ? kNight : 0) | (shroud_progress::Shown() ? kProgress : 0);
@@ -1020,6 +984,10 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
     g_flameSeen = flame;
     const uint64_t colour = MakePackedColor(0xffffffffu, 1.0f, 1.0f);
     const bool haveSteady = g_steadyFlame >= 0 && (g_steadyFlame != flame || g_steadyStrength != strength);
+#ifdef UMM_DEV_BRIDGE
+    bool sharpAll = true;
+    const uint64_t drawFrom = StatNow();
+#endif
     bool allNew = true; // every tile on screen drawn from this Flame level and strength
     // The base: the two coarsest levels (5 pictures of the whole world) are kept decoded and on the GPU all the time, so a
     // tile that is not ready yet (being decoded, or its upload still in flight) always has a picture under it and the
@@ -1051,6 +1019,9 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
                 if (!Has(k + up, ax, ay)) break;
                 std::shared_ptr<Tile> t = TileFor(k + up, ax, ay, flame, strength, up == 0 || up == 2 || k + up >= g_lods - 2);
                 if (t) id = TileImage(widgetRaw, t, under, fade);
+#ifdef UMM_DEV_BRIDGE
+                if (up == 0 && !id) sharpAll = false;
+#endif
                 if (up == 0 && id && !under) {
                     const uint64_t now = GetTickCount64();
                     if (!t->firstShown) t->firstShown = now;
@@ -1096,7 +1067,35 @@ void DrawView(void* widgetRaw, float left, float top, float right, float bottom,
                 g_drawImageSubUv(widgetRaw, rect, id, PackXY(fu0, fv0), PackXY(fu1, fv1), colour);
         }
     if (allNew) g_steadyFlame = flame, g_steadyStrength = strength;
+#ifdef UMM_DEV_BRIDGE
+    static uint64_t s_blurry = 0; // since when a picture is missing on screen
+    const uint64_t drawn = StatNow();
+    ++g_stat.draws, g_stat.draw += drawn - drawFrom, Most(g_stat.drawMost, drawn - drawFrom);
+    if (!sharpAll && !s_blurry) s_blurry = drawFrom;
+    if (sharpAll && s_blurry) ++g_stat.views, g_stat.sharp += drawn - s_blurry, Most(g_stat.sharpMost, drawn - s_blurry), s_blurry = 0;
+#endif
 }
+#ifdef UMM_DEV_BRIDGE
+void LogStat(const char* tag) {
+    size_t kept = 0, patches = 0, bytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        kept = g_tiles.size();
+    }
+    if (const auto set = hdpatch::Current())
+        for (const auto& p : *set) ++patches, bytes += p.px->size() * 4;
+    const double tiles = std::max<double>(1.0, static_cast<double>(g_stat.tiles.load())), draws = std::max<double>(1.0, static_cast<double>(g_stat.draws.load())), views = std::max<double>(1.0, static_cast<double>(g_stat.views.load()));
+    if (g_log)
+        g_log("Dev: hdstat %s: %.0f tiles, ms each: read %.3f decode %.3f patch %.3f shroud %.3f rest %.3f; %.0f views sharp after %.0f ms, worst %.0f; draw %.3f ms a frame, worst %.2f; %zu tiles kept, pool %zu, %zu photos %.1f MB", tag, tiles, g_stat.read / tiles / 1000,
+              g_stat.decode / tiles / 1000, g_stat.patch / tiles / 1000, g_stat.shroud / tiles / 1000, g_stat.rest / tiles / 1000, views, g_stat.sharp / views / 1000, g_stat.sharpMost / 1000.0, g_stat.draw / draws / 1000, g_stat.drawMost / 1000.0, kept, hdpool::Slots(), patches, bytes / 1048576.0);
+    const double frames = std::max<double>(1.0, static_cast<double>(hdpool::g_upFrames.load()));
+    if (g_log)
+        g_log("Dev: hdstat %s: %.1f uploads a frame in %.0f frames, %.2f ms each, worst %.2f; upload buffer up to %.1f of %.1f MB full; %d threads", tag, hdpool::g_upCount / frames, frames,
+              hdpool::g_upUs / frames / 1000, hdpool::g_upMost / 1000.0, hdpool::g_upUsed / 1048576.0, hdpool::g_upSize / 1048576.0, WorkersWanted());
+    hdpool::g_upUs = hdpool::g_upMost = hdpool::g_upFrames = hdpool::g_upCount = hdpool::g_upUsed = 0;
+    for (auto* v : {&g_stat.tiles, &g_stat.read, &g_stat.decode, &g_stat.patch, &g_stat.shroud, &g_stat.rest, &g_stat.draws, &g_stat.draw, &g_stat.drawMost, &g_stat.views, &g_stat.sharp, &g_stat.sharpMost}) *v = 0;
+}
+#endif
 
 // The map view's zoom and canvas origin, as one set
 struct ViewNow {

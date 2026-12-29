@@ -24,6 +24,7 @@
 #include <deque>
 #include <utility>
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <set>
 #include <thread>
@@ -53,6 +54,7 @@
 #include "hd_pool_policy.h"
 #include "shroud_cleared.h"
 #include "shroud_progress.h"
+#include "shroud_cloud.h"
 // The stand-alone HD Map add-on (build-hd.bat, UMM_HD_ONLY): this same source with the map mod switched off for good
 // (g_modOff, the game's own World Map, no minimap, no keys, no Settings), and only the HD photo on the game's map and
 // the base photos at work. Its settings are in greeneye\hd-map\hd_map.ini and in Kiln.
@@ -77,6 +79,7 @@ constexpr bool kHdOnly = false;
 #include "tracking.h"
 #include "find_copies.h"
 #include "chest_cursor.h"
+#include "loot_chest.h"
 #include "chest_halls.h"
 #include "chest_loot_ids.h"
 #include "ore_deposits.h"
@@ -9771,6 +9774,18 @@ void NoteModHoverIcon(float sx, float sy) {
 void NoteModHoverPosition(double x, double y, double z) {
     g_modHoverIcon.hasHeight = y > 0.0, g_modHoverIcon.px = x, g_modHoverIcon.py = y, g_modHoverIcon.pz = z;
 }
+// A deposit's pin: loot in a chest gives the chest's own spot, to land beside it (Embervale Teleport took the pants in a
+// chest on planks for a pin on open ground and was cancelled each time; FrostdevFelup, 2026-12-28); a Return Beacon too
+void NoteModHoverDeposit(size_t d) {
+    if (const size_t c = LootChest(d); c < kTotalChestCount) {
+        const ChestPosition p = ChestAt(c);
+        NoteModHoverPosition(p.x, p.y, p.z);
+        g_modHoverIcon.keepOff = true;
+        return;
+    }
+    NoteModHoverPosition(kOreDeposits[d].x, kOreDeposits[d].topY, kOreDeposits[d].z);
+    if (kOreDeposits[d].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // land beside it
+}
 bool ModIconKeepOff() { return g_modHoverIcon.keepOff; }
 // The mod's own icon's name (MapHoveredIconName)
 const char* ModIconName() {
@@ -10096,10 +10111,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
             g_hoveredDepositSpot = s_hover.spot;
             if (s_hover.name) {
                 NoteModHoverIcon(s_hover.x, s_hover.y);
-                if (s_hover.spot < kOreDepositCount) {
-                    NoteModHoverPosition(kOreDeposits[s_hover.spot].x, kOreDeposits[s_hover.spot].topY, kOreDeposits[s_hover.spot].z);
-                    if (kOreDeposits[s_hover.spot].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
-                }
+                if (s_hover.spot < kOreDepositCount) NoteModHoverDeposit(s_hover.spot);
                 if (s_hover.hasWorld) g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = s_hover.wx, g_modHoverIcon.wz = s_hover.wz;
                 QueueDepositTitle(s_hover.x + s_hover.half + 10.0f, s_hover.y, s_hover.name, s_hover.spot);
             }
@@ -10528,10 +10540,7 @@ void DrawOreDepositsOnMap(void* widgetRaw, const float* rootRect, uint8_t* clien
         NoteModHoverIcon(hoveredSx, hoveredSy);
         if (hoveredCapsule && g_hoveredDepositRow == OreHash(kCapsulesFirst))
             NoteModHoverPosition(hoveredCapsule->x,hoveredCapsule->y,hoveredCapsule->z);
-        if (depositNamed && hovered < kOreDepositCount) {
-            NoteModHoverPosition(kOreDeposits[hovered].x, kOreDeposits[hovered].topY, kOreDeposits[hovered].z);
-            if (kOreDeposits[hovered].ore == kBeaconsFirst) g_modHoverIcon.keepOff = true; // a Return Beacon: land beside it
-        }
+        if (depositNamed && hovered < kOreDepositCount) NoteModHoverDeposit(hovered);
         if (g_iconSpreadHover.on && g_iconSpreadHover.sx == hoveredSx && g_iconSpreadHover.sy == hoveredSy)
             g_modHoverIcon.hasWorld = true, g_modHoverIcon.wx = g_iconSpreadHover.wx, g_modHoverIcon.wz = g_iconSpreadHover.wz;
         QueueDepositTitle(hoveredSx + half + 10.0f, hoveredSy, hoveredName, depositNamed ? hovered : kOreDepositCount);
@@ -21140,19 +21149,24 @@ bool g_clientNearSet = false;
 // a parameter block made from keen::VolumetricFog3Resource; every frame it reads the block's "camera fade out" pair
 // (block + 0xc8, + 0xcc; the game's 0.002655, 0.05) into the ray march: density factor = saturate(distance * A + B) ^
 // power. 0, 0 = no cloud anywhere; sky, water and light stay. A data write, no hook; put back when the view goes.
-// The block is found once by its dangerous material (extinction 0.35, colour 8bc4e2ff, density 1.0 at block + 0x40) in
-// the game's writable memory, on a thread of its own. NOT the Fog render feature (FogFeature above: crashed), and not
+// The block is found once by its dangerous material (colour 8bc4e2ff at block + 0x44; not its extinction and density, which
+// Kiln's fog registry lets other mods change) in the game's writable memory, on a thread of its own. A copy of the resource
+// it was made from can lie in the heap below it while a world loads: same bytes, but a fade pair of 5, 0.025 (that one was
+// taken on 2026-12-26 and the fog stayed). The system's own pair is tiny. NOT the Fog render feature (FogFeature above: crashed), and not
 // the materials (uploaded once: zeroing them changes nothing).)
 std::atomic<float*> g_fogFade{nullptr};
 std::atomic<int> g_fogScan{0}; // 0 not run, 1 running, 2 found, 3 not found
 bool g_shroudOff = false, g_fogFadeTaken = false;
 float g_fogFadeKept[2] = {0.0026552691f, 0.05f};
 bool FogBlockAt(const uint8_t* at) { // at = the dangerous material
-    static const uint8_t kMaterial[12] = {0x33, 0x33, 0xb3, 0x3e, 0x8b, 0xc4, 0xe2, 0xff, 0x00, 0x00, 0x80, 0x3f};
+    static const uint8_t kColour[4] = {0x8b, 0xc4, 0xe2, 0xff};
     __try {
-        if (std::memcmp(at, kMaterial, sizeof(kMaterial)) != 0) return false;
-        float power;
-        std::memcpy(&power, at - 0x40 + 0xd0, 4);
+        if (std::memcmp(at + 4, kColour, sizeof(kColour)) != 0) return false;
+        float extinction, density, power, fade[2];
+        std::memcpy(&extinction, at, 4), std::memcpy(&density, at + 8, 4);
+        std::memcpy(&power, at - 0x40 + 0xd0, 4), std::memcpy(fade, at - 0x40 + 0xc8, 8);
+        if (!(extinction >= 0.0f && extinction < 50.0f && density >= 0.0f && density < 50.0f)) return false;
+        if (!(fade[0] >= 0.0f && fade[0] < 0.1f && fade[1] >= 0.0f && fade[1] <= 1.0f)) return false; // (the resource's copy)
         return power > 0.05f && power < 8.0f && at[-0x40 + 0x54] == 0xcd && at[-0x40 + 0x64] == 0xff; // (deadly, cloud colours)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -21161,29 +21175,103 @@ bool FogBlockAt(const uint8_t* at) { // at = the dangerous material
 const uint8_t* FogScanRegion(const uint8_t* base, size_t size) {
     __try {
         for (size_t i = 0x40; i + 0x120 <= size; i += 4)
-            if (base[i] == 0x33 && base[i + 4] == 0x8b && base[i + 5] == 0xc4 && FogBlockAt(base + i)) return base + i;
+            if (base[i + 4] == 0x8b && base[i + 5] == 0xc4 && base[i + 6] == 0xe2 && FogBlockAt(base + i)) return base + i;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return nullptr;
 }
-void FogScan() {
+// The place's dust and weather: keen::AmbientPostProcessingFloats, blended by the client as you move and as the weather turns
+// (dusty at + 0xa8, overcast at + 0xac: how much of the atmosphere's dusty and overcast tables goes over the clear one). Dust is
+// 0.3 in parts of the desert and by the sea south of it, a pale veil over everything seen from far up; gone with 0 written each
+// frame, and back within ~5 s of letting go (2026-12-28). A heap object without a fixed address, known by its three pointers to
+// its own + 0x50, + 0x58 and + 0x60 (the only such place in 6.6 GB).
+std::atomic<uint8_t*> g_ambient{nullptr};
+std::atomic<bool> g_ambientLost{false}; // (the one found went, with its world: look for the next)
+float g_dustKept[2] = {};
+bool g_dustTaken = false;
+bool AmbientAt(const uint8_t* at) { // at = the object
+    __try {
+        const uint8_t* own[3];
+        std::memcpy(own, at + 0x68, sizeof(own));
+        if (own[0] != at + 0x50 || own[1] != at + 0x58 || own[2] != at + 0x60) return false;
+        float v[12];
+        std::memcpy(v, at + 0x80, sizeof(v));
+        return v[0] >= 0.0f && v[0] < 5.0f && v[1] >= 0.0f && v[1] < 5.0f && v[2] > 0.0f && v[2] < 10000.0f && v[3] > -5000.0f && v[3] < 10000.0f && v[10] >= 0.0f &&
+               v[10] <= 1.0f && v[11] >= 0.0f && v[11] <= 1.0f;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+uint8_t* AmbientScanRegion(uint8_t* base, size_t size) {
+    __try {
+        for (size_t i = 0x68; i + 0x80 <= size; i += 8)
+            if (*reinterpret_cast<uint8_t* const*>(base + i) == base + i - 0x18 && AmbientAt(base + i - 0x68)) return base + i - 0x68;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return nullptr;
+}
+void DustWrite(bool off) {
+    uint8_t* at = g_ambient.load();
+    if (!at) return;
+    if (!AmbientAt(at)) { // (nothing left to put back)
+        g_ambient.store(nullptr), g_ambientLost.store(true), g_dustTaken = false;
+        return;
+    }
+    __try {
+        float* dust = reinterpret_cast<float*>(at + 0xa8);
+        if (off) {
+            if (!g_dustTaken) g_dustKept[0] = dust[0], g_dustKept[1] = dust[1], g_dustTaken = true;
+            dust[0] = dust[1] = 0.0f; // (each frame: the game goes on blending toward the place's own)
+        } else if (g_dustTaken) {
+            dust[0] = g_dustKept[0], dust[1] = g_dustKept[1], g_dustTaken = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+void FogScan(bool ambientOnly) {
+    greeneye::Lease lease;
+    if (!lease) return;
     const DWORD t0 = GetTickCount();
+    bool fog = ambientOnly, ambient = false;
     MEMORY_BASIC_INFORMATION m{};
     size_t looked = 0;
     for (uint8_t* a = reinterpret_cast<uint8_t*>(0x10000); VirtualQuery(a, &m, sizeof(m)) == sizeof(m); a = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {
         if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE || m.Type != MEM_PRIVATE) continue;
         looked += m.RegionSize;
-        if (const uint8_t* hit = FogScanRegion(static_cast<const uint8_t*>(m.BaseAddress), m.RegionSize)) {
-            g_fogFade.store(reinterpret_cast<float*>(const_cast<uint8_t*>(hit) - 0x40 + 0xc8));
-            g_fogScan.store(2);
-            if (g_log) g_log("Live view: Shroud fog block at %p (%zu MB looked through, %lu ms)", hit - 0x40, looked >> 20, GetTickCount() - t0);
-            return;
-        }
+        if (!ambient)
+            if (uint8_t* hit = AmbientScanRegion(static_cast<uint8_t*>(m.BaseAddress), m.RegionSize)) {
+                g_ambient.store(hit), ambient = true;
+                if (g_log) g_log("Live view: the place's dust and weather at %p (%zu MB looked through, %lu ms)", hit, looked >> 20, GetTickCount() - t0);
+            }
+        if (!fog)
+            if (const uint8_t* hit = FogScanRegion(static_cast<const uint8_t*>(m.BaseAddress), m.RegionSize)) {
+                g_fogFade.store(reinterpret_cast<float*>(const_cast<uint8_t*>(hit) - 0x40 + 0xc8)), fog = true;
+                if (g_log) g_log("Live view: Shroud fog block at %p (%zu MB looked through, %lu ms)", hit - 0x40, looked >> 20, GetTickCount() - t0);
+            }
+        if (fog && ambient) break;
     }
-    g_fogScan.store(3);
-    if (g_log) g_log("Live view: Shroud fog block not found (%zu MB looked through, %lu ms)", looked >> 20, GetTickCount() - t0);
+    if (!ambient && g_log) g_log("Live view: the place's dust and weather not found (%zu MB looked through, %lu ms)", looked >> 20, GetTickCount() - t0);
+    if (ambientOnly) return;
+    g_fogScan.store(fog ? 2 : 3);
+    if (!fog && g_log) g_log("Live view: Shroud fog block not found (%zu MB looked through, %lu ms)", looked >> 20, GetTickCount() - t0);
 }
-void FogScanStart() { std::thread(FogScan).detach(); }
+void FogScanStart(bool ambientOnly = false) { std::thread(FogScan, ambientOnly).detach(); }
+// The same block's height fog, a blue haze over low ground (keen::AmbientPostProcessingHeightFog blends its colour and
+// density to each place's own for ~7 s after a move): it has a distance fade of its own at block + 0xb0, + 0xb4 (the game's
+// 0.0072, 0.1: full from 125 m on). 0, 0 = no haze; the game never writes the pair (2026-12-28).
+float g_hazeKept[2] = {0.0072f, 0.1f};
+bool g_hazeTaken = false;
+void HazeWrite(float* fade, bool off) { // (inside FogFadeWrite's guard)
+    float* haze = fade - (0xc8 - 0xb0) / 4;
+    const bool gameOwn = haze[0] > 0.0f && haze[0] < 1.0f && haze[1] >= 0.0f && haze[1] <= 1.0f, none = haze[0] == 0.0f && haze[1] == 0.0f;
+    const float base = haze[-1]; // the height it lies at
+    if (!(base > -1000.0f && base < 5000.0f)) return;
+    if (off) {
+        if (gameOwn) g_hazeKept[0] = haze[0], g_hazeKept[1] = haze[1], haze[0] = haze[1] = 0.0f, g_hazeTaken = true;
+    } else if (none) { // (also one left off by a build since reloaded)
+        haze[0] = g_hazeKept[0], haze[1] = g_hazeKept[1], g_hazeTaken = false;
+    }
+}
 bool FogFadeWrite(float* fade, bool off) {
     __try {
         if (!FogBlockAt(reinterpret_cast<uint8_t*>(fade) - 0xc8 + 0x40)) return false;
@@ -21195,6 +21283,7 @@ bool FogFadeWrite(float* fade, bool off) {
             fade[0] = g_fogFadeKept[0], fade[1] = g_fogFadeKept[1];
             g_fogFadeTaken = false;
         }
+        HazeWrite(fade, off);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -21208,7 +21297,9 @@ void ShroudFog(bool viewOn) {
         if (off && g_fogScan.compare_exchange_strong(none, 1)) FogScanStart();
         return;
     }
-    if (!off && !g_fogFadeTaken) return;
+    if (off || g_dustTaken) DustWrite(off);
+    if (off && g_ambientLost.exchange(false)) FogScanStart(true);
+    if (!off && !g_fogFadeTaken && !g_hazeTaken) return;
     if (!FogFadeWrite(fade, off)) g_fogFade.store(nullptr), g_fogScan.store(0), g_fogFadeTaken = false; // (the block went: look again)
 }
 float g_fovWant = 0.0f, g_fovKept = 0.0f;
@@ -21515,6 +21606,7 @@ int g_panLog = 0; // (dev: the next few shifted outputs logged)
 // written (it crashed the game, see above).
 float g_yaw = 0.0f, g_tilt = 1.553f; // radians; straight down (89 degrees) and north up as the view opens: a map
 bool g_ownPose = true;
+float g_roll = 0.0f;                 // the picture turned round its middle (base photos in parts: north stays up in each)
 bool g_northUp = true;               // the heading is north (not the game camera's) before the view's own turn
 float g_planTurnSign = 1.0f;         // (dev: which way the drawn floor turns for the view's turn)
 bool g_plan = false;                 // (off: "I wanted the real looking game, but lit up, not whatever this is", the user, 2026-11-27)                  // in a dungeon, straight down and unturned: the mod's drawn floor over the dark inside
@@ -21542,8 +21634,16 @@ void PoseOutput(void* out) {
     const float rx0 = g_northUp ? 1.0f : right[0] / rl, rz0 = g_northUp ? 0.0f : right[2] / rl, hx0 = -rz0, hz0 = rx0;
     const float rx = rx0 * cy - rz0 * sy, rz = rx0 * sy + rz0 * cy, hx = hx0 * cy - hz0 * sy, hz = hx0 * sy + hz0 * cy;
     const float ct = std::cos(g_tilt), st = std::sin(g_tilt);
-    const float f[3] = {hx * ct, -st, hz * ct}, r[3] = {rx, 0.0f, rz};
-    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]}; // look x right
+    const float f[3] = {hx * ct, -st, hz * ct};
+    float r[3] = {rx, 0.0f, rz};
+    float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]}; // look x right
+    if (g_roll != 0.0f) {
+        const float cr = std::cos(g_roll), sr = std::sin(g_roll);
+        for (int i = 0; i < 3; ++i) {
+            const float a = r[i], b = u[i];
+            r[i] = a * cr + b * sr, u[i] = b * cr - a * sr;
+        }
+    }
     // the place: as far from the spot the game's camera looks at, along the new line
     for (int i = 0; i < 3; ++i) pos[i] += static_cast<int64_t>(static_cast<double>((look[i] - f[i]) * g_dist) * 4294967296.0);
     // the rotation whose columns are right, up, look
@@ -26840,6 +26940,9 @@ bool CaptureOp(const char* value) {
     else if (std::strncmp(value, "preset set ", 11) == 0) { // dev: one setting as the card would set it, "preset set MapTips:0"
         if (const char* colon = std::strchr(value + 11, ':')) PresetMoreSet({{std::string(value + 11, colon), std::atoi(colon + 1)}}), SaveMinimapConfig();
     }
+    else if (std::strncmp(value, "basephoto noonsettle ", 21) == 0) base_photo::g_noonSettle = std::atoi(value + 21); // dev: ms before the noon photo
+    else if (std::strncmp(value, "basephoto settle ", 17) == 0) base_photo::g_nightSettle = std::atoi(value + 17); // dev: ms before the midnight photo
+    else if (std::strncmp(value, "basephoto parts ", 16) == 0) base_photo::g_partsOn = std::atoi(value + 16); // dev: 0 = one shot of the whole base only
     else if (std::strncmp(value, "basephoto night ", 16) == 0) base_photo::g_night = std::atoi(value + 16); // dev: the midnight photo after the noon one
     else if (std::strncmp(value, "basephoto noon ", 15) == 0) base_photo::g_noon = std::atoi(value + 15); // dev: noon on this client for the shot
     else if (std::strncmp(value, "basephoto sweep ", 16) == 0) base_photo::g_sweep = std::atoi(value + 16); // dev: photos of removed bases taken off
@@ -26866,6 +26969,9 @@ bool CaptureOp(const char* value) {
     else if (std::strncmp(value, "keyscroll ", 10) == 0) g_mapKeyScroll = static_cast<float>(std::atof(value + 10)); // dev: the Map Key list's scroll
     else if (std::strncmp(value, "hdworld ", 8) == 0) hdworld::g_on = std::atoi(value + 8); // dev: the HD world map on the World Map
     else if (std::strncmp(value, "hdsub ", 6) == 0) hdworld::g_subLayer = std::atoi(value + 6); // dev: its sub-layer in the map layer
+    else if (std::strncmp(value, "hdstat", 6) == 0) hdworld::LogStat(value[6] ? value + 7 : ""); // dev: what the HD pictures cost since the last time
+    else if (std::strncmp(value, "hdup ", 5) == 0) hdpool::g_devUploads = static_cast<uint32_t>(std::atoi(value + 5)); // dev: HD pictures handed to the graphics card a frame (0: as released)
+    else if (std::strncmp(value, "hdscale ", 8) == 0) hdworld::g_scaleForce = static_cast<float>(std::atof(value + 8)); // dev: pretend this many screen pixels a UI unit (2 = 4K; 0: the real screen)
     else if (std::strncmp(value, "hdflame ", 8) == 0) hdworld::g_flameForce = std::atoi(value + 8); // dev: pretend Flame level (-1: the real one)
     else if (std::strncmp(value, "shroud ", 7) == 0) { // the Shroud's fog cloud while the view is on: 0 off, 1 as the game has it
         live_view::g_shroudOff = value[7] == '0';

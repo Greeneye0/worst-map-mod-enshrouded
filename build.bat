@@ -131,11 +131,35 @@ cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_hd_pool.cpp /Fo:build\test_hd
 if errorlevel 1 exit /b 1
 bin\test_hd_pool.exe
 if errorlevel 1 exit /b 1
-
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_photo_frames.cpp /Fo:build\test_photo_frames.obj /Fe:bin\test_photo_frames.exe
+if errorlevel 1 exit /b 1
+bin\test_photo_frames.exe
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_night_levels.cpp /Fo:build\test_night_levels.obj /Fe:bin\test_night_levels.exe
+if errorlevel 1 exit /b 1
+bin\test_night_levels.exe
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_night_cast.cpp /Fo:build\test_night_cast.obj /Fe:bin\test_night_cast.exe
+if errorlevel 1 exit /b 1
+bin\test_night_cast.exe
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_shroud_cloud.cpp /Fo:build\test_shroud_cloud.obj /Fe:bin\test_shroud_cloud.exe
+if errorlevel 1 exit /b 1
+bin\test_shroud_cloud.exe
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_hd_extra.cpp /Fo:build\test_hd_extra.obj /Fe:bin\test_hd_extra.exe
+if errorlevel 1 exit /b 1
+bin\test_hd_extra.exe
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_loot_chest.cpp /Fo:build\test_loot_chest.obj /Fe:bin\test_loot_chest.exe
+if errorlevel 1 exit /b 1
+bin\test_loot_chest.exe
+if errorlevel 1 exit /b 1
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_beacon_quest.cpp /Fo:build\test_beacon_quest.obj /Fe:bin\test_beacon_quest.exe
 if errorlevel 1 exit /b 1
 bin\test_beacon_quest.exe
 if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_photo_zones.cpp /Fo:build\test_photo_zones.obj /Fe:bin\test_photo_zones.exe
 if errorlevel 1 exit /b 1
 bin\test_photo_zones.exe
