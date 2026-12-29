@@ -24975,6 +24975,7 @@ void DrawHudMinimapOverlay() {
     if (!kHdOnly) {
         UMM_PERF(PerfGlowDraw);
         minimap_players::localId = *reinterpret_cast<uint32_t*>(client + M.uiPlayerId);
+        minimap_players::PublishPreferences(); // (Town Portal's Auto colours follow them)
         if (UiDrawPassNow()) ping_aim::Poll(client,appFocused && !g_minimapMouseLocked);
         map_pings::Refresh(client);
         chest_glow::DrawMarkers(client); // GG's chests on screen, through walls
@@ -28126,6 +28127,7 @@ void PrepareMapKeyPanelForReload() {
     ReleaseTownPortalSource();
     halls::ReleaseHhpBlock();
     minimap_players::ReleasePortalColours();
+    minimap_players::ReleasePreferences();
     if (g_findDialogOpen) {
         CloseNativeFindDialog();
     }

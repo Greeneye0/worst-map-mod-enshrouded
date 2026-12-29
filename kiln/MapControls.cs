@@ -33,7 +33,7 @@ public sealed class MapSettings
 {
     [Comment("Pause or resume the map. Kiln stays loaded while paused. In Keys, map defaults in parentheses apply unless overridden. Unbound in the controller column keeps the map defaults.")]
     [PreviewImage("previews/map-mod.png")] public bool MapEnabled { get; set; } = true;
-    [Comment("Choose a preferred color for your map arrows and pings. If it is taken, another color is assigned until yours is available. Auto uses your assigned color, including Town Portal preferences.")]
+    [Comment("Choose a preferred color for your map arrows and pings, and for your town portals when their color is Auto. If it is taken, another color is assigned until yours is available. Auto uses your assigned color, including Town Portal preferences.")]
     public PlayerTint PreferredPlayerColor { get; set; } = PlayerTint.Red;
     [Comment("Scale other players’ names on the map and minimap. Set to 0% to hide names and keep their arrows.")]
     [Range(0,150,10,Unit="%")] public int PlayerNameSize { get; set; } = 100;

@@ -101,6 +101,32 @@ inline uint32_t AssignedColor(uint32_t id) {
     return Color(SlotFor(id));
 }
 
+// Every player's preference known here, for Town Portal: an Auto portal colour follows it, settled the same way as
+// below (TownPortal src/portal_colors.h). "Local\\GreeneyeMapColor-<process id>" = {u32 'GMC1', u8 preferred per
+// player id 0..64, 0: none}. Without it a default-red player had a red arrow and blue portals (2026-12-28).
+inline uint8_t* g_mapColorView = nullptr;
+inline HANDLE g_mapColorMap = nullptr; // kept open: the name goes with the last handle, whatever views there are
+inline void PublishPreferences() {
+    if (!g_mapColorView) {
+        wchar_t name[64];
+        swprintf_s(name, L"Local\\GreeneyeMapColor-%lu", GetCurrentProcessId());
+        if (!g_mapColorMap) g_mapColorMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 128, name);
+        if (g_mapColorMap) g_mapColorView = static_cast<uint8_t*>(MapViewOfFile(g_mapColorMap, FILE_MAP_WRITE, 0, 0, 128));
+        if (!g_mapColorView) return;
+        std::memcpy(g_mapColorView, "GMC1", 4);
+    }
+    std::memcpy(g_mapColorView + 4, preferred, sizeof(preferred));
+}
+inline void ReleasePreferences() {
+    if (g_mapColorView) {
+        std::memset(g_mapColorView + 4, 0, sizeof(preferred));
+        UnmapViewOfFile(g_mapColorView);
+        g_mapColorView = nullptr;
+    }
+    if (g_mapColorMap) CloseHandle(g_mapColorMap);
+    g_mapColorMap = nullptr;
+}
+
 // Resolve from the roster in id order, independent of packet arrival order.
 // Keep automatic/legacy assignments first, then grant preferences before filling conflicts.
 inline void ResolveColors(uint64_t present) {

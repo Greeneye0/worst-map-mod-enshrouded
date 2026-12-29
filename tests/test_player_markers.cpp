@@ -14,6 +14,20 @@ int main() {
     for (const auto& v:quad) assert(v.color==0x8050c83cu);
     localId=4;
     assert(playerColor==3);
+    // Red is a preference like any other, the default too: a player alone in wanting it has it on every screen
+    localId=1; playerColor=4; preferred[2]=3;
+    ResolveColors(1|2);
+    assert(ColorFor(1)==kJoinPalette[3] && ColorFor(2)==kJoinPalette[2]);
+    PublishPreferences(); // Town Portal reads them in this process
+    assert(!std::memcmp(g_mapColorView,"GMC1\0\x04\x03\0",8));
+    ReleasePreferences();
+    assert(!g_mapColorView && !g_mapColorMap);
+    playerColor=3;        // both want red: the first in has it
+    ResolveColors(1|2);
+    assert(ColorFor(1)==kJoinPalette[2] && ColorFor(2)==kJoinPalette[1]);
+    localId=0;
+    ResolveColors(0);
+    localId=4;
     preferred[1]=3;
     ResolveColors(1);
     assert(ColorFor(1)==kJoinPalette[2] && ColorFor(4)!=ColorFor(1));
