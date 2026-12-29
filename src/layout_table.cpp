@@ -197,6 +197,8 @@ constexpr char kPinAdd[] = "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 5
 constexpr char kPinRemove[] = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 8B FA 48 8B D9 8B C2 83 E7 3F 48 C1 E8 06";
 constexpr char kWeatherAt[] = "48 8B C4 48 89 58 18 48 89 48 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 20 01 00 00 0F 29 70 B8 4D 8B E8 "
                               "44 8B 42 0C";
+// "mov edx,[layer+drawn]; lea r8,[place]; mov rcx,[weather system+renderer]; call": a layer's new place on its way to the renderer
+constexpr char kWeatherMove[] = "8B 57 ?? 4C 8D 44 24 20 49 8B 8F ?? ?? ?? ?? E8";
 // Two independent uses of the primary ECS world's terrain resource.
 constexpr char kWorldTerrainA[] = "48 8B 95 ?? ?? ?? ?? 4C 8D 44 24 30 48 8D 8C 24 90 00 00 00 E8 ?? ?? ?? ??";
 constexpr char kWorldTerrainB[] = "49 8B 97 ?? ?? ?? ?? 4C 8D 44 24 50 48 8D 8D 30 00 02 00 E8 ?? ?? ?? ??";
@@ -572,6 +574,55 @@ void ResolveFields(layout::Table& t)
     M.textureHeap = t.Function("heap.config", "heap", kTextureHeap);
 }
 
+// Where the jump at fn + at leads (opcode bytes, then rel32), or null outside the exe.
+uint8_t* JumpTarget(layout::Table& t, uint8_t* fn, size_t at, size_t opcode)
+{
+    if (!fn) return nullptr;
+    int32_t rel = 0;
+    t.Src().read(fn + at + opcode, &rel, 4);
+    uint8_t* const to = fn + at + opcode + 4 + rel;
+    return to >= t.Src().base && to < t.Src().base + t.Src().size ? to : nullptr;
+}
+
+// The weather clock's offsets (weather_clock.h), read from the three game functions that use them: the weather at a place
+// (WeatherAt), where a layer is at a time (WeatherAt calls it), and a layer's new place handed to the renderer. All of
+// them had the same bytes in the five game builds of 2026-11-04 to 2026-12-15, but for renderer -> scene (0x98, then 0xa0).
+void ResolveWeatherClock(layout::Table& t)
+{
+    const char* const f = "weatherOn";
+    auto& w = M.wx;
+    uint8_t* const at = M.weatherAt;
+    w.handleCount = t.At("weather.handleCount", f, at, 0xe3, "49 39 B4 24 ?? ?? ?? ??", 4);
+    w.handles = t.At("weather.handles", f, at, 0xf1, "49 8B 84 24 ?? ?? ?? ??", 4);
+    w.shift = t.At("weather.shift", f, at, 0x114, "49 8B 4C 24 ?? 41 0F B7 D0", 4, 1);
+    w.mask = t.At("weather.mask", f, at, 0x11f, "49 23 54 24 ?? 48 D3 E8", 4, 1);
+    w.pageCount = t.At("weather.pageCount", f, at, 0x127, "49 3B 44 24 ??", 4, 1);
+    w.pages = t.At("weather.pages", f, at, 0x133, "4D 8B 4C 24 ?? 48 C1 E0 06", 4, 1);
+    t.At("weather.layerSlots", f, at, 0x148, "48 8D 0C 92 41 C1 E8 10 48 C1 E1 ?? 4A 03 4C 08 08", 11, 1, 4, 4); // x5, x16: 0x50 apart
+
+    uint8_t* const placeAt = at ? t.CallTarget(at + 0x2f1) : nullptr;
+    w.startTime = t.At("weather.layer.startTime", f, placeAt, 0x9, "48 8B 42 ?? 49 B9 FF FF FF FF FF FF FF 7F", 3, 1);
+    w.speed = t.At("weather.layer.speed", f, placeAt, 0x7a, "F3 44 0F 10 4A ??", 5, 1);
+    w.startX = t.At("weather.layer.startX", f, placeAt, 0x80, "0F 10 7A ??", 3, 1);
+    w.startZ = t.At("weather.layer.startZ", f, placeAt, 0x96, "F2 0F 10 42 ??", 4, 1);
+
+    w.drawn = t.Code1("weather.layer.drawn", f, kWeatherMove, 2, 1);
+    w.renderer = t.Code1("weather.renderer", f, kWeatherMove, 11, 4, 8, 0x4000);
+    uint8_t* const move = t.Src().find ? t.Src().find(kWeatherMove) : nullptr;
+    uint8_t* const toScene = move ? t.CallTarget(move + 15) : nullptr; // "mov rcx,[renderer+scene]; jmp"
+    w.scene = t.At("weather.scene", f, toScene, 0, "48 8B 89 ?? ?? ?? ?? E9", 3, 4, 8, 0x4000);
+    uint8_t* const toLayers = JumpTarget(t, toScene, 7, 1);            // "mov rcx,[scene+layers]; test; jne"
+    w.drawnLayers = t.At("weather.drawn.layers", f, toLayers, 0, "48 8B 89 ?? ?? ?? ?? 48 85 C9 0F 85", 3, 4, 8, 0x10000);
+    uint8_t* const set = JumpTarget(t, toLayers, 10, 2);
+    w.drawnShift = t.At("weather.drawn.shift", f, set, 0x7, "48 8B 49 ?? 44 0F B7 CA", 3, 1);
+    w.drawnMask = t.At("weather.drawn.mask", f, set, 0x15, "49 8B 8B ?? ?? ?? ?? 49 23 C9", 3);
+    w.drawnPageCount = t.At("weather.drawn.pageCount", f, set, 0x1f, "4D 3B 53 ??", 3, 1);
+    w.drawnPages = t.At("weather.drawn.pages", f, set, 0x25, "49 8B 43 ?? 49 C1 E2 06", 3, 1);
+    w.drawnStride = t.At("weather.drawn.stride", f, set, 0x39, "48 6B C9 ?? C1 EA 10", 3, 1);
+    w.drawnData = t.At("weather.drawn.data", f, set, 0x50, "49 8D 41 ?? 4D 85 C9", 3, 1);
+    w.drawnPlace = t.At("weather.drawn.place", f, set, 0x60, "41 0F 10 00 0F 11 41 ??", 7, 1);
+}
+
 void ResolveBundle(layout::Table& t)
 {
     const char* B = "keen::FbUiBundle";
@@ -684,6 +735,7 @@ void ResolveParts(layout::Table& t)
     M.shaderMaker = t.Function("fn.ShaderMakerC", "shader", kShaderMaker);
     M.shaderMakerA = Site(t, kShaderMakerA); // dev: the brick shader (not part of a feature)
     M.weatherAt = t.Function("fn.WeatherAt", "weatherOn", kWeatherAt);
+    ResolveWeatherClock(t);
     M.worldTerrain = t.Code("world.terrain", "liveRay", kWorldTerrainA, 3, kWorldTerrainB, 3, 0x100000, 0x2000000);
     if (auto* player=t.Function("fn.AimPlayerSystem","objectRay",kAimPlayerPattern)) {
         uint8_t* site=nullptr;

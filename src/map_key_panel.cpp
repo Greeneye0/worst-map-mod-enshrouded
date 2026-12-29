@@ -17640,105 +17640,103 @@ void DrawMapPlayers(void* widget, const float* rootRect, uint8_t* client, uint8_
     DrawDottedPlayerArrow(widget, sx, sy, faceDirX, faceDirZ, ownColor);
 }
 
-// Queries Enshrouded's WeatherSystem (client + 0x46a5f8; 0x466fe8 before the 2026-12-01 patch, GameClient +0x46a7e8) and WeatherVolumeManager for active
-// weather volumes overlapping (playerX, playerZ).
-// Returns: 0 = Clear, 1 = Rain, 2 = Storm, 3 = Snow, 4 = Fog
-// The weather at the player, asked of the game itself: FUN_140a9d530(out[4], weatherSystem, position, time)
-// is what its gameplay uses (wet status, fires going out). It walks the WeatherSystem's instances, samples each
-// one's rain mask, fades it in and out, and turns rain to snow by altitude, giving clear / rain / snow /
-// blizzard shares. Decoded 2026-10-24 (game build of Oct 21).
-//
-// It needs the weather clock, which the game keeps in an ECS time resource the mod cannot reach. Every moving
-// instance gives it back exactly: the renderer holds where the instance is now, and it moves in a straight
-// line from its start position since its start time, so now = start + distance / speed.
-//   WeatherSystem (client + 0x46a5f8): +0x28 page records (0x40: +8 slots, +0x10 slot count), +0x30 page count,
-//     +0x50 page shift, +0x60 slot mask, +0x88 instance handles (u32: index low 16, generation high 16), +0x90
-//     handle count, +0x148 the renderer. A 0x50-byte slot: generation (u32 & 0x7fffffff), then the instance:
-//     +8 / +0x18 start x / z (32.32), +0x28 speed (m/s), +0x30 start time (ns), +0x40 render handle.
-//   Render instances (*(*(renderer + 0x98) + 0x9d0)): +0x50 page records, +0x58 page count, +0x78 shift,
-//     +0x88 mask, 0x68-byte slots; the data at +4 holds the current x / z floats at +0x34 / +0x38.
-namespace {
-using WeatherAtFn = float* (*)(float* out, void* weatherSystem, const int64_t* position, int64_t timeNs);
+// The weather at the player, asked of the game itself: WeatherAt(out[4], weatherSystem, position, time) is what its
+// gameplay uses (wet status, fires going out). It walks the layers of weather, samples each one's rain mask, fades it in
+// and out, and turns rain to snow by altitude, giving clear / rain / snow / blizzard shares. The time is the weather's own
+// clock (weather_clock.h).
+// Returns 0 clear, 1 rain, 2 storm, 3 snow, or -1 when the game can't be asked: the bar then shows the time of day
+// (it used to say "Clear", also in the rain, from the 2026-12-01 update on; reported by ewabs).
+using WeatherAtFn = float* (*)(float* out, const void* weatherSystem, const int64_t* position, int64_t timeNs);
+struct WeatherRead {
+    weather_clock::Result clock = weather_clock::Result::NoClock;
+    int64_t nowNs = 0;
+    float mix[4]{}; // clear, rain, snow, blizzard
+    int word = -1;
+};
 
-uint8_t* PagedSlot(uint8_t* pages, uint64_t pageCount, uint8_t shift, uint64_t mask, size_t stride, uint32_t h) {
-    if (!pages || h == 0 || shift > 31) return nullptr;
-    const uint32_t idx = h & 0xFFFFu;
-    const uint64_t page = idx >> shift;
-    if (page >= pageCount) return nullptr;
-    uint8_t* rec = pages + page * 0x40;
-    uint8_t* slots = *reinterpret_cast<uint8_t**>(rec + 8);
-    const uint64_t slot = idx & mask;
-    if (!slots || slot >= *reinterpret_cast<uint64_t*>(rec + 0x10)) return nullptr;
-    uint8_t* s = slots + slot * stride;
-    return (*reinterpret_cast<uint32_t*>(s) & 0x7fffffffu) == (h >> 16) ? s : nullptr;
-}
-
-bool WeatherClockNs(uint8_t* weatherSys, int64_t& outNs) {
-    uint8_t* renderer = *reinterpret_cast<uint8_t**>(weatherSys + 0x148);
-    uint8_t* r98 = renderer ? *reinterpret_cast<uint8_t**>(renderer + 0x98) : nullptr;
-    uint8_t* mgr = r98 ? *reinterpret_cast<uint8_t**>(r98 + 0x9d0) : nullptr;
-    const uint32_t* handles = *reinterpret_cast<const uint32_t**>(weatherSys + 0x88);
-    const uint64_t count = *reinterpret_cast<uint64_t*>(weatherSys + 0x90);
-    if (!mgr || !handles || count == 0 || count > 256) return false;
-    float bestSpeed = 0.5f; // the fastest instance gives the finest clock
-    bool found = false;
-    for (uint64_t i = 0; i < count; ++i) {
-        uint8_t* s = PagedSlot(*reinterpret_cast<uint8_t**>(weatherSys + 0x28), *reinterpret_cast<uint64_t*>(weatherSys + 0x30),
-                               weatherSys[0x50], *reinterpret_cast<uint64_t*>(weatherSys + 0x60), 0x50, handles[i]);
-        if (!s) continue;
-        uint8_t* inst = s + 8;
-        const float speed = *reinterpret_cast<float*>(inst + 0x28);
-        if (!(speed > bestSpeed)) continue;
-        uint8_t* r = PagedSlot(*reinterpret_cast<uint8_t**>(mgr + 0x50), *reinterpret_cast<uint64_t*>(mgr + 0x58),
-                               mgr[0x78], *reinterpret_cast<uint64_t*>(mgr + 0x88), 0x68,
-                               *reinterpret_cast<uint32_t*>(inst + 0x40));
-        if (!r) continue;
-        const double x0 = static_cast<double>(*reinterpret_cast<int64_t*>(inst + 8)) * 2.3283064365386963e-10;
-        const double z0 = static_cast<double>(*reinterpret_cast<int64_t*>(inst + 0x18)) * 2.3283064365386963e-10;
-        const double x = *reinterpret_cast<float*>(r + 4 + 0x34), z = *reinterpret_cast<float*>(r + 4 + 0x38);
-        const double moved = std::sqrt((x - x0) * (x - x0) + (z - z0) * (z - z0));
-        if (!std::isfinite(moved)) continue;
-        outNs = *reinterpret_cast<int64_t*>(inst + 0x30) + static_cast<int64_t>(moved / speed * 1e9);
-        bestSpeed = speed;
-        found = true;
-    }
-    return found;
-}
-} // namespace
-
-int GetActivePlayerWeather(uint8_t* client, float /*playerX*/, float /*playerZ*/) {
-    static WeatherAtFn weatherAt = nullptr;
-    static bool resolved = false;
-    if (!resolved) {
-        resolved = true;
-        weatherAt = M.weatherOn ? reinterpret_cast<WeatherAtFn>(M.weatherAt) : nullptr; // (layout_table.cpp)
-        if (g_log) g_log("Minimap weather: %s", weatherAt ? "the game's weather-at-position found" : "weather-at-position not found, weather stays Clear");
-    }
-    if (!client || !weatherAt) return 0;
+bool ReadPlayerWeather(uint8_t* client, WeatherRead& out) {
+    const auto weatherAt = M.weatherOn ? reinterpret_cast<WeatherAtFn>(M.weatherAt) : nullptr; // (layout_table.cpp)
+    if (!client || !weatherAt) return false;
     __try {
-        uint8_t* weatherSys = *reinterpret_cast<uint8_t**>(client + M.weather);
-        uint8_t* clientWorld = GetClientWorld(client);
-        if (!weatherSys || !clientWorld) return 0;
-        int64_t nowNs = 0;
-        if (!WeatherClockNs(weatherSys, nowNs)) return 0;
-        const int64_t* pos = reinterpret_cast<const int64_t*>(clientWorld + M.worldPlayerPos); // x, y, z (32.32); 0x2c18 before the 2026-12-01 patch
-        float mix[4]{}; // clear, rain, snow, blizzard
-        weatherAt(mix, weatherSys, pos, nowNs);
-        // 1 rain, 2 storm (the game's blizzard), 3 snow
-        int best = 0;
-        float bestShare = 0.1f;
-        const int types[3] = {1, 3, 2};
-        for (int k = 0; k < 3; ++k) {
-            if (std::isfinite(mix[k + 1]) && mix[k + 1] > bestShare) {
-                bestShare = mix[k + 1];
-                best = types[k];
-            }
+        const uint8_t* system = *reinterpret_cast<uint8_t**>(client + M.weather);
+        const uint8_t* clientWorld = GetClientWorld(client);
+        if (!system || !clientWorld) return false;
+        out.clock = weather_clock::Now(system, M.wx, out.nowNs);
+        if (out.clock == weather_clock::Result::NoLayers) {
+            out.word = 0;
+        } else if (out.clock == weather_clock::Result::Found) {
+            weatherAt(out.mix, system, reinterpret_cast<const int64_t*>(clientWorld + M.worldPlayerPos), out.nowNs); // x, y, z (32.32)
+            out.word = weather_clock::Word(out.mix);
         }
-        return best;
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
+        out = WeatherRead{};
+        return false;
     }
 }
+
+int GetActivePlayerWeather(uint8_t* client) {
+    static ULONGLONG lastRead = 0, failingSince = 0;
+    static int word = -1;
+    static bool toldRead = false, toldMissing = false;
+    const ULONGLONG now = GetTickCount64();
+    if (lastRead && now - lastRead < 250) return word;
+    if (now - lastRead > 5000) failingSince = 0; // the minimap was away (a loading screen, the World Map): start over
+    lastRead = now;
+    WeatherRead r;
+    ReadPlayerWeather(client, r);
+    if (r.word >= 0) {
+        failingSince = 0;
+        word = r.word;
+        if (g_log && !toldRead) g_log("Minimap weather: read from the game");
+        toldRead = true;
+        return word;
+    }
+    if (!failingSince) failingSince = now;
+    if (now - failingSince < 20000) return word; // between two layers of weather, or the world is still coming up
+    word = -1;
+    if (g_log && !toldMissing) g_log("Minimap weather: unavailable, the game's weather clock was not found; the bar shows the time of day");
+    toldMissing = true;
+    return word;
+}
+
+#ifdef UMM_DEV_BRIDGE
+// dev op "weather": "" logs what the game answers at the player and over the whole world; "on" / "off" switch the bar
+int DevWeather(uint8_t* client, const char* value) {
+    if (std::strcmp(value, "on") == 0 || std::strcmp(value, "off") == 0) {
+        g_minimapClockWeatherMode = std::strcmp(value, "on") == 0; // (not saved)
+        return 1;
+    }
+    WeatherRead r;
+    const bool asked = ReadPlayerWeather(client, r);
+    if (!g_log) return 1;
+    g_log("Dev: weather %s, clock %.1f s, clear %.2f rain %.2f snow %.2f blizzard %.2f, word %d",
+          !asked ? "not asked" : r.clock == weather_clock::Result::Found ? "found" : r.clock == weather_clock::Result::NoLayers ? "none running" : "no clock",
+          r.nowNs / 1e9, r.mix[0], r.mix[1], r.mix[2], r.mix[3], r.word);
+    if (r.clock != weather_clock::Result::Found) return 1;
+    int words[4]{}, nearX = 0, nearZ = 0;
+    float nearest = 1e12f; // (squared)
+    __try {
+        const uint8_t* system = *reinterpret_cast<uint8_t**>(client + M.weather);
+        const int64_t* here = reinterpret_cast<const int64_t*>(GetClientWorld(client) + M.worldPlayerPos);
+        for (int z = 128; z < 10240; z += 256)
+            for (int x = 128; x < 10240; x += 256) {
+                const int64_t at[3] = {int64_t(x) << 32, here[1], int64_t(z) << 32};
+                float mix[4]{};
+                reinterpret_cast<WeatherAtFn>(M.weatherAt)(mix, system, at, r.nowNs);
+                ++words[weather_clock::Word(mix)];
+                const float dx = float(x) - float(here[0] / 4294967296.0), dz = float(z) - float(here[2] / 4294967296.0);
+                if (mix[1] > 0.9f && dx * dx + dz * dz < nearest) nearest = dx * dx + dz * dz, nearX = x, nearZ = z;
+            }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_log("Dev: weather over the world faulted");
+        return 1;
+    }
+    g_log("Dev: weather over the world (1600 places): clear %d, rain %d, storm %d, snow %d; nearest full rain at %d, %d",
+          words[0], words[1], words[2], words[3], nearX, nearZ);
+    return 1;
+}
+#endif
 
 // Minimap art (minimap_art.h, generated by art/gen_minimap_art.py) is drawn as solid rects in the
 // pixels of a 370 px render. A sprite's stretch zones take extra length: everything past a zone
@@ -17981,11 +17979,11 @@ void DrawBucketFrameArt(void* widgetRaw, const MinimapArtSprite& bucket, float f
     }
 }
 
-void FormatInGameTimeOfDay(uint8_t* client, float playerX, float playerZ,
+void FormatInGameTimeOfDay(uint8_t* client,
                            char* outText, size_t outCap, bool& outIsDay, int& outPhase, int& outWeather) {
     outIsDay = true;
     outPhase = 1; // 0 = Dawn, 1 = Day, 2 = Dusk, 3 = Night
-    outWeather = g_minimapClockWeatherMode ? GetActivePlayerWeather(client, playerX, playerZ) : 0;
+    outWeather = g_minimapClockWeatherMode ? GetActivePlayerWeather(client) : -1;
     std::snprintf(outText, outCap, "12:00 PM  -  Day");
     if (!client) return;
 
@@ -18039,7 +18037,7 @@ void FormatInGameTimeOfDay(uint8_t* client, float playerX, float playerZ,
         outPhase = 3;
     }
 
-    if (g_minimapClockWeatherMode) {
+    if (g_minimapClockWeatherMode && outWeather >= 0) {
         switch (outWeather) {
             case 1: statusStr = umm_lang::T(umm_lang::Str::WeatherRain);  break;
             case 2: statusStr = umm_lang::T(umm_lang::Str::WeatherStorm); break;
@@ -18583,7 +18581,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     bool isDay = true;
     int phase = 1;
     int weatherType = 0;
-    FormatInGameTimeOfDay(client, playerX, playerZ, timeBuf, sizeof(timeBuf), isDay, phase, weatherType);
+    FormatInGameTimeOfDay(client, timeBuf, sizeof(timeBuf), isDay, phase, weatherType);
     char timeText[48]{};
     const char* statusText = "";
     if (const char* bar = std::strstr(timeBuf, "  |  ")) {
@@ -18610,9 +18608,10 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // With the thin border there is no rail to tuck it behind: it hangs from the map's bottom edge instead.
     constexpr float kThinTrayTuck = 2.4f; // the art units the rail would hide
     const float trayTopRel = thinBorder ? frameSize - kThinTrayTuck * UT : frameSize - 37.0f * artUnit + 0.6f * UT;
-    constexpr float kPositionLineH = 26.0f;
+    const float PS = TS;                    // the position line is as large as the info bar (asked for by ewabs)
+    const float positionLineH = 26.0f * PS;
     const float trayBottomRel = (infoBar ? trayTopRel + 31.0f * UT : frameSize) +
-                                (g_minimapShowPosition ? kPositionLineH + 4.0f : 0.0f);
+                                (g_minimapShowPosition ? positionLineH + 4.0f * PS : 0.0f);
 
     if (!g_minimapCustomPos) {
         // Enshrouded constrains its HUD inside a 21:9 safe area centered on ultra-wide monitors
@@ -18690,14 +18689,11 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     const float zoomBtnW = 19.0f * UT;
 
     // Settings > Advanced > Position: a plate under the tray and a little narrower, three equal cells and a copy button
-    constexpr float kCopyBtnW = 26.0f;
-    const float posPlateW = trayW / TS - 8.0f * U; // the bar's full size: its numbers stay readable
-    const float posCellW = (posPlateW - 8.0f - kCopyBtnW) / 3.0f;
-    const float posLetterW = 13.0f;
-    const float posDigitsW = posCellW - 6.0f - posLetterW - 6.0f;
+    const float copyBtnW = 26.0f * PS;
+    const float posPlateW = trayW - 8.0f * UT;
     const float posPlateX = frameCx - posPlateW * 0.5f;
-    const float posPlateY = frameY + trayBottomRel - kPositionLineH;
-    const float copyBtnX = posPlateX + posPlateW - 4.0f - kCopyBtnW;
+    const float posPlateY = frameY + trayBottomRel - positionLineH;
+    const float copyBtnX = posPlateX + posPlateW - 4.0f * PS - copyBtnW;
 
     const float mmSettingsW = SettingsCardWidth();
     const float mmSettingsX = (frameX - mmSettingsW - 10.0f >= rootX + 10.0f)
@@ -18858,7 +18854,7 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     const bool hoverPlus    = infoBar && cursorVisible && !hoverSettingsCard && inRect(plusBtnX, trayButtonsY, zoomBtnW, trayButtonsH);
     const bool hoverGear    = cursorVisible && !hoverSettingsCard && inRect(gearBtnX, gearBtnY, gearBtnW, gearBtnH);
     const bool hoverCopy    = g_minimapShowPosition && cursorVisible && !hoverSettingsCard &&
-                              inRect(copyBtnX, posPlateY, kCopyBtnW, kPositionLineH);
+                              inRect(copyBtnX, posPlateY, copyBtnW, positionLineH);
     const bool hoverResize  = !barOnly && cursorVisible && !hoverSettingsCard && !hoverPlus && !hoverMinus && !hoverGear &&
                               (mouseX >= resizeGripX0 && mouseX <= resizeGripX1 &&
                                mouseY >= resizeGripY0 && mouseY <= resizeGripY1);
@@ -19946,52 +19942,68 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     }
 
     // Settings > Advanced > Position: X, Y (height), Z on a framed plate under the tray (or the map), in the Map
-    // Key's colours: gold axis letters, cream numbers in equal cells, the
-    // tray's blue dividers between them
+    // Key's colours: gold axis letters, cream numbers, the tray's blue
+    // dividers between them. Everything grows and shrinks with the info bar (PS). The numbers have the size of its time,
+    // a little less only where they would not fit side by side; each cell is as wide as its number needs (by its count of
+    // digits, so that nothing moves while the digits run).
     float posY = 0.0f;
     if (g_minimapShowPosition && LocalPlayerY(client, posY)) {
         using namespace key_style;
         const int axisValue[3] = {static_cast<int>(std::lround(playerX)), static_cast<int>(std::lround(posY)),
                                   static_cast<int>(std::lround(playerZ))};
         static const char* const kAxis[3] = {"X", "Y", "Z"};
-        const float letterW = posLetterW, digitsW = posDigitsW, cellW = posCellW;
-        const float plateW = posPlateW, plateH = kPositionLineH, plateX = posPlateX, plateY = posPlateY;
-        constexpr uint32_t kTraySlate = 0xFF6C5A58u, kTrayEdge = 0xFF2A2020u, kTrayGoldLine = 0xFF4986A0u;
-        DrawFramedBoxAbs(anchor.raw, plateX, plateY, plateW, plateH, kTraySlate, 0.97f, kTrayEdge, 0.95f, 6.0f);
-        DrawFramedBoxAbs(anchor.raw, plateX + 2.0f, plateY + 2.0f, plateW - 4.0f, plateH - 4.0f, kTraySlate, 1.0f,
-                         kTrayGoldLine, 0.75f, 5.0f);
-        DrawBoxAbs(anchor.raw, kBoxInnerGlowPrimitive, plateX + 3.0f, plateY + 3.0f, plateW - 6.0f, plateH - 6.0f,
-                   0xFF000000u, 0.25f, 6.0f);
+        const float plateW = posPlateW, plateH = positionLineH, plateX = posPlateX, plateY = posPlateY;
+        char value[3][16]{};
+        constexpr float kDigit = 13.8f, kMinus = 8.0f;             // units at full size, measured: 0 and 9 take 14.2, 1 takes 9.3
+        const float padL = 5.0f * PS, letterW = 13.5f * PS, padR = 4.0f * PS;
+        float digitsW[3]{}, need = 0.0f;
         for (int axis = 0; axis < 3; ++axis) {
-            const float cx = plateX + 4.0f + cellW * axis;
+            std::snprintf(value[axis], sizeof(value[axis]), "%d", axisValue[axis]);
+            for (const char* c = value[axis]; *c; ++c) digitsW[axis] += *c == '-' ? kMinus : kDigit;
+            need += digitsW[axis];
+        }
+        const float room = plateW - 8.0f * PS - copyBtnW - 3.0f * (padL + letterW + padR);
+        const float digitScale = std::min(PS, room / need);
+        const float spare = std::max(0.0f, room - need * digitScale) / 3.0f; // shared out: half before the letter, half behind
+        constexpr uint32_t kTraySlate = 0xFF6C5A58u, kTrayEdge = 0xFF2A2020u, kTrayGoldLine = 0xFF4986A0u;
+        DrawFramedBoxAbs(anchor.raw, plateX, plateY, plateW, plateH, kTraySlate, 0.97f, kTrayEdge, 0.95f, 6.0f * PS);
+        DrawFramedBoxAbs(anchor.raw, plateX + 2.0f * PS, plateY + 2.0f * PS, plateW - 4.0f * PS, plateH - 4.0f * PS, kTraySlate,
+                         1.0f, kTrayGoldLine, 0.75f, 5.0f * PS);
+        DrawBoxAbs(anchor.raw, kBoxInnerGlowPrimitive, plateX + 3.0f * PS, plateY + 3.0f * PS, plateW - 6.0f * PS,
+                   plateH - 6.0f * PS, 0xFF000000u, 0.25f, 6.0f * PS);
+        float cx = plateX + 4.0f * PS;
+        for (int axis = 0; axis < 3; ++axis) {
             if (axis > 0)
-                DrawSolidRectAbs(anchor.raw, cx - 0.5f, plateY + 5.0f, 1.0f, plateH - 10.0f, 0xFF62A8C4u, 0.7f);
-            char value[16]{};
-            std::snprintf(value, sizeof(value), "%d", axisValue[axis]);
-            DrawLabelAbs(cx + 9.0f, plateY + 1.0f, letterW, plateH, kAxis[axis], 0xFF7FD3EEu, 0.8f, TextAlignH::Left,
-                         TextAlignV::Center, nullptr, 0.72f);
-            DrawLabelAbs(cx + 9.0f + letterW, plateY, digitsW + 6.0f, plateH, value, 0xFFC6EFFCu, 0.97f,
-                         TextAlignH::Left, TextAlignV::Center, nullptr, 0.8f);
+                DrawSolidRectAbs(anchor.raw, cx - 0.5f, plateY + 5.0f * PS, 1.0f, plateH - 10.0f * PS, 0xFF62A8C4u, 0.7f);
+            const float x = cx + spare * 0.5f + padL;
+            DrawLabelAbs(x, plateY + PS, letterW, plateH, kAxis[axis], 0xFF7FD3EEu, 0.8f, TextAlignH::Left,
+                         TextAlignV::Center, nullptr, 0.8f * PS);
+            DrawLabelAbs(x + letterW, plateY, digitsW[axis] * digitScale + padR, plateH, value[axis], 0xFFC6EFFCu, 0.97f,
+                         TextAlignH::Left, TextAlignV::Center, nullptr, digitScale);
+            cx += padL + letterW + digitsW[axis] * digitScale + padR + spare;
         }
         // Copy button: two overlapping sheets, a check mark for a moment once copied
-        DrawSolidRectAbs(anchor.raw, copyBtnX - 0.5f, plateY + 5.0f, 1.0f, plateH - 10.0f, 0xFF62A8C4u, 0.7f);
-        const float bcx = copyBtnX + kCopyBtnW * 0.5f + 1.0f, bcy = plateY + plateH * 0.5f;
+        DrawSolidRectAbs(anchor.raw, copyBtnX - 0.5f, plateY + 5.0f * PS, 1.0f, plateH - 10.0f * PS, 0xFF62A8C4u, 0.7f);
+        const float bcx = copyBtnX + copyBtnW * 0.5f + PS, bcy = plateY + plateH * 0.5f;
         if (hoverCopy)
-            DrawAssetRectAbs(anchor.raw, kSoftGlowPrimitive, bcx - 13.0f, bcy - 13.0f, 26.0f, 26.0f, 0xFFC6EFFCu, 0.4f);
+            DrawAssetRectAbs(anchor.raw, kSoftGlowPrimitive, bcx - 13.0f * PS, bcy - 13.0f * PS, 26.0f * PS, 26.0f * PS,
+                             0xFFC6EFFCu, 0.4f);
         const bool copied = g_positionCopiedTick && GetTickCount64() - g_positionCopiedTick < 1500;
         if (copied) {
-            DrawAssetRectAbs(anchor.raw, kCheckmarkPrimitive, bcx - 8.0f, bcy - 8.0f, 16.0f, 16.0f, 0xFF8EE0B8u, 0.98f);
+            DrawAssetRectAbs(anchor.raw, kCheckmarkPrimitive, bcx - 8.0f * PS, bcy - 8.0f * PS, 16.0f * PS, 16.0f * PS,
+                             0xFF8EE0B8u, 0.98f);
         } else {
             const uint32_t col = hoverCopy ? 0xFFFFFFFFu : 0xFFC6EFFCu;
+            const float line = std::max(1.0f, 1.5f * PS);
             auto sheet = [&](float x, float y, float w, float h, bool fill) {
                 if (fill) DrawSolidRectAbs(anchor.raw, x, y, w, h, 0xFF6C5A58u, 1.0f);
-                DrawSolidRectAbs(anchor.raw, x, y, w, 1.5f, col, 0.95f);
-                DrawSolidRectAbs(anchor.raw, x, y + h - 1.5f, w, 1.5f, col, 0.95f);
-                DrawSolidRectAbs(anchor.raw, x, y, 1.5f, h, col, 0.95f);
-                DrawSolidRectAbs(anchor.raw, x + w - 1.5f, y, 1.5f, h, col, 0.95f);
+                DrawSolidRectAbs(anchor.raw, x, y, w, line, col, 0.95f);
+                DrawSolidRectAbs(anchor.raw, x, y + h - line, w, line, col, 0.95f);
+                DrawSolidRectAbs(anchor.raw, x, y, line, h, col, 0.95f);
+                DrawSolidRectAbs(anchor.raw, x + w - line, y, line, h, col, 0.95f);
             };
-            sheet(bcx - 6.0f, bcy - 7.0f, 9.0f, 11.0f, false);
-            sheet(bcx - 3.0f, bcy - 4.0f, 9.0f, 11.0f, true);
+            sheet(bcx - 6.0f * PS, bcy - 7.0f * PS, 9.0f * PS, 11.0f * PS, false);
+            sheet(bcx - 3.0f * PS, bcy - 4.0f * PS, 9.0f * PS, 11.0f * PS, true);
         }
     }
 
@@ -27033,6 +27045,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
 #ifdef UMM_DEV_BRIDGE
     const bool devLive = std::strcmp(action, "live") == 0 && std::strncmp(value, "basephoto ", 10) == 0; // (the base photo also runs behind the Skills page)
     if (!status && !worldMap && !hud && !devLive) return -2;
+    if (std::strcmp(action, "weather") == 0) return DevWeather(client, value);
     if (std::strcmp(action, "flicker") == 0) return dev_flicker::Op(value); // (not in the chain below: it is as long as the compiler takes)
 #else
     if (!status && !worldMap && !hud) return -2;

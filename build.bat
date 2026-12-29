@@ -144,6 +144,11 @@ cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_night_levels.cpp /Fo:b
 if errorlevel 1 exit /b 1
 bin\test_night_levels.exe
 if errorlevel 1 exit /b 1
+rem The Weather word under the minimap (src\weather_clock.h)
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_weather_clock.cpp /Fo:build\test_weather_clock.obj /Fe:bin\test_weather_clock.exe
+if errorlevel 1 exit /b 1
+bin\test_weather_clock.exe
+if errorlevel 1 exit /b 1
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_night_cast.cpp /Fo:build\test_night_cast.obj /Fe:bin\test_night_cast.exe
 if errorlevel 1 exit /b 1
 bin\test_night_cast.exe

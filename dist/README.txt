@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.4
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.5
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -495,6 +495,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.5
+- The Weather text under the minimap works again. Since the game's December 1 update it always said "Clear", even in the rain (reported by ewabs).
+- The coordinates under the minimap are now about as large as the time and shrink with the minimap (suggested by ewabs).
+- Double-tap G: the lit tombstone now covers the real one exactly. It was smaller and turned another way (reported by IsaacOscar).
+
 1.5.4
 - HD Map: ready for HD Map 1.4.0, with new and sharper pictures of the whole world and an optional download with 8 pixels a meter for 4K screens (suggested by IsaacOscar).
 - The HD map gets sharp about twice as fast after moving or zooming.

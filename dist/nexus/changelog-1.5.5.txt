@@ -1,0 +1,3 @@
+The Weather text under the minimap works again. Since the game's December 1 update it always said "Clear", even in the rain (reported by ewabs).
+The coordinates under the minimap are now about as large as the time and shrink with the minimap (suggested by ewabs).
+Double-tap G: the lit tombstone now covers the real one exactly. It was smaller and turned another way (reported by IsaacOscar).

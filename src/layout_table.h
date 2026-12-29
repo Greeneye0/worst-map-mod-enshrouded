@@ -4,6 +4,7 @@
 // replay (tools/patchsim/replay_map). A value that is not found is missing (0 / null), never a stale number: the
 // features that need it switch off, the rest of the map runs.
 #include "layout.h"
+#include "weather_clock.h"
 #include "map_natives_table.h"
 #include "tombstone.h"
 
@@ -75,6 +76,7 @@ struct Layout {
     uint64_t worldTerrain, playerPhysics;
     uint8_t* playerFirst;
     uint8_t *weatherAt, *terrainRay, *objectRay;
+    weather_clock::Layout wx;                   // the weather clock's way through the game (weather_clock.h)
     uint8_t* natives[kNativeCount];             // map_natives_table.h, in its order
     // ---- features ----
     bool map, reveal, input, minimap, players, icons, questPins, names, chat, sharedPins, water, glow, tombstones, hints, hallPan, ore, shader;
