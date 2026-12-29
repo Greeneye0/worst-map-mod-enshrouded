@@ -5,6 +5,7 @@
 // features that need it switch off, the rest of the map runs.
 #include "layout.h"
 #include "map_natives_table.h"
+#include "tombstone.h"
 
 namespace map_layout {
 
@@ -62,6 +63,10 @@ struct Layout {
     // ---- other parts of the map ----
     uint8_t *waterViewInit, *glowNext, *glowSetter, *glowInstance, *glowEntityComponent, *glowCreate, *glowTransform, *glowDelete;
     uint8_t *glowBind, *glowUpload, *glowStage, *glowPalette, *glowFight[2], *glowAlert[2];
+    // where a tombstone's effect draws its stone (tombstone.h): the renderer's effect manager, its entries (0xC0 bytes each,
+    // as the records) and what an entry holds, the effects' records and their resource
+    uint64_t vfxManager, vfxSystem, vfxEntries, vfxCount, vfxHandle, vfxSeed, vfxTransform, vfxEffect, vfxRecords, vfxResource;
+    tombstone::Format stone;
     uint8_t *panClampOld, *panClampBlock, *panCanvas, *panTerrain;
     uint8_t *hintBar, *hintEntry;
     uint8_t *shaderMaker, *shaderMakerA;
@@ -72,7 +77,7 @@ struct Layout {
     uint8_t *weatherAt, *terrainRay, *objectRay;
     uint8_t* natives[kNativeCount];             // map_natives_table.h, in its order
     // ---- features ----
-    bool map, reveal, input, minimap, players, icons, questPins, names, chat, sharedPins, water, glow, hints, hallPan, ore, shader;
+    bool map, reveal, input, minimap, players, icons, questPins, names, chat, sharedPins, water, glow, tombstones, hints, hallPan, ore, shader;
     bool deskPan, fog, menu, dungeonEntry, hd, knowledge, time, weatherOn, quests, rumors, pingsOn, waypoint, recenter, hud, typing;
     bool clip, heap, images, liveRay;
 };

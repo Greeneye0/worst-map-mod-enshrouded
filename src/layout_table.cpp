@@ -157,6 +157,30 @@ constexpr char kGlowPalette[] = "8B 53 64 E8 ?? ?? ?? ?? 0F 28 C6 0F 28 CE 0F 28
 constexpr const char* kGlowFight[2] = {"8B 53 58 E8 ?? ?? ?? ?? 0F 28 C6 48 8D 4C 24 70 0F 28 CE", "8B 53 58 E8 ?? ?? ?? ?? 0F 28 C6 0F 28 CE 0F 10 18"};
 constexpr const char* kGlowAlert[2] = {"8B 53 5C E8 ?? ?? ?? ?? 0F 28 C6 48 8D 4C 24 70 0F 28 CE",
                                        "8B 53 5C E8 ?? ?? ?? ?? 0F 28 C6 48 8D 8D ?? ?? ?? ?? 0F 28 CE"};
+// ---- where a tombstone's effect draws its stone (tombstone.h, grave_glow.inl) ----
+// the render side starts an effect: its entry (0xC0 bytes), the entry's effect index, its record (0xC0) and resource; the
+// call at the end seeds the effect's generator from the entry's seed
+constexpr char kVfxStart[] = "48 8B 02 48 8B F2 45 8B 50 ?? 4D 8B F8 45 8B CA 41 0F B6 CA 49 C1 E9 06 4C 8B 68 ?? 4C 89 6C 24 ?? 49 8B 85 ?? ?? "
+                             "?? ?? 4A 8B 14 C8 48 D3 EA F6 C2 01 0F 85 ?? ?? ?? ?? 49 8B 50 ?? 4B 8D 1C 52 48 C1 E3 06 48 8D 4C 24 ?? 49 03 9D "
+                             "?? ?? ?? ?? 48 89 9D ?? ?? ?? ?? 48 8B 7B ?? E8";
+constexpr int kVfxStartCall = 91;
+// the generator's start (all of it) and its step with 0x9069 / 18000, as tombstone.h has them
+constexpr char kVfxSeed[] = "69 C2 4D 7A 29 B5 4C 8B D1 48 C1 EA 20 44 8B C0 41 C1 E8 08 44 33 C0 69 C2 B3 85 D6 4A 45 69 C8 A4 1D E3 68 41 8B D1 "
+                            "2B D0 8B C2 C1 E8 08 33 C2 69 C8 A4 1D E3 68 8B C1 41 89 0A 41 33 C1 41 89 42 04";
+constexpr char kVfxDraw[] = "69 D0 69 90 00 00 C1 EA 10 44 03 D2 41 8B 11 45 89 51 04 0F B7 C2 44 69 C0 50 46 00 00 ?? ?? ?? ?? C1 EA 10 41 C1 E2 "
+                            "10 44 03 C2 45 89 01 45 03 D0";
+// Vfx_Create: its start, the free entry it takes, the seed and transform it writes, the effect's record
+constexpr char kVfxCreate[] = "48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 6A ?? 48 8B FA 48 8B 52 ?? 49 8B F1 4D 8B D8 "
+                              "4C 8B F1 48 85 D2 0F 84";
+constexpr char kVfxCreateEntry[] = "8B 54 90 FC 48 8D 1C 52 48 C1 E3 06 48 03 5F ?? 83 7B ?? 00";
+constexpr char kVfxCreateSeed[] = "48 C1 E1 20 48 0B C8 48 89 4B ?? 0F 10 06 0F 11 43 ??";
+constexpr char kVfxCreateEffect[] = "89 43 ?? 48 8D 0C 40 48 8B 85 ?? ?? ?? ?? 48 C1 E1 06 80 7E 40 00 48 8B 54 01 ??";
+// Vfx_Move: the entry by its handle, its transform
+constexpr char kVfxMove[] = "48 83 EC 28 4D 8B C8 4C 8B D1 85 D2 0F 84 ?? ?? ?? ?? 44 0F B7 C2 4C 3B 41 ?? 0F 83 ?? ?? ?? ?? 4B 8D 0C 40 4D 8B 42 ?? "
+                            "48 C1 E1 06 42 39 54 01 ?? 0F 85 ?? ?? ?? ?? 49 8B 01 4A 39 44 01 ??";
+// the renderer's effects: its call of Vfx_Create, and the loop that ends effects by their handles
+constexpr char kVfxOfRenderer[] = "48 83 EC 38 48 8B C2 48 8B 91 ?? ?? ?? ?? 48 85 D2 74 ?? 4C 89 44 24 20 48 8D 4C 24 40 4C 8B C0 E8";
+constexpr char kVfxOfRendererB[] = "48 8B 8F ?? ?? ?? ?? 8B D5 E8 ?? ?? ?? ?? 48 FF C6 49 3B 76 08 72";
 // ---- dungeon map panning (hall_pan_clamp.inl) ----
 // up to 11-04: movups [rsi+0x1c8], xmm2; call; movss xmm0, [rsi+0x1c8] (two clamps); since 12-01 one clamp block
 constexpr char kPanClampOld[] = "0F 11 96 C8 01 00 00 E8 ?? ?? ?? ?? F3 0F 10 86 C8 01 00 00";
@@ -571,6 +595,60 @@ void ResolveBundle(layout::Table& t)
     M.fontLarge = t.Field("bundle.fontLarge", "images", B, "fontSizes.large");
 }
 
+// A value read from two code sites that must agree, width bytes each (Table::Code reads 4).
+uint64_t Pair(layout::Table& t, const char* name, const char* features, const char* p1, int i1, const char* p2, int i2, int width, uint64_t lo, uint64_t hi)
+{
+    uint8_t* const at[2] = {Site(t, p1), Site(t, p2)};
+    const int index[2] = {i1, i2};
+    uint64_t v[2] = {};
+    std::vector<uint32_t> sites;
+    for (int k = 0; k < 2; ++k) {
+        if (!at[k]) continue;
+        t.Src().read(at[k] + index[k], &v[k], size_t(width));
+        sites.push_back(uint32_t(at[k] + index[k] - t.Src().base));
+    }
+    const char* why = sites.size() < 2 ? "a code site was not found" : v[0] != v[1] ? "code sites disagree" : v[0] < lo || v[0] > hi ? "out of range" : "";
+    const uint64_t value = t.Derived(name, features, *why ? -1 : int64_t(v[0]), why);
+    t.Sites(name, sites, uint8_t(width));
+    return value;
+}
+
+void ResolveTombstone(layout::Table& t)
+{
+    const char* const F = "tombstones";
+    M.vfxManager = t.Code("renderer.vfx", F, kVfxOfRenderer, 10, kVfxOfRendererB, 3, 0x100, 0x4000);
+    M.vfxSystem = Pair(t, "vfx.system", F, kVfxStart, 27, kVfxCreate, 24, 1, 8, 0x7f);
+    M.vfxEntries = Pair(t, "vfx.entries", F, kVfxCreateEntry, 15, kVfxMove, 39, 1, 8, 0x7f);
+    M.vfxCount = t.Code1("vfx.count", F, kVfxMove, 25, 1, 8, 0x7f);
+    t.Check("vfx.count", M.vfxCount == M.vfxEntries + 8, "not right after the entries");
+    M.vfxHandle = Pair(t, "vfx.entry.handle", F, kVfxCreateEntry, 18, kVfxMove, 48, 1, 4, 0x7f);
+    M.vfxSeed = Pair(t, "vfx.entry.seed", F, kVfxStart, 59, kVfxCreateSeed, 10, 1, 8, 0x7f);
+    M.vfxTransform = Pair(t, "vfx.entry.transform", F, kVfxCreateSeed, 17, kVfxMove, 62, 1, 8, 0x7f);
+    M.vfxEffect = Pair(t, "vfx.entry.effect", F, kVfxStart, 9, kVfxCreateEffect, 2, 1, 8, 0x7f);
+    M.vfxRecords = t.Code("vfx.records", F, kVfxStart, 76, kVfxCreateEffect, 10, 0x100, 0x10000);
+    M.vfxResource = Pair(t, "vfx.record.resource", F, kVfxStart, 90, kVfxCreateEffect, 26, 1, 8, 0x7f);
+    // the turn: the same generator, started the same way
+    uint8_t* const start = t.Function("fn.VfxStart", F, kVfxStart);
+    uint8_t* const seed = start ? t.CallTarget(start + kVfxStartCall) : nullptr;
+    const bool known = seed && t.CountIn(seed, layout::Table::PatternLength(kVfxSeed), kVfxSeed) == 1;
+    t.Derived("fn.VfxSeed", F, known ? RvaOf(t, seed) : -1, seed ? "another generator" : "no call there");
+    t.Function("fn.VfxDraw", F, kVfxDraw);
+    // the effect resource, by name
+    const char* const R = "keen::VfxResource";
+    const char* const P = "keen::VfxParticleResource";
+    const char* const D = "keen::VfxModelPatchPoint";
+    M.stone.particles = uint32_t(t.Field("vfxResource.particles", F, R, "particles"));
+    M.stone.springs = uint32_t(t.Field("vfxResource.springs", F, R, "springs"));
+    M.stone.data = uint32_t(t.Field("vfxResource.gpuResourceData", F, R, "gpuResourceData"));
+    M.stone.models = uint32_t(t.Field("vfxResource.models", F, R, "models"));
+    M.stone.particleSize = uint32_t(t.Size("vfxParticle.size", F, P));
+    M.stone.depth = uint32_t(t.Field("vfxParticle.depth", F, P, "depth"));
+    M.stone.evaluate = uint32_t(t.Field("vfxParticle.evaluate", F, P, "evaluateParametersGpuResourceDataRange"));
+    M.stone.modelSize = uint32_t(t.Size("vfxModel.size", F, D));
+    M.stone.modelPatch = uint32_t(t.Field("vfxModel.patchPoint", F, D, "patchPoint"));
+    M.stone.modelId = uint32_t(t.Field("vfxModel.model", F, D, "model"));
+}
+
 void ResolveParts(layout::Table& t)
 {
     M.waterViewInit = t.Function("fn.ViewInit", "water", kWaterViewInit);
@@ -592,6 +670,8 @@ void ResolveParts(layout::Table& t)
         M.glowFight[k] = t.Function(kFightNames[k], "glow", kGlowFight[k]);
         M.glowAlert[k] = t.Function(kAlertNames[k], "glow", kGlowAlert[k]);
     }
+
+    ResolveTombstone(t);
 
     // dungeon map panning: one of the clamp's two shapes
     M.panClampOld = Site(t, kPanClampOld);
@@ -672,6 +752,8 @@ void Finish(layout::Table& t)
     M.sharedPins = t.On("sharedPins");
     M.water = t.On("water");
     M.glow = t.On("glow");
+    t.Requires("tombstones", "glow");
+    M.tombstones = t.On("tombstones");
     M.hints = t.On("hints");
     M.hallPan = t.On("hallPan");
     M.deskPan = t.On("deskPan");
@@ -715,6 +797,7 @@ void Resolve(layout::Table& t)
     t.Declare("sharedPins", "custom pins shared with other players");
     t.Declare("water", "wells and barrels players build");
     t.Declare("glow", "G G: chests and creatures outlined");
+    t.Declare("tombstones", "G G: your tombstones' stones lit (their icons show without it)");
     t.Declare("hints", "the map's key hints in the game's hint bar");
     t.Declare("hallPan", "the dungeon map held to its hall, the Map Desk's panning");
     t.Declare("deskPan", "the Map Desk's map panned past the canvas edge");

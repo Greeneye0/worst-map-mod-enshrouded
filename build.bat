@@ -122,6 +122,11 @@ if errorlevel 1 exit /b 1
 bin\test_glow_state.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_tombstone.cpp /Fo:build\test_tombstone.obj /Fe:bin\test_tombstone.exe
+if errorlevel 1 exit /b 1
+bin\test_tombstone.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 tests\test_shroud_cleared.cpp /Fo:build\test_shroud_cleared.obj /Fe:bin\test_shroud_cleared.exe
 if errorlevel 1 exit /b 1
 bin\test_shroud_cleared.exe

@@ -1345,18 +1345,19 @@ void LightNearbyChests(uint8_t* client) {
         const NearChest& n = nearChests[i];
         const float marker[3] = {n.x, n.y, n.z};
         Spatial stone{};
+        bool noEffect = false;
         if (!n.grave) continue;
         if (!FindTombstone(reg, marker, stone)) {
 #ifdef UMM_DEV_BRIDGE
             // (dev "gg fake 99,x,y,z": no tombstone there, its stone all the same, unturned)
             if (std::none_of(g_devGlow.begin(), g_devGlow.end(), [&](const SwitchSpot& s) { return s.kind == 99 && s.x == n.x && s.z == n.z; })) continue;
             for (int k = 0; k < 3; ++k) stone.position[k] = static_cast<int64_t>(marker[k] * 4294967296.0), stone.scale[k] = 1.0f;
-            stone.rotation[3] = 1.0f;
+            stone.rotation[3] = 1.0f, noEffect = true;
 #else
             continue;
 #endif
         }
-        SetGrave(i, stone, until);
+        SetGrave(i, stone, until, noEffect);
         ++stones;
         if (g_log) g_log("Chest glow: tombstone at %.2f, %.2f, %.2f (marker %.2f, %.2f, %.2f), scale %.2f", stone.position[0] / 4294967296.0,
                          stone.position[1] / 4294967296.0, stone.position[2] / 4294967296.0, n.x, n.y, n.z, stone.scale[0]);
