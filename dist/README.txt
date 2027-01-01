@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.5
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.6
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -495,6 +495,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.6
+- Hollow Halls: Return Beacons and other pins in the hall you're in now show in full color with the minimap off. They were gray with Pins on Hybrid, and hidden with Explored or Found (reported by IsaacOscar).
+- Minimap Rotation > Camera Up: north on the minimap now matches the game's compass exactly. It was off by up to 9 degrees while you moved sideways, and lagged behind when the camera turned (reported by AM1908).
+- Hiding the minimap with its shortcut, Alt+Shift+H (LB + D-pad Right on a controller), now shows a short message with the shortcut. Show Minimap in Settings then says Off, and turning it on brings the minimap back (thanks to a report by Tom646).
+
 1.5.5
 - The Weather text under the minimap works again. Since the game's December 1 update it always said "Clear", even in the rain (reported by ewabs).
 - The coordinates under the minimap are now about as large as the time and shrink with the minimap (suggested by ewabs).

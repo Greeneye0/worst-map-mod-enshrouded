@@ -356,6 +356,12 @@ int LayerAt(const Cell& c, float y, float within) {
 // Re-flood once you've moved 3 m or the view outgrew the grid; nothing underfoot (mid-jump) keeps the last flood
 // The hall you're in (-1 not known yet): the minimap shows its floors only, not another hall's beside or under it
 int g_curDungeon = -1;
+// Noted from the dungeon floor nearest you (a NearestRun of dungeons only; -1: none, the last one is kept)
+void NoteDungeon(int run) {
+    if (run < 0 || g_runDungeon[run] == g_curDungeon) return;
+    g_curDungeon = g_runDungeon[run];
+    g_gSize = 0; // the plan is flooded again with this one's floors
+}
 
 // A spot within 16 m of one of dungeon d's floors (the ownership cells)
 bool NearDungeon(float x, float z, int d) {
@@ -1496,11 +1502,7 @@ bool Update(uint8_t* client, float px, float pz, const std::string& world, float
         if (g_stepsDirty && GetTickCount64() - g_stepsSavedTick > 30000ULL) SaveSteps();
         return false;
     }
-    // Into another hall: the plan is flooded again with its floors
-    if (own >= 0 && g_runDungeon[own] != g_curDungeon) {
-        g_curDungeon = g_runDungeon[own];
-        g_gSize = 0;
-    }
+    NoteDungeon(own);
     LoadSteps(world);
     NoteStep(px, py, pz);
     UpdateTrapLive(px, py, pz); // doors, switches, spikes (once a second)
@@ -1883,6 +1885,9 @@ void OnMapOpen(uint8_t* client) {
     if (!client || !GetHudPlayerWorldPos(client, x, z) || !LocalPlayerY(client, y)) return;
     // The dungeon's floor nearest you; on a wall top or a ledge with none in reach, the hall you were last seen in
     const int run = NearestRun(x, y, z, true);
+    // (noted here too: only the minimap did, so with it off every pin of the hall you stood in counted as unexplored,
+    // gray with Hybrid and gone with Explored and Found; IsaacOscar, Nexus bug 1204881, 2026-12-30)
+    NoteDungeon(run);
     if (run >= 0) g_mapDungeon = g_runDungeon[run];
     else if (InHall(x, y, z) && g_curDungeon >= 0) g_mapDungeon = g_curDungeon;
     else return;

@@ -84,6 +84,7 @@ constexpr bool kHdOnly = false;
 #include "chest_loot_ids.h"
 #include "ore_deposits.h"
 #include "switch_spots.h"
+#include "camera_heading.h"
 #include "creature_templates.h"
 #include <iterator>
 #include <limits>
@@ -478,6 +479,9 @@ bool g_minimapShowTerrain = true;
 bool g_minimapThinBorder = true; // a thin line instead of the ornate frame (the default since 2026-12-18, the owner)
 int g_minimapRotMode = 0;          // Minimap Rotation: 0 North Up, 1 Facing Up, 2 Camera Up (HeadingUp=0/1/2)
 bool g_minimapArrowCamera = false; // Settings > Player Arrow: your arrow points the way the camera looks, not the character (ArrowCamera=1)
+#ifdef UMM_DEV_BRIDGE
+float g_devMinimapTurn = 0.0f; // the turn the minimap was last drawn with (viewdump)
+#endif
 bool g_minimapHeadingUp = false;  // Settings > Minimap Rotation: the map turns so the way you face is up (HeadingUp=1)
 // This frame's minimap turn (identity when north is up): MmRotate takes a world offset or direction (x east, z north)
 // to the minimap's view (x right, z up), MmUnrotate back
@@ -515,6 +519,12 @@ bool g_spreadPins = false;          // Settings: Stacked Pins List, a card of th
 float g_overlayRootRect[4]{}; // the Map Key overlay's screen rect, last frame
 bool g_minimapInfoBar = true;     // the tray under the minimap (time, weather, zoom); off puts the cog on the map
 bool g_minimapVisible = true;
+// ToggleMinimap: hidden with the info bar until pressed again, turned on in Settings, or the game restarts
+bool g_minimapKeyHidden = false;
+void SetMinimapVisible(bool on) { // Show Minimap, from Settings, a preset, Kiln or the file: turned on, it shows
+    if (on && !g_minimapVisible) g_minimapKeyHidden = false;
+    g_minimapVisible = on;
+}
 bool g_minimapClockWeatherMode = false; // false = Sun/Moon, true = Weather Status
 int& g_lootedChestMode = tracking::value[tracking::Chests];
 bool g_chestsOffDungeonMap = false;   // Settings > Chests on Dungeon Maps: Hide (ChestsOffDungeonMap=1)
@@ -12066,10 +12076,13 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         }
         DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::ShowMinimap), 0xffd6e6eeu, 0.96f,
                      TextAlignH::Left, TextAlignV::Center);
-        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_minimapVisible);
+        // (hidden by its key it is off here too, and a click brings it back)
+        const bool shown = g_minimapVisible && !g_minimapKeyHidden;
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, shown);
         // With Vanilla World Map on, the minimap's cog is the only way to Settings: it stays on
-        if (clicked && hovRow && !(g_vanillaWorldMap && !kHdOnly && g_minimapVisible)) {
-            g_minimapVisible = !g_minimapVisible;
+        if (clicked && hovRow && !(g_vanillaWorldMap && !kHdOnly && shown)) {
+            g_minimapVisible = !shown;
+            g_minimapKeyHidden = false;
             SaveMinimapConfig();
             changed = true;
         }
@@ -12123,9 +12136,11 @@ bool DrawSettingsCardAbs(void* widgetRaw, float sx, float sy,
         }
         DrawLabelAbs(sx + 12.0f, ry, cardW - 36.0f - OnOffBadgeWidth(), kRowH, T(Str::MinimapInfoBar), 0xffd6e6eeu, 0.96f,
                      TextAlignH::Left, TextAlignV::Center);
-        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, g_minimapInfoBar);
+        const bool shown = g_minimapInfoBar && !g_minimapKeyHidden; // (the minimap's key hides it too)
+        DrawOnOffBadgeAbs(widgetRaw, ctrlRight, ry, kRowH, shown);
         if (clicked && hovRow) {
-            g_minimapInfoBar = !g_minimapInfoBar;
+            g_minimapInfoBar = !shown;
+            g_minimapKeyHidden = false;
             SaveMinimapConfig();
             changed = true;
         }
@@ -17040,7 +17055,7 @@ void LoadMinimapConfigBody() {
     g_minimapHeadingUp = (g_minimapRotMode != 0);
     g_minimapArrowCamera = GetPrivateProfileIntA("MinimapV2", "ArrowCamera", 0, cfg.c_str()) != 0;
     g_minimapInfoBar = (infoBar != 0);
-    g_minimapVisible = showMinimap != 0 || (g_vanillaWorldMap && !kHdOnly); // Vanilla World Map: the minimap's cog leads to Settings
+    SetMinimapVisible(showMinimap != 0 || (g_vanillaWorldMap && !kHdOnly)); // Vanilla World Map: the minimap's cog leads to Settings
     g_minimapClockWeatherMode = (clockWeather != 0);
     // Migrate the old shared mode and timer only when a category has no override.
     {
@@ -17440,37 +17455,11 @@ void GetHudPlayerFacingDirs(uint8_t* client, float playerX, float playerZ,
 
     float camDirX = s_lastCamDirX;
     float camDirZ = s_lastCamDirZ;
-    bool gotCam = false;
-
+    // The way the camera looks, as the game's compass has it (camera_heading.h); the last one while it can't be told
     if (client) {
-        // Read active 4x4 View Matrix at client + 0x1d20
-        float v[16]{};
-        std::memcpy(v, client + 0x1d20, sizeof(v));
-        float camX = -(v[0] * v[12] + v[1] * v[13] + v[2] * v[14]);
-        float camZ = -(v[8] * v[12] + v[9] * v[13] + v[10] * v[14]);
-        if (std::isfinite(camX) && std::isfinite(camZ)) {
-            float dx = playerX - camX;
-            float dz = playerZ - camZ;
-            float lenSq = dx * dx + dz * dz;
-            if (lenSq > 0.04f && lenSq < 2500.0f) {
-                float invLen = 1.0f / std::sqrt(lenSq);
-                camDirX = dx * invLen;
-                camDirZ = dz * invLen;
-                gotCam = true;
-            }
-        }
-        if (!gotCam) {
-            // Fallback to View Matrix forward row (-v[2], -v[10])
-            float fx = -v[2];
-            float fz = -v[10];
-            float fLenSq = fx * fx + fz * fz;
-            if (std::isfinite(fLenSq) && fLenSq > 0.01f) {
-                float invLen = 1.0f / std::sqrt(fLenSq);
-                camDirX = fx * invLen;
-                camDirZ = fz * invLen;
-                gotCam = true;
-            }
-        }
+        float view[16]{};
+        std::memcpy(view, client + 0x1d20, sizeof(view));
+        camera_heading::Of(view, camDirX, camDirZ);
     }
 
     float camDelta = std::abs(camDirX - s_lastCamDirX) + std::abs(camDirZ - s_lastCamDirZ);
@@ -18424,7 +18413,6 @@ void CopyTextToClipboard(const char* text) {
 void EndIconSpreadIfStale();
 bool g_hudSettingsPadEnter = false;
 void* g_mmOpacityCtx = nullptr; // the UI the minimap's opacity was pushed on, until popped
-bool g_minimapKeyHidden = false; // ToggleMinimap: hidden with the info bar until pressed again or the game restarts
 // The Settings card over the HUD: the mouse's, or the controller's once it opened it (B or closing it gives the pad back)
 // The card is drawn in a layer of its own over the HUD (DrawHudSettingsCardLayer, after the minimap's layer, order 0x18):
 // in the minimap's (order 2) other mods' HUD text lay over it, Town Portals' portal names (0x16, 2026-11-16). The
@@ -18538,6 +18526,13 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
         if (down && !s_was) {
             g_minimapKeyHidden = !g_minimapKeyHidden;
             if (g_log) g_log("Minimap %s by its key", g_minimapKeyHidden ? "hidden" : "shown");
+            // A line where it was names the key: hidden by mistake, it looked broken, its setting still on (Tom646,
+            // 2026-12-30). Gone after 3 s, so a screenshot is clean again
+            if (g_minimapKeyHidden) {
+                ShowMapNotice(filter_notice::Format({{umm_lang::T(umm_lang::Str::ShowMinimap), false}}, umm_lang::T(umm_lang::Str::On),
+                                                    umm_lang::T(umm_lang::Str::Off)) + "  (" + CurrentKeyText(g_keys.toggleMinimap) + ")");
+                g_filterNoticeOnHud = true;
+            } else if (g_filterNoticeOnHud) g_filterNotice.clear();
         }
         s_was = down;
     }
@@ -18714,6 +18709,8 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     // The fast travel arrival floor still displays overworld terrain.
     float hallY = 0.0f;
     const bool mmInDungeon = !barOnly && g_dungeonMaps && halls::Update(client, playerX, playerZ, g_lootSection, hallY);
+    // (Dungeon Maps off: the pins round you still go by the hall you're in)
+    if (!g_dungeonMaps && LocalPlayerY(client, hallY)) halls::NoteDungeon(halls::NearestRun(playerX, hallY, playerZ, true));
     const bool mmSpireHere = mmInDungeon && halls::OnSpireSummit(halls::VaultAt(playerX, hallY, playerZ), hallY);
     g_minimapInDungeon = mmInDungeon && !mmSpireHere;
 
@@ -18793,9 +18790,12 @@ void DrawHudMinimapLayerBody(uint8_t* client, HWND foreground, bool appFocused, 
     float faceDirX = 0.0f, faceDirZ = 1.0f;
     GetHudPlayerFacingDirs(client, playerX, playerZ, camDirX, camDirZ, faceDirX, faceDirZ);
     // (by the character's facing, eased: it snaps round when it strafes or attacks)
-    // (Camera Up: the camera's way instead, which the camera itself eases)
-    float mmTurn = g_minimapRotMode == 2 ? MinimapTurnAngle(camDirX, camDirZ, turnMap, 30.0f)
+    // (Camera Up: the camera's way, at once as the compass does; the camera itself eases it)
+    float mmTurn = g_minimapRotMode == 2 ? MinimapTurnAngle(camDirX, camDirZ, turnMap, 1.0e5f)
                                          : MinimapTurnAngle(faceDirX, faceDirZ, turnMap, 16.0f);
+#ifdef UMM_DEV_BRIDGE
+    g_devMinimapTurn = mmTurn;
+#endif
 #ifdef UMM_DEV_BRIDGE
     map_shader::LogCalls();
 #endif
@@ -25282,7 +25282,7 @@ bool SetVanillaWorldMap(bool on) {
         return false;
     }
     g_vanillaWorldMap = on;
-    if (on) g_minimapVisible = true;
+    if (on) g_minimapVisible = true, g_minimapKeyHidden = false;
     SaveMinimapConfig();
     if (g_log) g_log("Vanilla World Map %s", on ? "on: the World Map as the game draws it" : "off: the mod's World Map");
     return true;
@@ -25335,7 +25335,7 @@ const std::vector<PresetMoreItem>& PresetMoreItems() {
         v.push_back({"DayNightMap", 0, 1, [] { return hdworld::g_dayNight.load() ? 1 : 0; }, [](int x) { hdworld::g_dayNight = x; }});
         pct("PlayerNameSize", g_playerNamePct, 0, 150);
         // Minimap
-        v.push_back({"ShowMinimap", 0, 1, [] { return g_minimapVisible ? 1 : 0; }, [](int x) { if (x || !g_vanillaWorldMap) g_minimapVisible = x != 0; }});
+        v.push_back({"ShowMinimap", 0, 1, [] { return g_minimapVisible ? 1 : 0; }, [](int x) { if (x || !g_vanillaWorldMap) SetMinimapVisible(x != 0); }});
         flag("InfoBar", g_minimapInfoBar);
         flag("ShowTerrain", g_minimapShowTerrain);
         flag("ThinBorder", g_minimapThinBorder);
@@ -27074,7 +27074,8 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         SetAllFiltersState(client, nullptr, std::strcmp(value, "show_all") == 0);
         changed = true;
     } else if ((std::strcmp(action, "minimap") == 0 || std::strcmp(action, "terrain") == 0) && (std::strcmp(value, "on") == 0 || std::strcmp(value, "off") == 0)) {
-        (std::strcmp(action, "minimap") == 0 ? g_minimapVisible : g_minimapShowTerrain) = std::strcmp(value, "on") == 0;
+        if (std::strcmp(action, "minimap") == 0) SetMinimapVisible(std::strcmp(value, "on") == 0);
+        else g_minimapShowTerrain = std::strcmp(value, "on") == 0;
         changed = true;
     } else if (std::strcmp(action, "recenter") == 0 && worldMap) {
         g_bridgeRecenterMap = true;
@@ -27400,8 +27401,9 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         // dev: the game's camera as it is now, for captures taken for a photo skin (evidence\real-look-map-mockup): the
         // client's view and projection matrices (client + 0x1d20 / + 0x1d60, as GG's rings read them), the UI viewport,
         // and where you stand. One log line, tagged with the value given.
-        if (uint8_t* client = GetUiClient()) {
-            float view[16]{}, proj[16]{}, viewport[4]{};
+        {
+            float view[16]{}, proj[16]{}, viewport[4]{}, yaw = 0.0f;
+            std::memcpy(&yaw, client + 0x1da0, sizeof(yaw)); // (the game's compass strip: its middle is the bearing -yaw)
             std::memcpy(view, client + 0x1d20, sizeof(view));
             std::memcpy(proj, client + 0x1d60, sizeof(proj));
             auto* root = static_cast<uint8_t*>(GetUiG());
@@ -27413,7 +27415,7 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
             int len = std::snprintf(line, sizeof(line), "Dev: viewdump %s player %.3f %.3f %.3f viewport %.1f %.1f %.1f %.1f view", value, px, py, pz, viewport[0],
                                     viewport[1], viewport[2], viewport[3]);
             for (int i = 0; i < 16; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", view[i]);
-            len += std::snprintf(line + len, sizeof(line) - len, " proj");
+            len += std::snprintf(line + len, sizeof(line) - len, " yaw %.6f minimap turn %.6f proj", yaw, g_devMinimapTurn);
             for (int i = 0; i < 16; ++i) len += std::snprintf(line + len, sizeof(line) - len, " %.9g", proj[i]);
             if (g_log) g_log("%s", line);
         }
@@ -27760,6 +27762,27 @@ extern "C" __declspec(dllexport) int MapNativeControl(const char* action, const 
         int x=0,z=0;
         if (sscanf_s(value,"%d,%d",&x,&z)!=2 || !ToggleSummon(float(x),float(z),1.f)) return -1;
         if (g_log) g_log("Dev: summon %d,%d marked %d",x,z,int(g_summonsDone.count(PlaceKey(x,z))));
+    } else if (std::strcmp(action, "markwhy") == 0) {
+        // dev: why the game's markers within <value> m (default 60) of you show, gray or hide, in the log
+        const float r = value && *value ? static_cast<float>(std::atof(value)) : 60.0f;
+        float px = 0.0f, pz = 0.0f, py = 0.0f;
+        if (!GetHudPlayerWorldPos(client, px, pz)) return -1;
+        LocalPlayerY(client, py);
+        if (g_log) g_log("Dev: markwhy at %.1f %.1f %.1f: pins %d, minimap %d, hall now %d, hall the mod last saw %d", px, py, pz,
+                         static_cast<int>(g_pinRevealMode), g_minimapVisible, halls::Load() ? halls::DungeonAt(px, py, pz) : -1, halls::g_curDungeon);
+        for (size_t a = 0; a < 4; ++a) {
+            uint8_t* base = *reinterpret_cast<uint8_t**>(client + M.markerArrays[a]);
+            const uint64_t count = *reinterpret_cast<uint64_t*>(client + M.markerArrays[a] + 8);
+            if (!base || count > 10000) continue;
+            for (uint64_t i = 0; i < count; ++i) {
+                const uint8_t* m = base + i * 0xA0;
+                const int mx = *reinterpret_cast<const int32_t*>(m + 0x14), mz = *reinterpret_cast<const int32_t*>(m + 0x24);
+                if (std::hypot(mx - px, mz - pz) > r) continue;
+                const uint32_t orig = GetMarkerOrigTypeHash(m);
+                if (g_log) g_log("Dev: marker list %zu type %08x at %d %d vis %02x: explored %d, found %d, grayed as not discovered %d, visited %d", a, orig, mx, mz,
+                                 m[0x35], IsMarkerExplored(client, m, orig), IsMarkerFound(m, orig), IsMarkerUndiscovered(m, orig), PlaceVisited(mx, mz));
+            }
+        }
     } else if (std::strcmp(action, "chestwhy") == 0) {
         // dev: why the chests within <value> m (default 30) of you show or not, in the log
         const float r = value && *value ? static_cast<float>(std::atof(value)) : 30.0f;
