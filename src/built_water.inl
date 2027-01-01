@@ -95,7 +95,7 @@ const uint8_t* EcsComponent(uint8_t* rec, uint16_t type, uint16_t* size = nullpt
     return data ? data + off + static_cast<size_t>(*reinterpret_cast<const uint32_t*>(rec + 0x30)) * sz : nullptr;
 }
 
-// Calls f(record) for every non-player entity of the registry.
+// Calls f(record), or f(record, entity id, slot in the map), for every non-player entity of the registry.
 template <class F>
 void ForEachEcsEntity(uint8_t* reg, F&& f) {
     uint8_t* map = reg + 0x148;
@@ -107,7 +107,8 @@ void ForEachEcsEntity(uint8_t* reg, F&& f) {
     for (uint64_t i = 0; i < capacity; ++i) {
         if (!(used[i >> 6] >> (i & 63) & 1)) continue;
         if (ids[i] < 0x400 || !records[i]) continue; // player entities use ids 1..0x3ff
-        f(records[i]);
+        if constexpr (std::is_invocable_v<F&, uint8_t*, uint32_t, uint32_t>) f(records[i], ids[i], static_cast<uint32_t>(i));
+        else f(records[i]);
     }
 }
 

@@ -57,10 +57,11 @@ void UpdateSummons(uint8_t* client) {
     if (now-last<250) return;
     last=now;
     float x=0,z=0;
-    if (g_bossCharacter.empty() || !GetHudPlayerWorldPos(client,x,z)) return ResetSummons();
+    // (Away from the stone, dead or respawning: only the tracking ends. What was summoned is still waited for.)
+    if (g_bossCharacter.empty() || !GetHudPlayerWorldPos(client,x,z)) return g_summonTracker.leave();
     for (const auto& s:summon_tracker::sites) {
         const float distance=(s.x-x)*(s.x-x)+(s.z-z)*(s.z-z);
-        const float range=g_summonTracker.stone==&s ? 90.f : 35.f;
+        const float range=g_summonTracker.stone==&s || g_summonTracker.awaits(s,now) ? 90.f : 35.f;
         if (distance>range*range) continue;
         std::vector<creature_live::LiveCreature> live;
         if (!creature_live::Scan(live,x,z,110.f)) return;
@@ -69,7 +70,10 @@ void UpdateSummons(uint8_t* client) {
             if (c.model<0) continue;
             nearby.push_back({creature_live::Key(c.registry,c.entity),kCreatureModels[c.model].asset,c.x,c.y,c.z,c.dead});
         }
-        if (g_summonTracker.update(s,now,nearby)) {
+        const size_t waited=g_summonTracker.waiting.size();
+        const bool completed=g_summonTracker.update(s,now,nearby,distance<=35.f*35.f);
+        if (g_log && g_summonTracker.waiting.size()>waited) g_log("Summoning stone at %d,%d: its enemy is here",s.x,s.z);
+        if (completed) {
             g_summonsDone.insert(PlaceKey(s.x,s.z));
             g_stoneTimers[PlaceKey(s.x,s.z)]=0;
             g_lootSaveDirty=true;
@@ -78,5 +82,5 @@ void UpdateSummons(uint8_t* client) {
         }
         return;
     }
-    ResetSummons();
+    g_summonTracker.leave();
 }

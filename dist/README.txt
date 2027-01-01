@@ -1,4 +1,4 @@
-IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.6
+IN GAME MAP MARKERS AND MINI MAP - THE WORST MAP MOD  -  Enshrouded mod, version 1.5.7
 =========================================================================================
 
 Every marker on the world map, every ore deposit, material, plant, bait spot and forest, every
@@ -495,6 +495,11 @@ decide before you switch it off.
 
 CHANGES
 -------
+1.5.7
+- HD Map: base photos now show your whole base, right up to its border. They used to fade out over the last 8 m. Open the World Map in your base to get the new photo (reported by spyke1021).
+- Fell Summoning Stones: if the summoned enemy kills you, the stone now gets its check when you come back within 30 minutes and beat it (reported by IsaacOscar).
+- Bosses are only checked off when they really die. Losing sight of one nearby, such as a boss in a cave below you, could count as a kill (reported by IsaacOscar).
+
 1.5.6
 - Hollow Halls: Return Beacons and other pins in the hall you're in now show in full color with the minimap off. They were gray with Pins on Hybrid, and hidden with Explored or Found (reported by IsaacOscar).
 - Minimap Rotation > Camera Up: north on the minimap now matches the game's compass exactly. It was off by up to 9 degrees while you moved sideways, and lagged behind when the camera turned (reported by AM1908).

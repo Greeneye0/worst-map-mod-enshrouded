@@ -29,7 +29,7 @@ std::atomic<int> g_testOutside{0}; // dev op "basephoto outside 1": the Update b
 std::atomic<int> g_force{0};   // the Update button (and dev op "basephoto now"): once, whatever the hour and the last photo's age
 bool g_asked = false;          // the photo being taken is such a one
 std::string g_askWorld;        // the world the button was pressed in: the wish waits there only
-constexpr float kHeight = 1500.0f, kFeather = 8.0f, kMaxHalf = 100.0f;
+constexpr float kHeight = 1500.0f;
 // A patch's px a metre: the add-on's finest detail this screen is ever drawn with (4; 8 with an 8 px a metre pack on a
 // screen from about 3,200 pixels wide), so a base is as sharp as the ground round it and StockPixels' picture of the place
 // (at that detail) lines up with the patch for the light match. Moved to such a screen, a base is taken again (coarser).
@@ -80,6 +80,8 @@ int LightOf(float hour) { return hour >= 12.0f && hour < 16.0f ? 2 : hour >= 9.0
 std::map<std::pair<int, int>, ULONGLONG> g_lastShot; // by zone middle (metres)
 std::atomic<bool> g_working{false};
 bool g_noCamera = false; // the camera hook could not go in: no photos this run
+photo_frames::Square SquareOf(const BuildZoneBox& z) { return photo_frames::SquareOf(z.minX, z.minZ, z.maxX, z.maxZ); }
+photo_frames::Fit FitOf(const hdworld::hdpatch::Patch& q, const photo_frames::Square& s) { return photo_frames::FitOf(s, q.west, q.north, q.w / q.ppm); }
 
 // the live view's settings while the photo is taken, and what they were
 struct Kept {
@@ -162,10 +164,9 @@ void Sweep(uint8_t* client) {
     std::vector<BuildZoneBox> zones;
     if (!hdworld::hdpatch::HaveWorld() || !AllZones(client, zones)) return;
     auto has = [&](const hdworld::hdpatch::Patch& q) {
-        for (const BuildZoneBox& z : zones) {
-            const float cx = (z.minX + z.maxX) * 0.5f, cz = (z.minZ + z.maxZ) * 0.5f, half = std::min(kMaxHalf, std::max(z.maxX - z.minX, z.maxZ - z.minZ) * 0.5f);
-            if (std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f && std::fabs(q.w / q.ppm - 2.0f * half) < 2.0f) return true;
-        }
+        // (one of the smaller square of before stays until its base is photographed again)
+        for (const BuildZoneBox& z : zones)
+            if (FitOf(q, SquareOf(z)) != photo_frames::Fit::No) return true;
         return false;
     };
     static std::string s_claimed; // the world and base count the shared file was last looked at for
@@ -276,13 +277,13 @@ void Restore() {
 
 bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
     using namespace live_view;
-    g_cx = (zone.minX + zone.maxX) * 0.5f, g_cz = (zone.minZ + zone.maxZ) * 0.5f;
-    g_half = std::min(kMaxHalf, std::max(zone.maxX - zone.minX, zone.maxZ - zone.minZ) * 0.5f);
+    const photo_frames::Square square = SquareOf(zone);
+    g_cx = square.x, g_cz = square.z, g_half = square.half;
     g_kept = Kept{g_clean, g_lights, g_shroudOff, g_cutAuto, g_northUp, g_distChosen, g_glide, g_on, g_cutMode, g_cut, g_distMax, g_tilt, g_yaw, g_fovWant, g_dist, g_distGoal, g_panX, g_panZ, g_roll};
     g_liveInputActive = false;
     g_photo = true, g_clean = true, g_lights = false, g_distMax = 2000.0f, g_shroudOff = true;
     g_cutAuto = false, g_cutMode = 0, g_cut = 0.0f, g_northUp = true, g_yaw = 0.0f, g_tilt = 1.5699f, g_roll = 0.0f;
-    g_fov = std::max(2.0f * 0.0174533f, 2.0f * std::atan((g_half + kFeather) / kHeight)); // the zone and a margin fill the picture's height
+    g_fov = std::max(2.0f * 0.0174533f, 2.0f * std::atan((g_half + photo_frames::kMargin) / kHeight)); // the photo's square and a margin fill the picture's height
     g_fovWant = g_fov;
     g_dist = g_distGoal = kHeight, g_distChosen = true;
     g_glide = false, g_floorAnchorOn = false, g_floorFollow = true;
@@ -304,7 +305,7 @@ bool Begin(float playerX, float playerZ, const BuildZoneBox& zone) {
     vein_surface::grab::g_photoFraction = 0.f;
     vein_surface::grab::g_ask = 4;
     g_step = Step::Settling, g_stepTick = GetTickCount64();
-    if (g_log) g_log("Base photo: started over %.0f, %.0f (%.0f m square), view angle %.2f deg, game hour %.2f (light %d)", g_cx, g_cz, g_half * 2.0f, g_fov * 57.2958f, g_hour, LightOf(g_hour));
+    if (g_log) g_log("Base photo: started over %.0f, %.0f (%.0f m square, %.0f m of it the ground round the base), view angle %.2f deg, game hour %.2f (light %d)", g_cx, g_cz, g_half * 2.0f, photo_frames::kFade, g_fov * 57.2958f, g_hour, LightOf(g_hour));
     return true;
 }
 
@@ -524,15 +525,13 @@ void Build(std::vector<Shot> shots, int cells, float cx, float cz, float half, f
     p.west = cx - half, p.north = cz + half, p.ppm = kPpm, p.w = p.h = static_cast<uint32_t>(n), p.hour = night ? 0.0f : hour;
     p.taken = static_cast<uint64_t>(std::time(nullptr));
     auto pixels = std::make_shared<std::vector<uint32_t>>(static_cast<size_t>(n) * n);
-    const float feather = kFeather * kPpm;
     size_t covered = 0;
     for (int v = 0; v < n; ++v) {
         for (int u = 0; u < n; ++u) {
             const size_t i = static_cast<size_t>(v) * n + u;
             if (!have[i]) continue;
             ++covered;
-            const float edge = std::clamp((std::min(std::min(u, n - 1 - u), std::min(v, n - 1 - v)) + 0.5f) / feather, 0.0f, 1.0f);
-            const uint32_t alpha = static_cast<uint32_t>(edge * edge * (3.0f - 2.0f * edge) * 255.0f);
+            const uint32_t alpha = static_cast<uint32_t>(photo_frames::ShownAt((std::min(std::min(u, n - 1 - u), std::min(v, n - 1 - v)) + 0.5f) / kPpm) * 255.0f);
             uint32_t c[3];
             for (int k = 0; k < 3; ++k) c[k] = static_cast<uint32_t>(std::clamp(cut[i * 3 + k] * gain[k] + offset[k], 0.0f, 255.0f));
             (*pixels)[i] = (alpha << 24) | (c[2] << 16) | (c[1] << 8) | c[0];
@@ -758,15 +757,16 @@ void Tick(uint8_t* client) {
     TestSpot(ax, az);
     if (PlayerZone(client, ax, az, z)) {
         if (!force) {
-            const float cx = (z.minX + z.maxX) * 0.5f, cz = (z.minZ + z.maxZ) * 0.5f, half = std::min(kMaxHalf, std::max(z.maxX - z.minX, z.maxZ - z.minZ) * 0.5f);
+            const photo_frames::Square square = SquareOf(z);
+            const float cx = square.x, cz = square.z;
             const int light = LightOf(hour);
             int had = -1; // the light of the photo this zone has (-1: none)
-            bool coarser = false; // it was taken for pictures of less detail than the ones here now
+            bool coarser = false; // it was taken for pictures of less detail than the ones here now, or without the ground round the base
             if (const auto set = hdworld::hdpatch::Current())
                 for (const auto& q : *set)
-                    if (std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) {
+                    if (const auto fit = FitOf(q, square); fit != photo_frames::Fit::No) {
                         had = std::max(had, LightOf(q.hour));
-                        if (!hdworld::hdpatch::IsNight(q) && q.ppm < PatchPpm() * 0.7f) coarser = true;
+                        if (!hdworld::hdpatch::IsNight(q) && (q.ppm < PatchPpm() * 0.7f || fit == photo_frames::Fit::Before)) coarser = true;
                     }
             const auto last = g_lastShot.find({static_cast<int>(cx), static_cast<int>(cz)});
             bool recent = last != g_lastShot.end() && now - last->second < kAgainMs;
@@ -776,7 +776,7 @@ void Tick(uint8_t* client) {
             if (!recent)
                 if (const auto set = hdworld::hdpatch::Current())
                     for (const auto& q : *set)
-                        if (!hdworld::hdpatch::IsNight(q) && std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f &&
+                        if (!hdworld::hdpatch::IsNight(q) && FitOf(q, square) != photo_frames::Fit::No &&
                             static_cast<uint64_t>(std::time(nullptr)) < q.taken + kAgainMs / 1000)
                             recent = !coarser;
             // Day and Night Map on and this base has no midnight photo yet: a few times a run at most, without waiting the ten minutes
@@ -784,7 +784,7 @@ void Tick(uint8_t* client) {
                 bool dark = false;
                 if (const auto set = hdworld::hdpatch::Current())
                     for (const auto& q : *set)
-                        if (hdworld::hdpatch::IsNight(q) && std::fabs(q.west - (cx - half)) < 1.0f && std::fabs(q.north - (cz + half)) < 1.0f) dark = true;
+                        if (hdworld::hdpatch::IsNight(q) && FitOf(q, square) == photo_frames::Fit::Now) dark = true;
                 if (!dark) recent = false;
             }
             if (light < 2) return; // only at noon (made on this client for the shot, or real with that off): never a dim photo

@@ -1,0 +1,3 @@
+HD Map: base photos now show your whole base, right up to its border. They used to fade out over the last 8 m. Open the World Map in your base to get the new photo (reported by spyke1021).
+Fell Summoning Stones: if the summoned enemy kills you, the stone now gets its check when you come back within 30 minutes and beat it (reported by IsaacOscar).
+Bosses are only checked off when they really die. Losing sight of one nearby, such as a boss in a cave below you, could count as a kill (reported by IsaacOscar).

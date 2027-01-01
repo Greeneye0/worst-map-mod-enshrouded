@@ -37,6 +37,37 @@ int main() {
             assert(a.tilt <= 1.5708f && a.tilt > 1.45f);
             assert(Lens(v, 0.06f, 660, 660).At(1000 + dx, 2000 + dz, px, py) && std::fabs(px - 330) < 0.05f && std::fabs(py - 330) < 0.05f);
         }
+    // the photo's square: the whole build zone shows in full, the fade lies round it
+    for (float zone : {20.0f, 40.0f, 60.0f, 80.0f, 100.0f}) {
+        const Square s = SquareOf(1000 - zone, 2000 - zone, 1000 + zone, 2000 + zone);
+        assert(s.x == 1000 && s.z == 2000 && s.zone == zone && s.half == zone + 8);
+        for (float in = 0; in < zone; in += 0.25f) assert(ShownAt(s.half - zone + in) == 1.0f); // (metres inside the border)
+        assert(ShownAt(0) == 0.0f && std::fabs(ShownAt(4) - 0.5f) < 1e-5f && ShownAt(7.9f) > 0.99f);
+        assert(FitOf(s, s.West(), s.North(), s.half * 2) == Fit::Now && FitOf(s, s.West() + 0.4f, s.North() - 0.4f, s.half * 2 + 1) == Fit::Now);
+        // a photo of before 1.5.7 is still the base's; one of a smaller or larger zone round the same altar, or next door, isn't
+        assert(FitOf(s, 1000 - zone, 2000 + zone, zone * 2) == Fit::Before);
+        for (float other : {20.0f, 40.0f, 60.0f, 80.0f, 100.0f})
+            if (other != zone) assert(FitOf(s, 1000 - other, 2000 + other, other * 2) == Fit::No && FitOf(s, 992 - other, 2008 + other, other * 2 + 16) == Fit::No);
+        assert(FitOf(s, s.West() + 2 * zone, s.North(), s.half * 2) == Fit::No);
+        // but all round the same altar are one base's: a new one takes their place
+        assert(SameMiddle(s.West(), s.North(), s.half * 2, 1000 - zone, 2000 + zone, zone * 2) && SameMiddle(s.West(), s.North(), s.half * 2, 980, 2020, 40));
+        assert(!SameMiddle(s.West(), s.North(), s.half * 2, s.West() + 2 * zone, s.North(), s.half * 2));
+    }
+    assert(SquareOf(0, 0, 160, 80).half == 88 && SquareOf(0, 0, 400, 400).half == 108);
+    // the first shot holds the whole square with its margin; a wall on the border and the ground past it are in the parts too
+    {
+        const Square s = SquareOf(920, 1920, 1080, 2080);
+        const Lens whole(wide, 2.0f * std::atan((s.half + kMargin) / 1500), 660, 660);
+        for (float x : {s.West(), 920.0f, 1080.0f, s.x + s.half})
+            for (float z : {s.North(), 2080.0f, 1920.0f, s.z - s.half}) {
+                assert(whole.At(x, z, px, py) && px > 8 && px < 652 && py > 8 && py < 652);
+                for (int n = 2; n <= kMostCells; ++n) {
+                    const Cell c = Part(PartAt(x, z, n, s.x, s.z, s.half * 2), n, s.x, s.z, s.half * 2);
+                    assert(Lens(From(Turn(wide, c.x, c.z)), FovFor(c, 1500), 660, 660).At(x, z, px, py) && px > 8 && px < 652 && py > 8 && py < 652);
+                }
+            }
+    }
+    assert(CellsPerSide(660, 660 / 182.0f, 4, 176) == 1 && CellsPerSide(660, 660 / 182.0f, 8, 176) == 2);
     // how many parts: none more at the old packs' detail, four at 8 px a metre with a small frame, one with a big one
     assert(CellsPerSide(660, 660 / 176.0f, 4, 160) == 1);
     assert(CellsPerSide(660, 660 / 176.0f, 8, 160) == 2);
@@ -92,5 +123,5 @@ int main() {
     assert(Sample(row, 4, 1, 1.5f, 0.5f, 1, s) && s[0] == 10);
     assert(Sample(row, 4, 1, 2.0f, 0.5f, 0.3f, s) && s[0] == 15);
     assert(!Sample(row, 4, 1, 0.2f, 0.5f, 1, s) && !Sample(row, 4, 1, 3.9f, 0.5f, 1, s));
-    std::puts("PASS: base photos in parts: one camera spot, every part held, no seam at a tower, sampler");
+    std::puts("PASS: base photos: the whole zone in full, old squares, parts: one camera spot, every part held, no seam at a tower, sampler");
 }

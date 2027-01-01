@@ -76,6 +76,8 @@ constexpr bool kHdOnly = false;
 #include "chest_spawns.h"
 #include "chest_save_ids.h"
 #include "summon_tracker.h"
+#include "boss_watch.h"
+#include "photo_frames.h"
 #include "tracking.h"
 #include "find_copies.h"
 #include "chest_cursor.h"

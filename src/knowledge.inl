@@ -586,6 +586,12 @@ void NoteBossKills(uint8_t* client) {
 // boss seen alive at its spot that is gone while the player is still there was killed: grayed, checked and timed like
 // a kill the game reports. One seen alive while its timer runs came back. The Fell Critter Queens and the Fog Predator
 // have no music: not seen.
+bool LocalPlayerY(uint8_t* client, float& y);
+namespace creature_live { // creature_live.inl, below
+bool RecordDead(int ri, uint8_t* rec);
+bool RecordHealth(int ri, uint8_t* rec, uint32_t& health, uint32_t& most);
+} // namespace creature_live
+
 namespace boss_live {
 
 struct RegistryTypes {
@@ -656,7 +662,16 @@ bool DetectTypes(uint8_t* reg, RegistryTypes& t, float px, float pz) {
 
 struct LiveBoss {
     float x, y, z;
+    int registry;
+    uint32_t entity, slot; // (slot: its place in the registry's entity map, to read it again)
+    bool dead = false, tells = false; // its record reads dead; it has a health value
+    uint32_t health = 0, most = 0;
 };
+
+void ReadState(LiveBoss& b, uint8_t* rec) {
+    b.tells = creature_live::RecordHealth(b.registry, rec, b.health, b.most);
+    b.dead = creature_live::RecordDead(b.registry, rec);
+}
 
 bool ScanInner(std::vector<LiveBoss>& out, float px, float pz) {
     bool any = false;
@@ -666,15 +681,34 @@ bool ScanInner(std::vector<LiveBoss>& out, float px, float pz) {
         RegistryTypes& t = g_types[i];
         if (!DetectTypes(reg, t, px, pz)) continue;
         any = true;
-        ForEachEcsEntity(reg, [&](uint8_t* rec) {
+        ForEachEcsEntity(reg, [&](uint8_t* rec, uint32_t id, uint32_t slot) {
             uint16_t size = 0;
             const uint8_t* c = EcsComponent(rec, t.music, &size);
             float p[3];
-            if (IsBossMusic(c, size) && EcsPosition(rec, t.position, p) && PlausibleWorldPos(p) && out.size() < 64)
-                out.push_back({p[0], p[1], p[2]});
+            if (!IsBossMusic(c, size) || !EcsPosition(rec, t.position, p) || !PlausibleWorldPos(p) || out.size() >= 64) return;
+            LiveBoss b{p[0], p[1], p[2], i, id, slot};
+            ReadState(b, rec);
+            out.push_back(b);
         });
     }
     return any;
+}
+
+// Does the record of a boss seen alive read dead by now? (Its music may be gone from it then: read by its entity.)
+bool DeadNow(const LiveBoss& b) {
+    __try {
+        auto* reg = static_cast<uint8_t*>(g_waterRegistries[b.registry].load(std::memory_order_relaxed));
+        if (!reg) return false;
+        const uint8_t* map = reg + 0x148;
+        auto* used = *reinterpret_cast<uint64_t* const*>(map + 0x08);
+        auto* ids = *reinterpret_cast<uint32_t* const*>(map + 0x28);
+        auto* records = *reinterpret_cast<uint8_t***>(reg + 0x188);
+        if (!used || !ids || !records || b.slot >= *reinterpret_cast<const uint64_t*>(map + 0x10)) return false;
+        if (!(used[b.slot >> 6] >> (b.slot & 63) & 1) || ids[b.slot] != b.entity || !records[b.slot]) return false;
+        return creature_live::RecordDead(b.registry, records[b.slot]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 bool Scan(std::vector<LiveBoss>& out, float px, float pz) {
@@ -686,14 +720,27 @@ bool Scan(std::vector<LiveBoss>& out, float px, float pz) {
     }
 }
 
-// Once a second in a world.
+// The bosses of a spot seen alive near the player (boss_watch.h decides what has become of them)
+struct Watched {
+    boss_watch::Watch watch;
+    std::vector<LiveBoss> bosses; // as last seen alive
+    bool away = false;            // out of sight since (for the log)
+};
+
+// Once a second in a world; the records of the bosses seen alive ten times a second.
 void Update(uint8_t* client) {
-    static uint64_t last = 0;
-    static std::vector<uint8_t> seenAlive, gone;
+    static uint64_t last = 0, lastPeek = 0;
+    static std::unordered_map<uint16_t, Watched> watched;
     const uint64_t now = GetTickCount64();
+    if (g_bossCharacter.empty() || g_lootSection.empty()) return watched.clear();
+    if (!watched.empty() && now - lastPeek >= 100ULL) {
+        lastPeek = now;
+        for (auto& [spot, w] : watched)
+            for (const LiveBoss& b : w.bosses)
+                if (DeadNow(b)) w.watch.dead();
+    }
     if (now - last < 1000ULL) return;
     last = now;
-    if (g_bossCharacter.empty() || g_lootSection.empty()) return;
     float px = 0.0f, pz = 0.0f;
     if (!GetHudPlayerWorldPos(client, px, pz)) return;
     // Only with a boss spot within reach: the scan reads every entity
@@ -703,14 +750,7 @@ void Update(uint8_t* client) {
         nearBoss = IsBossSpot(kKnowledgeFirstDeposit + s) &&
                (dep.x - px) * (dep.x - px) + (dep.z - pz) * (dep.z - pz) <= 150.0f * 150.0f;
     }
-    if (seenAlive.size() != kKnowledgeSpotCount) {
-        seenAlive.assign(kKnowledgeSpotCount, 0);
-        gone.assign(kKnowledgeSpotCount, 0);
-    }
-    if (!nearBoss) {
-        std::fill(seenAlive.begin(), seenAlive.end(), uint8_t{0});
-        return;
-    }
+    if (!nearBoss) return watched.clear();
     std::vector<LiveBoss> live;
     if (!Scan(live, px, pz)) {
         // Near a boss spot without the health bar type: what the registries hold (once a minute)
@@ -729,6 +769,8 @@ void Update(uint8_t* client) {
     // far over it), the nearest counting height. Two spots close together on the map, such as Engine Chambers' Ancient
     // S.P.D.R. Construct at 1116 m and the BigFoot camp under it at 923 m, would otherwise each count the other's boss as
     // theirs and never see their own killed.
+    float py = 0.0f;
+    const bool haveY = LocalPlayerY(client, py);
     std::vector<int> owner(live.size(), -1);
     for (size_t b = 0; b < live.size(); ++b) {
         float best = 1e30f;
@@ -750,26 +792,39 @@ void Update(uint8_t* client) {
         if (!IsBossSpot(d)) continue;
         const OreDeposit& dep = kOreDeposits[d];
         const float dist2 = (dep.x - px) * (dep.x - px) + (dep.z - pz) * (dep.z - pz);
+        const auto spot = static_cast<uint16_t>(s);
         if (dist2 > 150.0f * 150.0f) {
-            seenAlive[s] = gone[s] = 0;
+            watched.erase(spot);
             continue;
         }
-        bool alive = false;
-        for (size_t b = 0; b < live.size(); ++b) alive = alive || owner[b] == static_cast<int>(s);
-        const auto spot = static_cast<uint16_t>(s);
-        if (alive) {
-            if (!seenAlive[s] && BossDeadNow(d)) {
+        const auto known = watched.find(spot);
+        boss_watch::Look look;
+        std::vector<LiveBoss> alive;
+        for (size_t b = 0; b < live.size(); ++b)
+            if (owner[b] == static_cast<int>(s) && !live[b].dead) alive.push_back(live[b]);
+        if (alive.empty() && known == watched.end()) continue;
+        Watched& w = known != watched.end() ? known->second : watched[spot];
+        if (!alive.empty()) w.bosses = std::move(alive), look.alive = true;
+        look.metres = 1e9f;
+        for (const LiveBoss& b : w.bosses) {
+            look.tells = look.tells || b.tells;
+            look.metres = std::min(look.metres, std::hypot(b.x - px, haveY ? b.y - py : 0.0f, b.z - pz));
+        }
+        const auto result = w.watch.look(look);
+        if (result == boss_watch::Result::Alive) {
+            const LiveBoss& b = w.bosses.front();
+            if (g_log) g_log("Bosses: boss spot %zu is here alive, %.0f m away (health %u of %u%s)", s, look.metres, b.health, b.most, look.tells ? "" : ": not known");
+            if (BossDeadNow(d)) {
                 g_bossDead.erase(spot);
                 g_lootSaveDirty = true;
                 if (g_log) g_log("Bosses: boss spot %zu is alive again", s);
             }
-            seenAlive[s] = 1;
-            gone[s] = 0;
-            continue;
         }
-        // Gone for two seconds in a row with the player still at it (not out of the client's range): killed
-        if (!seenAlive[s] || dist2 > 90.0f * 90.0f || ++gone[s] < 2) continue;
-        seenAlive[s] = gone[s] = 0;
+        const bool away = !look.alive && !w.watch.died && !w.watch.gone && result == boss_watch::Result::Nothing;
+        if (away && !w.away && g_log) g_log("Bosses: boss spot %zu is out of sight, last seen %.0f m away; not killed", s, look.metres);
+        w.away = away;
+        if (result != boss_watch::Result::Killed) continue;
+        watched.erase(spot);
         g_bossDead[spot] = 0.0;
         g_lootSaveDirty = true;
         if (!KnowledgeDone(d)) {
@@ -777,7 +832,7 @@ void Update(uint8_t* client) {
             if (!KnowledgeDoneInGame(d)) g_manualBosses.insert(spot);
             SaveManualBosses();
         }
-        if (g_log) g_log("Bosses: boss spot %zu killed (seen alive, now gone); grayed until it comes back", s);
+        if (g_log) g_log("Bosses: boss spot %zu killed (seen alive, then dead); grayed until it comes back", s);
     }
 }
 

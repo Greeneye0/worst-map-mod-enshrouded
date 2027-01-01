@@ -13,6 +13,38 @@ namespace photo_frames {
 constexpr int kMostCells = 3;    // a side
 constexpr float kMargin = 3.0f;  // metres past a part's edge
 
+// The square of a base's photo: its build zone (the longer side, at most 200 m) and kFade metres of the ground round it,
+// where the photo fades into the map. Up to 1.5.6 it faded inside the zone, so of a wall along the border only the inner
+// edge showed ("the mod only shows the very inside border of the walkway on it", spyke1021, bug 1206912).
+constexpr float kFade = 8.0f, kMostHalf = 100.0f;
+struct Square {
+    float x = 0, z = 0, half = 0, zone = 0; // the middle, half the photo's side, half the zone's
+    float West() const { return x - half; }
+    float North() const { return z + half; }
+};
+inline Square SquareOf(float minX, float minZ, float maxX, float maxZ) {
+    Square s;
+    s.x = (minX + maxX) * 0.5f, s.z = (minZ + maxZ) * 0.5f;
+    s.zone = std::min(kMostHalf, std::max(maxX - minX, maxZ - minZ) * 0.5f);
+    s.half = s.zone + kFade;
+    return s;
+}
+// Is a photo (its north-west corner and side) this base's? Before: of the square up to 1.5.6, without the ground round it
+enum class Fit { No, Before, Now };
+inline Fit FitOf(const Square& s, float west, float north, float side) {
+    auto is = [&](float half) { return std::fabs(west - (s.x - half)) < 1.0f && std::fabs(north - (s.z + half)) < 1.0f && std::fabs(side - 2.0f * half) < 2.0f; };
+    return is(s.half) ? Fit::Now : is(s.zone) ? Fit::Before : Fit::No;
+}
+// Two photos of the same base, whatever their size (its altar upgraded, or one of them of before)
+inline bool SameMiddle(float westA, float northA, float sideA, float westB, float northB, float sideB) {
+    return std::fabs(westA + sideA * 0.5f - westB - sideB * 0.5f) < 1.0f && std::fabs(northA - sideA * 0.5f - northB + sideB * 0.5f) < 1.0f;
+}
+// How much of the photo shows, by the metres from its edge: all of it in the whole zone
+inline float ShownAt(float metres) {
+    const float e = std::clamp(metres / kFade, 0.0f, 1.0f);
+    return e * e * (3.0f - 2.0f * e);
+}
+
 // A camera over the ground plane y = 0. The axes are the ones live_view::PoseOutput gives the game: north up, turned by
 // yaw, looking down by tilt; then the picture is turned by roll round its middle, so a part that lies to the north-east
 // still has north up and its square fills the frame.

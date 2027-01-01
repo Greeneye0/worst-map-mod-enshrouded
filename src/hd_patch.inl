@@ -370,18 +370,16 @@ template <typename Change> bool Edit(Change change) {
     return true;
 }
 
-// A new patch: takes the place of one at the same spot, the file is written again (Poll then sees it and the tiles are
-// painted again). Any thread.
+// A new patch: takes the place of the one of the same base, the file is written again (Poll then sees it and the tiles are
+// painted again). Any thread. It goes to the end: the patches are painted in this order, and where two bases' photos
+// overlap (each reaches 8 m past its base) the newer one shows.
 bool Add(Patch&& p) {
     return Edit([&](Set& next) {
-        for (Patch& q : next) {
-            // the same ground square, whatever its px a metre (a 4 px/m photo replaces a 2 px/m one: both stayed, 2026-12-12)
-            if (IsNight(q) == IsNight(p) && std::fabs(q.west - p.west) < 1.0f && std::fabs(q.north - p.north) < 1.0f && std::fabs(q.w / q.ppm - p.w / p.ppm) < 1.0f &&
-                std::fabs(q.h / q.ppm - p.h / p.ppm) < 1.0f) {
-                q = std::move(p);
-                return true;
-            }
-        }
+        // the same base, whatever its px a metre (a 4 px/m photo replaces a 2 px/m one: both stayed, 2026-12-12); day and
+        // midnight side by side, but neither beside one of another size (the altar was upgraded, or a photo of before 1.5.7)
+        std::erase_if(next, [&](const Patch& q) {
+            return photo_frames::SameMiddle(q.west, q.north, q.w / q.ppm, p.west, p.north, p.w / p.ppm) && (IsNight(q) == IsNight(p) || std::fabs(q.w / q.ppm - p.w / p.ppm) >= 1.0f);
+        });
         next.push_back(std::move(p));
         return true;
     });

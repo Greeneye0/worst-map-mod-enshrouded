@@ -40,6 +40,16 @@ bool LooksLikeNetworkHealth(const uint8_t* c) {
     return max >= 1 && max <= 10000000u && health <= max;
 }
 
+// An entity's health and the most it can have; false where its registry's type is not known or the record has none.
+bool RecordHealth(int ri, uint8_t* rec, uint32_t& health, uint32_t& most) {
+    uint16_t size = 0;
+    const uint8_t* c = g_healthType[ri] ? EcsComponent(rec, g_healthType[ri], &size) : nullptr;
+    if (!c || size != 8 || !LooksLikeNetworkHealth(c)) return false;
+    std::memcpy(&health, c, 4);
+    std::memcpy(&most, c + 4, 4);
+    return true;
+}
+
 // keen::enemy01::State Dead (3) or NetworkHealth health 0 (record of the registry's types).
 bool RecordDead(int ri, uint8_t* rec) {
     uint16_t size = 0;

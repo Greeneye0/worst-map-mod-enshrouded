@@ -205,6 +205,11 @@ if errorlevel 1 exit /b 1
 bin\test_summons.exe
 if errorlevel 1 exit /b 1
 
+cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_bosses.cpp /Fo:build\test_bosses.obj /Fe:bin\test_bosses.exe
+if errorlevel 1 exit /b 1
+bin\test_bosses.exe
+if errorlevel 1 exit /b 1
+
 cl /nologo /std:c++20 /O2 /EHsc /MT /W4 /utf-8 tests\test_tracking.cpp /Fo:build\test_tracking.obj /Fe:bin\test_tracking.exe
 if errorlevel 1 exit /b 1
 bin\test_tracking.exe
